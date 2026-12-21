@@ -18,3 +18,14 @@ folio-core = { path = "crates/folio-core" }
 folio-text = { path = "crates/folio-text" }
 folio-cli = { path = "crates/folio-cli" }
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"] }
+
+# mupdf-sys builds MuPDF with MSVC's *Debug* configuration (debug C runtime,
+# vcruntimed) whenever the package is unoptimized, which cannot link with
+# Rust's release C runtime on Windows (LNK2005 __CxxFrameHandler3). Optimizing
+# it makes mupdf-sys pick the *Release* configuration; it also makes debug
+# builds of Folio parse PDFs much faster.
+[profile.dev.package.mupdf-sys]
+opt-level = 2
+
+[profile.test.package.mupdf-sys]
+opt-level = 2
