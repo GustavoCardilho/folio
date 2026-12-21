@@ -228,16 +228,48 @@ pub fn group_runs_into_lines(page: u32, runs: &[TextRun]) -> Vec<Line> {
     lines
 }
 
-/// Merge adjacent spans with identical styles and drop empty spans.
+/// Merge adjacent spans with identical styles, absorb whitespace-only spans
+/// sitting between two identical-style non-sup/sub spans (e.g. bold or italic
+/// phrases broken across words/lines), and drop empty spans.
 pub fn normalize_spans(spans: Vec<Span>) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    let mut collapsed: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
         if span.text.is_empty() {
             continue;
         }
-        push_merged_span(&mut out, span);
+        push_merged_span(&mut collapsed, span);
+    }
+
+    // Absorb plain whitespace spans sitting between two equal-style spans
+    // (excluding superscript/subscript so `x² y²` stays distinct).
+    let mut out: Vec<Span> = Vec::with_capacity(collapsed.len());
+    let mut i = 0;
+    while i < collapsed.len() {
+        if i + 1 < collapsed.len()
+            && !out.is_empty()
+            && is_plain_whitespace(&collapsed[i])
+        {
+            let prev = out.last().unwrap();
+            let next = &collapsed[i + 1];
+            if same_style(prev, next) && !prev.superscript && !prev.subscript {
+                let prev_mut = out.last_mut().unwrap();
+                prev_mut.text.push_str(&collapsed[i].text);
+                prev_mut.text.push_str(&next.text);
+                i += 2;
+                continue;
+            }
+        }
+        push_merged_span(&mut out, collapsed[i].clone());
+        i += 1;
     }
     out
+}
+
+fn is_plain_whitespace(s: &Span) -> bool {
+    !s.text.is_empty()
+        && s.text.chars().all(char::is_whitespace)
+        && !s.superscript
+        && !s.subscript
 }
 
 /// Append `span` onto `out`, merging into the last span if styles match.
@@ -419,5 +451,23 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "boldtext");
         assert!(spans[0].bold);
+    }
+
+    #[test]
+    fn absorbs_whitespace_between_equal_style_spans() {
+        let spans = vec![
+            Span { text: "freshness-latency".into(), bold: true, ..Default::default() },
+            Span::plain(" "),
+            Span { text: "trade-off".into(), bold: true, ..Default::default() },
+            Span::plain(" and "),
+            Span { text: "Ponto de".into(), italic: true, ..Default::default() },
+            Span::plain(" "),
+            Span { text: "Acesso".into(), italic: true, ..Default::default() },
+        ];
+        let merged = normalize_spans(spans);
+        assert_eq!(merged.len(), 3);
+        assert!(merged[0].bold && merged[0].text == "freshness-latency trade-off");
+        assert_eq!(merged[1].text, " and ");
+        assert!(merged[2].italic && merged[2].text == "Ponto de Acesso");
     }
 }
