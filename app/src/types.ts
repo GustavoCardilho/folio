@@ -1,0 +1,66 @@
+export interface AppConfig {
+  vault: string | null;
+  folder: string;
+}
+
+export interface ConvertOptionsState {
+  keepAlignment: boolean;
+  noImages: boolean;
+  overwrite: boolean;
+}
+
+export type FileProgressStatus =
+  | "queued"
+  | "converting"
+  | "written"
+  | "skipped"
+  | "error";
+
+export interface ConvertFileItem {
+  id: string;
+  path: string;
+}
+
+export interface ConvertBatchRequest {
+  files: ConvertFileItem[];
+  keepAlignment: boolean;
+  noImages: boolean;
+  overwrite: boolean;
+}
+
+export interface ConversionProgressEvent {
+  id: string;
+  source: string;
+  status: FileProgressStatus;
+  note: string | null;
+  title: string | null;
+  figures: number | null;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface FileRow {
+  id: string;
+  source: string;
+  fileName: string;
+  status: FileProgressStatus;
+  note: string | null;
+  title: string | null;
+  figures: number | null;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface Notice {
+  kind: "info" | "error";
+  message: string;
+}
+
+export interface AppState {
+  loading: boolean;
+  config: AppConfig;
+  options: ConvertOptionsState;
+  rows: FileRow[];
+  isDragging: boolean;
+  notice: Notice | null;
+}
