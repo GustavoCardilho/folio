@@ -1,0 +1,21 @@
+[
+  {
+    "id": "fig-1",
+    "page": 2,
+    "bbox": {
+      "x0": 318.0,
+      "y0": 120.0,
+      "x1": 558.0,
+      "y1": 250.0
+    },
+    "kind": "vector",
+    "file": "fig-1.png",
+    "caption": "Figure 1: Accuracy per epoch across baselines.",
+    "caption_bbox": {
+      "x0": 318.0,
+      "y0": 254.0,
+      "x1": 558.0,
+      "y1": 272.0
+    }
+  }
+]

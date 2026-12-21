@@ -1,0 +1,1666 @@
+{
+  "pages": [
+    {
+      "number": 1,
+      "width": 612.0,
+      "height": 792.0,
+      "runs": [
+        {
+          "text": "Smith et al.   Journal of Layout Research",
+          "font": "LiberationSerif-Italic",
+          "size": 8.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 26.43,
+            "x1": 193.42,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "1",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 540.0,
+            "y0": 26.43,
+            "x1": 544.25,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "- 1 -",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 298.92,
+            "y0": 756.43,
+            "x1": 313.08,
+            "y1": 765.84
+          },
+          "baseline": 764.0
+        },
+        {
+          "text": "Structured Layout Recovery for Academic PDFs",
+          "font": "LiberationSerif-Bold",
+          "size": 16.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 139.6,
+            "y0": 61.74,
+            "x1": 472.16,
+            "y1": 79.46
+          },
+          "baseline": 76.0
+        },
+        {
+          "text": "Alice Smith1*, Bob Jones2 and Carol Lee1",
+          "font": "LiberationSerif",
+          "size": 10.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 214.87,
+            "y0": 88.64,
+            "x1": 396.98,
+            "y1": 100.27
+          },
+          "baseline": 98.0
+        },
+        {
+          "text": "1 Department of Computer Science, University of Example, USA",
+          "font": "LiberationSerif-Italic",
+          "size": 9.0,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 189.53,
+            "y0": 104.98,
+            "x1": 422.27,
+            "y1": 114.94
+          },
+          "baseline": 113.0
+        },
+        {
+          "text": "2 Institute of Digital Publishing, Canada  alice@example.edu",
+          "font": "LiberationSerif-Italic",
+          "size": 9.0,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 194.5,
+            "y0": 116.98,
+            "x1": 417.3,
+            "y1": 126.94
+          },
+          "baseline": 125.0
+        },
+        {
+          "text": "© 2024 ACM. DOI: https://doi.org/10.1145/3600001.3600042.",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 198.53,
+            "y0": 130.43,
+            "x1": 413.39,
+            "y1": 139.84
+          },
+          "baseline": 138.0
+        },
+        {
+          "text": "Abstract",
+          "font": "LiberationSerif-Bold",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 152.2,
+            "x1": 94.91,
+            "y1": 164.38
+          },
+          "baseline": 162.0
+        },
+        {
+          "text": "Digital academic articles are widely distributed as PDF files, yet editing and linking them inside",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 169.09,
+            "x1": 438.21,
+            "y1": 180.16
+          },
+          "baseline": 178.0
+        },
+        {
+          "text": "personal knowledge bases remains difficult. We present a modular layout analysis pipeline that",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 181.59,
+            "x1": 434.36,
+            "y1": 192.66
+          },
+          "baseline": 190.5
+        },
+        {
+          "text": "recovers reading order, headings, inline emphasis, and figures from born-digital PDFs with high",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 194.09,
+            "x1": 438.37,
+            "y1": 205.16
+          },
+          "baseline": 203.0
+        },
+        {
+          "text": "accuracy across both English and Portuguese publications.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 206.59,
+            "x1": 287.92,
+            "y1": 217.66
+          },
+          "baseline": 215.5
+        },
+        {
+          "text": "Keywords: layout analysis, document understanding, two-column PDF, Obsidian.",
+          "font": "LiberationSerif-Italic",
+          "size": 9.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 225.54,
+            "x1": 365.94,
+            "y1": 236.05
+          },
+          "baseline": 234.0
+        },
+        {
+          "text": "1 Introduction",
+          "font": "LiberationSerif-Bold",
+          "size": 12.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 247.31,
+            "x1": 128.3,
+            "y1": 260.59
+          },
+          "baseline": 258.0
+        },
+        {
+          "text": "Academic publishing relies heavily on multi-col-",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 267.09,
+            "x1": 250.14,
+            "y1": 278.16
+          },
+          "baseline": 276.0
+        },
+        {
+          "text": "umn layouts that optimize print density. When",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 279.59,
+            "x1": 239.63,
+            "y1": 290.66
+          },
+          "baseline": 288.5
+        },
+        {
+          "text": "extracting text naively, lines from the left and",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 292.09,
+            "x1": 236.52,
+            "y1": 303.16
+          },
+          "baseline": 301.0
+        },
+        {
+          "text": "right columns interleave and destroy informa-",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 304.59,
+            "x1": 237.4,
+            "y1": 315.66
+          },
+          "baseline": 313.5
+        },
+        {
+          "text": "tion flow. A well-",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 317.09,
+            "x1": 125.6,
+            "y1": 328.16
+          },
+          "baseline": 326.0
+        },
+        {
+          "text": "known failure mode is broken words at margins.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 329.59,
+            "x1": 247.73,
+            "y1": 340.66
+          },
+          "baseline": 338.5
+        },
+        {
+          "text": "1.1 Motivation",
+          "font": "LiberationSerif-Bold",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 351.2,
+            "x1": 122.41,
+            "y1": 363.38
+          },
+          "baseline": 361.0
+        },
+        {
+          "text": "Our tool preserves ",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 368.09,
+            "x1": 130.32,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": "bold",
+          "font": "LiberationSerif-Bold",
+          "size": 10.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 130.37,
+            "y0": 368.09,
+            "x1": 149.26,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": ", ",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 149.27,
+            "y0": 368.09,
+            "x1": 154.27,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": "italic",
+          "font": "LiberationSerif-Italic",
+          "size": 10.0,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 154.27,
+            "y0": 368.09,
+            "x1": 174.78,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": ", and ",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 174.82,
+            "y0": 368.09,
+            "x1": 196.75,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": "code",
+          "font": "LiberationMono",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": true,
+          "color": 0,
+          "bbox": {
+            "x0": 196.76,
+            "y0": 369.1,
+            "x1": 219.56,
+            "y1": 379.85
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": " spans.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 219.56,
+            "y0": 368.09,
+            "x1": 246.77,
+            "y1": 379.16
+          },
+          "baseline": 377.0
+        },
+        {
+          "text": "Chemical formulas like H",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 380.59,
+            "x1": 157.47,
+            "y1": 391.66
+          },
+          "baseline": 389.5
+        },
+        {
+          "text": "2",
+          "font": "LiberationSerif",
+          "size": 6.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 157.58,
+            "y0": 386.21,
+            "x1": 160.83,
+            "y1": 393.4
+          },
+          "baseline": 392.0
+        },
+        {
+          "text": "O and x",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 160.83,
+            "y0": 380.59,
+            "x1": 192.48,
+            "y1": 391.66
+          },
+          "baseline": 389.5
+        },
+        {
+          "text": "2",
+          "font": "LiberationSerif",
+          "size": 6.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 192.49,
+            "y0": 379.91,
+            "x1": 195.74,
+            "y1": 387.1
+          },
+          "baseline": 385.7
+        },
+        {
+          "text": " stay intact.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 195.74,
+            "y0": 380.59,
+            "x1": 241.5,
+            "y1": 391.66
+          },
+          "baseline": 389.5
+        },
+        {
+          "text": "Key design goals include:",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 393.09,
+            "x1": 157.5,
+            "y1": 404.16
+          },
+          "baseline": 402.0
+        },
+        {
+          "text": "• Clean Obsidian Markdown without HTML soup.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 62.0,
+            "y0": 409.09,
+            "x1": 263.97,
+            "y1": 420.16
+          },
+          "baseline": 418.0
+        },
+        {
+          "text": "• Accurate column detection and reading order.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 62.0,
+            "y0": 422.09,
+            "x1": 251.09,
+            "y1": 433.16
+          },
+          "baseline": 431.0
+        },
+        {
+          "text": "• Real-time de-hyphenation across EN and PT.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 62.0,
+            "y0": 435.09,
+            "x1": 248.9,
+            "y1": 446.16
+          },
+          "baseline": 444.0
+        },
+        {
+          "text": "1.1.1 Reading Order",
+          "font": "LiberationSerif-Bold",
+          "size": 10.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 458.09,
+            "x1": 141.16,
+            "y1": 469.16
+          },
+          "baseline": 467.0
+        },
+        {
+          "text": "Every column is processed from top to bottom",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 473.09,
+            "x1": 239.67,
+            "y1": 484.16
+          },
+          "baseline": 482.0
+        },
+        {
+          "text": "before advancing to the next column. This",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 485.59,
+            "x1": 222.98,
+            "y1": 496.66
+          },
+          "baseline": 494.5
+        },
+        {
+          "text": "sentence intentionally continues across the",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 498.09,
+            "x1": 224.32,
+            "y1": 509.16
+          },
+          "baseline": 507.0
+        },
+        {
+          "text": "column boundary into the top of the right",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 249.09,
+            "x1": 483.14,
+            "y1": 260.16
+          },
+          "baseline": 258.0
+        },
+        {
+          "text": "column so we verify seamless continuation.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 261.59,
+            "x1": 492.81,
+            "y1": 272.66
+          },
+          "baseline": 270.5
+        },
+        {
+          "text": "2 Methodology",
+          "font": "LiberationSerif-Bold",
+          "size": 12.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 284.31,
+            "x1": 394.3,
+            "y1": 297.59
+          },
+          "baseline": 295.0
+        },
+        {
+          "text": "Our algorithm executes three ordered steps:",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 304.09,
+            "x1": 492.5,
+            "y1": 315.16
+          },
+          "baseline": 313.0
+        },
+        {
+          "text": "1. Filter text runs inside figure regions.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 321.09,
+            "x1": 481.96,
+            "y1": 332.16
+          },
+          "baseline": 330.0
+        },
+        {
+          "text": "2. Strip running headers and page numbers.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 334.09,
+            "x1": 499.75,
+            "y1": 345.16
+          },
+          "baseline": 343.0
+        },
+        {
+          "text": "3. Detect gutters and assemble blocks.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 347.09,
+            "x1": 478.87,
+            "y1": 358.16
+          },
+          "baseline": 356.0
+        },
+        {
+          "text": "The objective energy is minimized as:",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 374.09,
+            "x1": 470.28,
+            "y1": 385.16
+          },
+          "baseline": 383.0
+        },
+        {
+          "text": "E = ∑ α · x + β",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 352.0,
+            "y0": 392.09,
+            "x1": 412.62,
+            "y1": 403.16
+          },
+          "baseline": 401.0
+        },
+        {
+          "text": "(1)",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 544.0,
+            "y0": 392.09,
+            "x1": 555.66,
+            "y1": 403.16
+          },
+          "baseline": 401.0
+        },
+        {
+          "text": "Notice how real-",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 412.09,
+            "x1": 385.13,
+            "y1": 423.16
+          },
+          "baseline": 421.0
+        },
+        {
+          "text": "time execution scales linearly with page count.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 424.59,
+            "x1": 505.23,
+            "y1": 435.66
+          },
+          "baseline": 433.5
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "width": 612.0,
+      "height": 792.0,
+      "runs": [
+        {
+          "text": "Smith et al.   Journal of Layout Research",
+          "font": "LiberationSerif-Italic",
+          "size": 8.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 26.43,
+            "x1": 193.42,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "2",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 540.0,
+            "y0": 26.43,
+            "x1": 544.25,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "- 2 -",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 298.92,
+            "y0": 756.43,
+            "x1": 313.08,
+            "y1": 765.84
+          },
+          "baseline": 764.0
+        },
+        {
+          "text": "3 Results",
+          "font": "LiberationSerif-Bold",
+          "size": 12.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 69.31,
+            "x1": 100.31,
+            "y1": 82.59
+          },
+          "baseline": 80.0
+        },
+        {
+          "text": "We evaluated our pipeline on a diverse corpus",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 89.09,
+            "x1": 239.05,
+            "y1": 100.16
+          },
+          "baseline": 98.0
+        },
+        {
+          "text": "of born-digital academic articles. Table 1 lists",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 101.59,
+            "x1": 237.33,
+            "y1": 112.66
+          },
+          "baseline": 110.5
+        },
+        {
+          "text": "the precision and recall across all benchmarks.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 114.09,
+            "x1": 240.13,
+            "y1": 125.16
+          },
+          "baseline": 123.0
+        },
+        {
+          "text": "Method",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 141.04,
+            "x1": 83.54,
+            "y1": 151.55
+          },
+          "baseline": 149.5
+        },
+        {
+          "text": "Prec",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 164.0,
+            "y0": 141.04,
+            "x1": 180.86,
+            "y1": 151.55
+          },
+          "baseline": 149.5
+        },
+        {
+          "text": "Rec",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 229.0,
+            "y0": 141.04,
+            "x1": 243.74,
+            "y1": 151.55
+          },
+          "baseline": 149.5
+        },
+        {
+          "text": "Naive",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 153.04,
+            "x1": 76.66,
+            "y1": 163.55
+          },
+          "baseline": 161.5
+        },
+        {
+          "text": "0.62",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 164.0,
+            "y0": 153.04,
+            "x1": 180.62,
+            "y1": 163.55
+          },
+          "baseline": 161.5
+        },
+        {
+          "text": "0.58",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 229.0,
+            "y0": 153.04,
+            "x1": 245.62,
+            "y1": 163.55
+          },
+          "baseline": 161.5
+        },
+        {
+          "text": "Heuristic",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 165.04,
+            "x1": 88.78,
+            "y1": 175.55
+          },
+          "baseline": 173.5
+        },
+        {
+          "text": "0.84",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 164.0,
+            "y0": 165.04,
+            "x1": 180.62,
+            "y1": 175.55
+          },
+          "baseline": 173.5
+        },
+        {
+          "text": "0.81",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 229.0,
+            "y0": 165.04,
+            "x1": 245.62,
+            "y1": 175.55
+          },
+          "baseline": 173.5
+        },
+        {
+          "text": "Folio",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 177.04,
+            "x1": 74.04,
+            "y1": 187.55
+          },
+          "baseline": 185.5
+        },
+        {
+          "text": "0.96",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 164.0,
+            "y0": 177.04,
+            "x1": 180.62,
+            "y1": 187.55
+          },
+          "baseline": 185.5
+        },
+        {
+          "text": "0.95",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 229.0,
+            "y0": 177.04,
+            "x1": 245.62,
+            "y1": 187.55
+          },
+          "baseline": 185.5
+        },
+        {
+          "text": "These numbers confirm that gutter detection",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 202.59,
+            "x1": 231.27,
+            "y1": 213.66
+          },
+          "baseline": 211.5
+        },
+        {
+          "text": "combined with semantic heading classification",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 215.09,
+            "x1": 240.96,
+            "y1": 226.16
+          },
+          "baseline": 224.0
+        },
+        {
+          "text": "outperforms flat extraction baselines by wide",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 227.59,
+            "x1": 234.61,
+            "y1": 238.66
+          },
+          "baseline": 236.5
+        },
+        {
+          "text": "margins on two-column conference papers.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 240.09,
+            "x1": 226.87,
+            "y1": 251.16
+          },
+          "baseline": 249.0
+        },
+        {
+          "text": "Figure 1 illustrates convergence across",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 71.09,
+            "x1": 473.36,
+            "y1": 82.16
+          },
+          "baseline": 80.0
+        },
+        {
+          "text": "training epochs on the validation split.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 83.59,
+            "x1": 471.16,
+            "y1": 94.66
+          },
+          "baseline": 92.5
+        },
+        {
+          "text": "1.0",
+          "font": "LiberationSerif",
+          "size": 8.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 137.87,
+            "x1": 336.0,
+            "y1": 146.73
+          },
+          "baseline": 145.0
+        },
+        {
+          "text": "0.5",
+          "font": "LiberationSerif",
+          "size": 8.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 182.87,
+            "x1": 336.0,
+            "y1": 191.73
+          },
+          "baseline": 190.0
+        },
+        {
+          "text": "0.0",
+          "font": "LiberationSerif",
+          "size": 8.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 326.0,
+            "y0": 227.87,
+            "x1": 336.0,
+            "y1": 236.73
+          },
+          "baseline": 235.0
+        },
+        {
+          "text": "Epoch",
+          "font": "LiberationSerif",
+          "size": 8.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 415.0,
+            "y0": 236.87,
+            "x1": 435.42,
+            "y1": 245.73
+          },
+          "baseline": 244.0
+        },
+        {
+          "text": "Figure 1: Accuracy per epoch across baselines.",
+          "font": "LiberationSerif-Italic",
+          "size": 9.0,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 257.98,
+            "x1": 490.07,
+            "y1": 267.94
+          },
+          "baseline": 266.0
+        },
+        {
+          "text": "As shown above, accuracy saturates rapidly",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 285.09,
+            "x1": 492.8,
+            "y1": 296.16
+          },
+          "baseline": 294.0
+        },
+        {
+          "text": "after twenty iterations without overfitting.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 297.59,
+            "x1": 485.84,
+            "y1": 308.66
+          },
+          "baseline": 306.5
+        },
+        {
+          "text": "4 Conclusion",
+          "font": "LiberationSerif-Bold",
+          "size": 12.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 322.31,
+            "x1": 384.31,
+            "y1": 335.59
+          },
+          "baseline": 333.0
+        },
+        {
+          "text": "We demonstrated a deterministic Rust layout",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 342.09,
+            "x1": 498.03,
+            "y1": 353.16
+          },
+          "baseline": 351.0
+        },
+        {
+          "text": "analyzer capable of handling multi-column",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 354.59,
+            "x1": 489.99,
+            "y1": 365.66
+          },
+          "baseline": 363.5
+        },
+        {
+          "text": "articles cleanly without heavy dependencies.",
+          "font": "LiberationSerif",
+          "size": 10.0,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 367.09,
+            "x1": 496.35,
+            "y1": 378.16
+          },
+          "baseline": 376.0
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "width": 612.0,
+      "height": 792.0,
+      "runs": [
+        {
+          "text": "Smith et al.   Journal of Layout Research",
+          "font": "LiberationSerif-Italic",
+          "size": 8.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 26.43,
+            "x1": 193.42,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "3",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 540.0,
+            "y0": 26.43,
+            "x1": 544.25,
+            "y1": 35.84
+          },
+          "baseline": 34.0
+        },
+        {
+          "text": "- 3 -",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 298.92,
+            "y0": 756.43,
+            "x1": 313.08,
+            "y1": 765.84
+          },
+          "baseline": 764.0
+        },
+        {
+          "text": "References",
+          "font": "LiberationSerif-Bold",
+          "size": 12.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 69.31,
+            "x1": 109.9,
+            "y1": 82.59
+          },
+          "baseline": 80.0
+        },
+        {
+          "text": "[1] A. Author and B. Writer. Document Layout",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 89.54,
+            "x1": 233.81,
+            "y1": 100.05
+          },
+          "baseline": 98.0
+        },
+        {
+          "text": "Analysis in Practice. In Proc. ICDAR, 2022.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 101.54,
+            "x1": 222.75,
+            "y1": 112.05
+          },
+          "baseline": 110.0
+        },
+        {
+          "text": "[2] C. Researcher. Column Detection via X-Cut",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 113.54,
+            "x1": 235.34,
+            "y1": 124.05
+          },
+          "baseline": 122.0
+        },
+        {
+          "text": "Projections. Journal of Imaging, 14(2), 2023.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 54.0,
+            "y0": 125.54,
+            "x1": 225.15,
+            "y1": 136.05
+          },
+          "baseline": 134.0
+        },
+        {
+          "text": "[3] D. Scholar. De-hyphenation Heuristics for",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 71.54,
+            "x1": 492.27,
+            "y1": 82.05
+          },
+          "baseline": 80.0
+        },
+        {
+          "text": "Multilingual Corpora. ACL Workshop, 2024.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 83.54,
+            "x1": 490.73,
+            "y1": 94.05
+          },
+          "baseline": 92.0
+        },
+        {
+          "text": "[4] E. Engineer. Born-Digital PDF Conversion",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 95.54,
+            "x1": 495.45,
+            "y1": 106.05
+          },
+          "baseline": 104.0
+        },
+        {
+          "text": "to Editable Knowledge Graphs. ACM DocEng, 2024.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 318.0,
+            "y0": 107.54,
+            "x1": 521.3,
+            "y1": 118.05
+          },
+          "baseline": 116.0
+        }
+      ]
+    }
+  ],
+  "info": {
+    "title": "Structured Layout Recovery for Academic PDFs",
+    "author": null,
+    "subject": null,
+    "keywords": null,
+    "creator": "Folio Test Generator",
+    "producer": null,
+    "creation_date": null
+  }
+}

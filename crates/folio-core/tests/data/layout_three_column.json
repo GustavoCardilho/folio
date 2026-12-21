@@ -1,0 +1,1115 @@
+{
+  "pages": [
+    {
+      "number": 1,
+      "width": 612.0,
+      "height": 792.0,
+      "runs": [
+        {
+          "text": "Quarterly Review — Issue 9   Page 1",
+          "font": "LiberationSerif-Italic",
+          "size": 8.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 24.43,
+            "x1": 161.95,
+            "y1": 33.84
+          },
+          "baseline": 32.0
+        },
+        {
+          "text": "1 / 2",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 298.44,
+            "y0": 756.43,
+            "x1": 313.55,
+            "y1": 765.84
+          },
+          "baseline": 764.0
+        },
+        {
+          "text": "Three Column Layout Benchmark",
+          "font": "LiberationSerif-Bold",
+          "size": 15.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 194.95,
+            "y0": 60.64,
+            "x1": 416.89,
+            "y1": 77.24
+          },
+          "baseline": 74.0
+        },
+        {
+          "text": "1 Column 1",
+          "font": "LiberationSerif-Bold",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 102.2,
+            "x1": 90.38,
+            "y1": 114.38
+          },
+          "baseline": 112.0
+        },
+        {
+          "text": "P1 C1 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 119.54,
+            "x1": 154.37,
+            "y1": 130.05
+          },
+          "baseline": 128.0
+        },
+        {
+          "text": "P1 C1 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 132.04,
+            "x1": 154.37,
+            "y1": 142.55
+          },
+          "baseline": 140.5
+        },
+        {
+          "text": "P1 C1 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 144.54,
+            "x1": 154.37,
+            "y1": 155.05
+          },
+          "baseline": 153.0
+        },
+        {
+          "text": "P1 C1 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 157.04,
+            "x1": 154.37,
+            "y1": 167.55
+          },
+          "baseline": 165.5
+        },
+        {
+          "text": "P1 C1 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 169.54,
+            "x1": 154.37,
+            "y1": 180.05
+          },
+          "baseline": 178.0
+        },
+        {
+          "text": "P1 C1 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 182.04,
+            "x1": 154.37,
+            "y1": 192.55
+          },
+          "baseline": 190.5
+        },
+        {
+          "text": "P1 C1 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 194.54,
+            "x1": 154.37,
+            "y1": 205.05
+          },
+          "baseline": 203.0
+        },
+        {
+          "text": "P1 C1 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 207.04,
+            "x1": 154.37,
+            "y1": 217.55
+          },
+          "baseline": 215.5
+        },
+        {
+          "text": "P1 C1 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 219.54,
+            "x1": 154.37,
+            "y1": 230.05
+          },
+          "baseline": 228.0
+        },
+        {
+          "text": "P1 C1 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 232.04,
+            "x1": 154.37,
+            "y1": 242.55
+          },
+          "baseline": 240.5
+        },
+        {
+          "text": "2 Column 2",
+          "font": "LiberationSerif-Bold",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 102.2,
+            "x1": 272.38,
+            "y1": 114.38
+          },
+          "baseline": 112.0
+        },
+        {
+          "text": "P1 C2 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 119.54,
+            "x1": 336.37,
+            "y1": 130.05
+          },
+          "baseline": 128.0
+        },
+        {
+          "text": "P1 C2 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 132.04,
+            "x1": 336.37,
+            "y1": 142.55
+          },
+          "baseline": 140.5
+        },
+        {
+          "text": "P1 C2 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 144.54,
+            "x1": 336.37,
+            "y1": 155.05
+          },
+          "baseline": 153.0
+        },
+        {
+          "text": "P1 C2 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 157.04,
+            "x1": 336.37,
+            "y1": 167.55
+          },
+          "baseline": 165.5
+        },
+        {
+          "text": "P1 C2 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 169.54,
+            "x1": 336.37,
+            "y1": 180.05
+          },
+          "baseline": 178.0
+        },
+        {
+          "text": "P1 C2 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 182.04,
+            "x1": 336.37,
+            "y1": 192.55
+          },
+          "baseline": 190.5
+        },
+        {
+          "text": "P1 C2 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 194.54,
+            "x1": 336.37,
+            "y1": 205.05
+          },
+          "baseline": 203.0
+        },
+        {
+          "text": "P1 C2 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 207.04,
+            "x1": 336.37,
+            "y1": 217.55
+          },
+          "baseline": 215.5
+        },
+        {
+          "text": "P1 C2 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 219.54,
+            "x1": 336.37,
+            "y1": 230.05
+          },
+          "baseline": 228.0
+        },
+        {
+          "text": "P1 C2 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 232.04,
+            "x1": 336.37,
+            "y1": 242.55
+          },
+          "baseline": 240.5
+        },
+        {
+          "text": "3 Column 3",
+          "font": "LiberationSerif-Bold",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 102.2,
+            "x1": 454.38,
+            "y1": 114.38
+          },
+          "baseline": 112.0
+        },
+        {
+          "text": "P1 C3 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 119.54,
+            "x1": 518.37,
+            "y1": 130.05
+          },
+          "baseline": 128.0
+        },
+        {
+          "text": "P1 C3 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 132.04,
+            "x1": 518.37,
+            "y1": 142.55
+          },
+          "baseline": 140.5
+        },
+        {
+          "text": "P1 C3 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 144.54,
+            "x1": 518.37,
+            "y1": 155.05
+          },
+          "baseline": 153.0
+        },
+        {
+          "text": "P1 C3 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 157.04,
+            "x1": 518.37,
+            "y1": 167.55
+          },
+          "baseline": 165.5
+        },
+        {
+          "text": "P1 C3 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 169.54,
+            "x1": 518.37,
+            "y1": 180.05
+          },
+          "baseline": 178.0
+        },
+        {
+          "text": "P1 C3 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 182.04,
+            "x1": 518.37,
+            "y1": 192.55
+          },
+          "baseline": 190.5
+        },
+        {
+          "text": "P1 C3 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 194.54,
+            "x1": 518.37,
+            "y1": 205.05
+          },
+          "baseline": 203.0
+        },
+        {
+          "text": "P1 C3 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 207.04,
+            "x1": 518.37,
+            "y1": 217.55
+          },
+          "baseline": 215.5
+        },
+        {
+          "text": "P1 C3 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 219.54,
+            "x1": 518.37,
+            "y1": 230.05
+          },
+          "baseline": 228.0
+        },
+        {
+          "text": "P1 C3 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 232.04,
+            "x1": 518.37,
+            "y1": 242.55
+          },
+          "baseline": 240.5
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "width": 612.0,
+      "height": 792.0,
+      "runs": [
+        {
+          "text": "Quarterly Review — Issue 9   Page 2",
+          "font": "LiberationSerif-Italic",
+          "size": 8.5,
+          "bold": false,
+          "italic": true,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 24.43,
+            "x1": 161.95,
+            "y1": 33.84
+          },
+          "baseline": 32.0
+        },
+        {
+          "text": "2 / 2",
+          "font": "LiberationSerif",
+          "size": 8.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 298.44,
+            "y0": 756.43,
+            "x1": 313.55,
+            "y1": 765.84
+          },
+          "baseline": 764.0
+        },
+        {
+          "text": "P2 C1 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 73.54,
+            "x1": 154.37,
+            "y1": 84.05
+          },
+          "baseline": 82.0
+        },
+        {
+          "text": "P2 C1 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 86.04,
+            "x1": 154.37,
+            "y1": 96.55
+          },
+          "baseline": 94.5
+        },
+        {
+          "text": "P2 C1 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 98.54,
+            "x1": 154.37,
+            "y1": 109.05
+          },
+          "baseline": 107.0
+        },
+        {
+          "text": "P2 C1 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 111.04,
+            "x1": 154.37,
+            "y1": 121.55
+          },
+          "baseline": 119.5
+        },
+        {
+          "text": "P2 C1 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 123.54,
+            "x1": 154.37,
+            "y1": 134.05
+          },
+          "baseline": 132.0
+        },
+        {
+          "text": "P2 C1 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 136.04,
+            "x1": 154.37,
+            "y1": 146.55
+          },
+          "baseline": 144.5
+        },
+        {
+          "text": "P2 C1 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 148.54,
+            "x1": 154.37,
+            "y1": 159.05
+          },
+          "baseline": 157.0
+        },
+        {
+          "text": "P2 C1 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 161.04,
+            "x1": 154.37,
+            "y1": 171.55
+          },
+          "baseline": 169.5
+        },
+        {
+          "text": "P2 C1 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 173.54,
+            "x1": 154.37,
+            "y1": 184.05
+          },
+          "baseline": 182.0
+        },
+        {
+          "text": "P2 C1 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 36.0,
+            "y0": 186.04,
+            "x1": 154.37,
+            "y1": 196.55
+          },
+          "baseline": 194.5
+        },
+        {
+          "text": "P2 C2 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 73.54,
+            "x1": 336.37,
+            "y1": 84.05
+          },
+          "baseline": 82.0
+        },
+        {
+          "text": "P2 C2 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 86.04,
+            "x1": 336.37,
+            "y1": 96.55
+          },
+          "baseline": 94.5
+        },
+        {
+          "text": "P2 C2 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 98.54,
+            "x1": 336.37,
+            "y1": 109.05
+          },
+          "baseline": 107.0
+        },
+        {
+          "text": "P2 C2 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 111.04,
+            "x1": 336.37,
+            "y1": 121.55
+          },
+          "baseline": 119.5
+        },
+        {
+          "text": "P2 C2 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 123.54,
+            "x1": 336.37,
+            "y1": 134.05
+          },
+          "baseline": 132.0
+        },
+        {
+          "text": "P2 C2 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 136.04,
+            "x1": 336.37,
+            "y1": 146.55
+          },
+          "baseline": 144.5
+        },
+        {
+          "text": "P2 C2 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 148.54,
+            "x1": 336.37,
+            "y1": 159.05
+          },
+          "baseline": 157.0
+        },
+        {
+          "text": "P2 C2 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 161.04,
+            "x1": 336.37,
+            "y1": 171.55
+          },
+          "baseline": 169.5
+        },
+        {
+          "text": "P2 C2 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 173.54,
+            "x1": 336.37,
+            "y1": 184.05
+          },
+          "baseline": 182.0
+        },
+        {
+          "text": "P2 C2 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 218.0,
+            "y0": 186.04,
+            "x1": 336.37,
+            "y1": 196.55
+          },
+          "baseline": 194.5
+        },
+        {
+          "text": "P2 C3 line 0 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 73.54,
+            "x1": 518.37,
+            "y1": 84.05
+          },
+          "baseline": 82.0
+        },
+        {
+          "text": "P2 C3 line 1 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 86.04,
+            "x1": 518.37,
+            "y1": 96.55
+          },
+          "baseline": 94.5
+        },
+        {
+          "text": "P2 C3 line 2 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 98.54,
+            "x1": 518.37,
+            "y1": 109.05
+          },
+          "baseline": 107.0
+        },
+        {
+          "text": "P2 C3 line 3 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 111.04,
+            "x1": 518.37,
+            "y1": 121.55
+          },
+          "baseline": 119.5
+        },
+        {
+          "text": "P2 C3 line 4 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 123.54,
+            "x1": 518.37,
+            "y1": 134.05
+          },
+          "baseline": 132.0
+        },
+        {
+          "text": "P2 C3 line 5 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 136.04,
+            "x1": 518.37,
+            "y1": 146.55
+          },
+          "baseline": 144.5
+        },
+        {
+          "text": "P2 C3 line 6 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 148.54,
+            "x1": 518.37,
+            "y1": 159.05
+          },
+          "baseline": 157.0
+        },
+        {
+          "text": "P2 C3 line 7 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 161.04,
+            "x1": 518.37,
+            "y1": 171.55
+          },
+          "baseline": 169.5
+        },
+        {
+          "text": "P2 C3 line 8 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 173.54,
+            "x1": 518.37,
+            "y1": 184.05
+          },
+          "baseline": 182.0
+        },
+        {
+          "text": "P2 C3 line 9 sample prose text.",
+          "font": "LiberationSerif",
+          "size": 9.5,
+          "bold": false,
+          "italic": false,
+          "monospace": false,
+          "color": 0,
+          "bbox": {
+            "x0": 400.0,
+            "y0": 186.04,
+            "x1": 518.37,
+            "y1": 196.55
+          },
+          "baseline": 194.5
+        }
+      ]
+    }
+  ],
+  "info": {
+    "title": "Three Column Layout Benchmark",
+    "author": null,
+    "subject": null,
+    "keywords": null,
+    "creator": null,
+    "producer": null,
+    "creation_date": null
+  }
+}

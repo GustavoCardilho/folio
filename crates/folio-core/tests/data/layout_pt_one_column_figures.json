@@ -1,0 +1,21 @@
+[
+  {
+    "id": "fig-1",
+    "page": 2,
+    "bbox": {
+      "x0": 120.0,
+      "y0": 150.0,
+      "x1": 475.0,
+      "y1": 290.0
+    },
+    "kind": "vector",
+    "file": "fig-1.png",
+    "caption": "Figura 1: Arquitetura do sistema proposto.",
+    "caption_bbox": {
+      "x0": 120.0,
+      "y0": 294.0,
+      "x1": 475.0,
+      "y1": 314.0
+    }
+  }
+]
