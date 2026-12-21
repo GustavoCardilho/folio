@@ -58,6 +58,11 @@ def parse_frontmatter(md_text: str) -> tuple[dict[str, object], str]:
         if not val:
             data[key] = []
             current_list_key = key
+        elif val.startswith("[") and val.endswith("]"):
+            inner = val[1:-1].strip()
+            data[key] = [
+                item.strip().strip('"') for item in inner.split(",") if item.strip()
+            ]
         elif val.startswith('"') and val.endswith('"'):
             data[key] = val[1:-1]
         elif val.isdigit():
@@ -254,10 +259,13 @@ def test_en_figures_raster_vector_and_table() -> None:
         assert "Query Throughput by Index Configuration (QPS)" in p2_text
 
     md = (FIXTURES_DIR / "en-figures.expected.md").read_text(encoding="utf-8")
-    embeds = re.findall(r"!\[\[assets/en-figures/fig-\d+\.png\]\]", md)
+    embeds = re.findall(
+        r"!\[\[assets/visualizing-retrieval-trade-offs-in-hybrid-vector-indexes/fig-\d+\.png\]\]",
+        md,
+    )
     assert embeds == [
-        "![[assets/en-figures/fig-1.png]]",
-        "![[assets/en-figures/fig-2.png]]",
+        "![[assets/visualizing-retrieval-trade-offs-in-hybrid-vector-indexes/fig-1.png]]",
+        "![[assets/visualizing-retrieval-trade-offs-in-hybrid-vector-indexes/fig-2.png]]",
     ]
     assert "Query Throughput by Index Configuration (QPS)" not in md
     assert "Park and Lindqvist" not in md
@@ -285,10 +293,13 @@ def test_pt_figures_two_column_and_spanning_figure() -> None:
         assert "Figura 2:" in doc[1].get_text("text")
 
     md = (FIXTURES_DIR / "pt-figures-two-column.expected.md").read_text(encoding="utf-8")
-    embeds = re.findall(r"!\[\[assets/pt-figures-two-column/fig-\d+\.png\]\]", md)
+    embeds = re.findall(
+        r"!\[\[assets/monitoramento-hidrologico-com-sensores-de-baixo-custo-na-bacia-do-tiete/fig-\d+\.png\]\]",
+        md,
+    )
     assert embeds == [
-        "![[assets/pt-figures-two-column/fig-1.png]]",
-        "![[assets/pt-figures-two-column/fig-2.png]]",
+        "![[assets/monitoramento-hidrologico-com-sensores-de-baixo-custo-na-bacia-do-tiete/fig-1.png]]",
+        "![[assets/monitoramento-hidrologico-com-sensores-de-baixo-custo-na-bacia-do-tiete/fig-2.png]]",
     ]
     assert "Ferreira, Costa e Nascimento" not in md
     assert "Precipitação Mensal (mm) e Nível Médio do Rio (m) - 2024" not in md

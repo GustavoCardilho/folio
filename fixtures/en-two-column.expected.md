@@ -1,25 +1,24 @@
 ---
-title: "Adaptive Indexing for Low-Latency Document Streams"
+title: Adaptive Indexing for Low-Latency Document Streams
 authors:
   - Elena Vance
   - Marcus Chen
   - Priya Subramanian
 year: 2025
-doi: "10.1234/folio.2025.0042"
+doi: 10.1234/folio.2025.0042
 keywords:
   - document indexing
   - streaming retrieval
   - inverted index
   - latency
+lang: en
 pages: 2
 fonts:
   - Times-Bold
   - Times-Italic
   - Times-Roman
-lang: en
 source: en-two-column.pdf
-tags:
-  - article
+tags: [article]
 ---
 
 # Adaptive Indexing for Low-Latency Document Streams
@@ -32,8 +31,6 @@ Published: March 2025 | DOI: 10.1234/folio.2025.0042
 
 > [!abstract] Abstract
 > Continuous document ingestion pipelines must serve keyword and phrase queries within milliseconds of publication while keeping memory overhead predictable. Traditional inverted indexes batch updates into immutable segments, forcing operators to trade query throughput against index freshness. We present *StreamTier*, an adaptive indexing architecture that combines a lock-free mutable front buffer with size-tiered background compaction. Across three synthetic news and scholarly workloads, StreamTier cuts 99th-percentile visibility latency by 62% while sustaining over 14,000 queries per second on commodity hardware.
-
-**Keywords:** *document indexing, streaming retrieval, inverted index, latency*
 
 ## 1. Introduction
 
@@ -77,12 +74,8 @@ Low-latency retrieval over streaming document collections does not require sacri
 
 ## References
 
-[1] J. Zobel and A. Moffat. Inverted files for text search engines. *ACM Computing Surveys*, 38(2):1-56, 2006.
-
-[2] M. Busch, K. Gade, B. Larson, P. Lok, S. Luckenbill, and J. Lin. Earlybird: Real-time search at Twitter. In *Proc. IEEE ICDE*, pages 1360-1369, 2012.
-
-[3] C. Luo and M. J. Carey. LSM-based storage techniques: A survey. *The VLDB Journal*, 29(1):393-418, 2020.
-
-[4] S. Robertson and H. Zaragoza. The probabilistic relevance framework: BM25 and beyond. *Foundations and Trends in Information Retrieval*, 3(4):333-389, 2009.
-
-[5] H. Patel and R. Nair. Latency-aware compaction scheduling for streaming search clusters. *Journal of Systems Architecture*, 142:102944, 2024.
+- [1] J. Zobel and A. Moffat. Inverted files for text search engines. *ACM Computing Surveys*, 38(2):1-56, 2006.
+- [2] M. Busch, K. Gade, B. Larson, P. Lok, S. Luckenbill, and J. Lin. Earlybird: Real-time search at Twitter. In *Proc. IEEE ICDE*, pages 1360-1369, 2012.
+- [3] C. Luo and M. J. Carey. LSM-based storage techniques: A survey. *The VLDB Journal*, 29(1):393-418, 2020.
+- [4] S. Robertson and H. Zaragoza. The probabilistic relevance framework: BM25 and beyond. *Foundations and Trends in Information Retrieval*, 3(4):333-389, 2009.
+- [5] H. Patel and R. Nair. Latency-aware compaction scheduling for streaming search clusters. *Journal of Systems Architecture*, 142:102944, 2024.

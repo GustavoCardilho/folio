@@ -41,9 +41,18 @@ PDF and its `*.expected.md` golden note.
 
 ## Notes on `*.expected.md` conventions
 
-- YAML frontmatter follows `Meta` in `crates/folio-core/src/model.rs` plus `tags: [article]`, omitting the non-deterministic `converted_at` field.
+- YAML frontmatter follows the writer's exact field order and scalar style
+  (`title`, `authors`, `year`, `doi`, `keywords`, `lang`, `pages`, `fonts`,
+  `source`, `tags: [article]`), omitting `converted_at` (ignored by
+  `scripts/compare-fixtures.sh`).
 - Optional frontmatter fields (`doi`) are omitted when the source article has no DOI.
-- Figures use `![[assets/<slug>/fig-N.png]]` followed by the caption in italics.
+- Keywords / Palavras-chave appear only in frontmatter `keywords`, not in the note body.
+- Figures use `![[assets/<title-slug>/fig-N.png]]` (lowercase ASCII, accents folded,
+  dashes) followed by the caption in italics.
+- References render as a tight bullet list (`- [1] ...`) under `## References` or
+  `## Referências`.
+- Headings use `#` for title, `##` for numbered sections, and `###` for subsections,
+  with no `**` inside headings.
 - Abstracts use Obsidian callouts: `> [!abstract] Abstract` (EN) or `> [!abstract] Resumo` (PT).
 - Footnotes use Obsidian syntax (`[^n]` inline and `[^n]: ...` definitions).
 - Centered non-heading blocks (e.g. the epigraph in `en-centered-math.expected.md`) are shown with default options (`--keep-alignment` off).
