@@ -16,6 +16,8 @@ pub struct Line {
     pub dominant_size: f32,
     /// Fraction of non-whitespace characters that are bold (0.0..=1.0).
     pub bold_ratio: f32,
+    /// Fraction of non-whitespace characters that are italic (0.0..=1.0).
+    pub italic_ratio: f32,
     /// Fraction of non-whitespace characters that are monospace (0.0..=1.0).
     pub mono_ratio: f32,
     /// Plain concatenated text (with inferred spaces between runs).
@@ -38,7 +40,7 @@ impl Line {
         }
 
         let (dominant_size, baseline) = compute_dominant_metrics(&runs);
-        let (bold_ratio, mono_ratio) = compute_style_ratios(&runs);
+        let (bold_ratio, italic_ratio, mono_ratio) = compute_style_ratios(&runs);
         let text = concat_run_text(&runs, dominant_size);
 
         Some(Self {
@@ -48,6 +50,7 @@ impl Line {
             baseline,
             dominant_size,
             bold_ratio,
+            italic_ratio,
             mono_ratio,
             text,
         })
@@ -86,18 +89,27 @@ impl Line {
         normalize_spans(raw_spans)
     }
 
-    /// Count horizontal gaps within this line that are significantly wider than
-    /// a normal word space (useful for table/column-aligned preformatted detection).
-    pub fn wide_gap_positions(&self) -> Vec<f32> {
+    /// Group runs on this line into horizontal cells separated by wide gaps
+    /// (`>= max(1.6 * font_size, 12pt)`), returning each cell's `(x0, x1)` bounds.
+    pub fn cell_edges(&self) -> Vec<(f32, f32)> {
+        if self.runs.is_empty() {
+            return Vec::new();
+        }
         let threshold = (self.dominant_size * 1.6).max(12.0);
-        let mut starts = Vec::new();
-        for w in self.runs.windows(2) {
-            let gap = w[1].bbox.x0 - w[0].bbox.x1;
-            if gap >= threshold {
-                starts.push(w[1].bbox.x0);
+        let mut cells: Vec<(f32, f32)> = Vec::new();
+        let mut cur_x0 = self.runs[0].bbox.x0;
+        let mut cur_x1 = self.runs[0].bbox.x1;
+        for run in &self.runs[1..] {
+            if run.bbox.x0 - cur_x1 >= threshold {
+                cells.push((cur_x0, cur_x1));
+                cur_x0 = run.bbox.x0;
+                cur_x1 = run.bbox.x1;
+            } else {
+                cur_x1 = cur_x1.max(run.bbox.x1);
             }
         }
-        starts
+        cells.push((cur_x0, cur_x1));
+        cells
     }
 }
 
@@ -228,16 +240,48 @@ pub fn group_runs_into_lines(page: u32, runs: &[TextRun]) -> Vec<Line> {
     lines
 }
 
-/// Merge adjacent spans with identical styles and drop empty spans.
+/// Merge adjacent spans with identical styles, absorb whitespace-only spans
+/// sitting between two identical-style non-sup/sub spans (e.g. bold or italic
+/// phrases broken across words/lines), and drop empty spans.
 pub fn normalize_spans(spans: Vec<Span>) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    let mut collapsed: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
         if span.text.is_empty() {
             continue;
         }
-        push_merged_span(&mut out, span);
+        push_merged_span(&mut collapsed, span);
+    }
+
+    // Absorb plain whitespace spans sitting between two equal-style spans
+    // (excluding superscript/subscript so `x² y²` stays distinct).
+    let mut out: Vec<Span> = Vec::with_capacity(collapsed.len());
+    let mut i = 0;
+    while i < collapsed.len() {
+        if i + 1 < collapsed.len()
+            && !out.is_empty()
+            && is_plain_whitespace(&collapsed[i])
+        {
+            let prev = out.last().unwrap();
+            let next = &collapsed[i + 1];
+            if same_style(prev, next) && !prev.superscript && !prev.subscript {
+                let prev_mut = out.last_mut().unwrap();
+                prev_mut.text.push_str(&collapsed[i].text);
+                prev_mut.text.push_str(&next.text);
+                i += 2;
+                continue;
+            }
+        }
+        push_merged_span(&mut out, collapsed[i].clone());
+        i += 1;
     }
     out
+}
+
+fn is_plain_whitespace(s: &Span) -> bool {
+    !s.text.is_empty()
+        && s.text.chars().all(char::is_whitespace)
+        && !s.superscript
+        && !s.subscript
 }
 
 /// Append `span` onto `out`, merging into the last span if styles match.
@@ -323,9 +367,10 @@ fn compute_dominant_metrics(runs: &[TextRun]) -> (f32, f32) {
     }
 }
 
-fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32) {
+fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32, f32) {
     let mut total = 0usize;
     let mut bold = 0usize;
+    let mut italic = 0usize;
     let mut mono = 0usize;
     for r in runs {
         let count = r.text.chars().filter(|c| !c.is_whitespace()).count();
@@ -333,14 +378,18 @@ fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32) {
         if r.bold {
             bold += count;
         }
+        if r.italic {
+            italic += count;
+        }
         if r.monospace {
             mono += count;
         }
     }
     if total == 0 {
-        (0.0, 0.0)
+        (0.0, 0.0, 0.0)
     } else {
-        (bold as f32 / total as f32, mono as f32 / total as f32)
+        let t = total as f32;
+        (bold as f32 / t, italic as f32 / t, mono as f32 / t)
     }
 }
 
@@ -419,5 +468,23 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "boldtext");
         assert!(spans[0].bold);
+    }
+
+    #[test]
+    fn absorbs_whitespace_between_equal_style_spans() {
+        let spans = vec![
+            Span { text: "freshness-latency".into(), bold: true, ..Default::default() },
+            Span::plain(" "),
+            Span { text: "trade-off".into(), bold: true, ..Default::default() },
+            Span::plain(" and "),
+            Span { text: "Ponto de".into(), italic: true, ..Default::default() },
+            Span::plain(" "),
+            Span { text: "Acesso".into(), italic: true, ..Default::default() },
+        ];
+        let merged = normalize_spans(spans);
+        assert_eq!(merged.len(), 3);
+        assert!(merged[0].bold && merged[0].text == "freshness-latency trade-off");
+        assert_eq!(merged[1].text, " and ");
+        assert!(merged[2].italic && merged[2].text == "Ponto de Acesso");
     }
 }

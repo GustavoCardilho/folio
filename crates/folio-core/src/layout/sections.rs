@@ -54,15 +54,38 @@ pub fn build_blocks(
     let mut first_section_idx: Option<usize> = None;
 
     // 1. Pre-identify page-bottom footnote blocks so they don't interrupt body flow.
+    //    Also attach immediately following small-font continuation blocks (no new
+    //    marker) on the same page to the previous footnote.
     let mut is_footnote_block = vec![false; raw_blocks.len()];
+    let mut last_fn_page_y1: Option<(u32, f32)> = None;
     for (idx, b) in raw_blocks.iter().enumerate() {
         if headings.levels.contains_key(&idx) || b.is_preformatted {
+            last_fn_page_y1 = None;
             continue;
         }
         if is_page_bottom_footnote(b, headings.body_size) {
             is_footnote_block[idx] = true;
             let entries = extract_footnotes_from_block(b, lang);
             footnote_entries.extend(entries);
+            last_fn_page_y1 = Some((b.page, b.bbox.y1));
+        } else if let Some((fn_page, fn_y1)) = last_fn_page_y1 {
+            let is_continuation = b.page == fn_page
+                && b.page_height > 0.0
+                && b.dominant_size <= headings.body_size - 0.75
+                && b.bbox.y0 >= b.page_height * 0.62
+                && (b.bbox.y0 - fn_y1) <= b.dominant_size * 1.5;
+            if is_continuation {
+                if let Some(last_fn) = footnote_entries.last_mut() {
+                    is_footnote_block[idx] = true;
+                    let cont_spans = merge_lines_to_spans(&b.lines, lang);
+                    if !cont_spans.is_empty() {
+                        merge_span_lists(&mut last_fn.spans, cont_spans, lang);
+                    }
+                    last_fn_page_y1 = Some((b.page, b.bbox.y1));
+                    continue;
+                }
+            }
+            last_fn_page_y1 = None;
         }
     }
 
@@ -70,6 +93,7 @@ pub fn build_blocks(
     //    References, Lists, Preformatted, Headings, and Paragraphs.
     let mut in_references = false;
     let mut ref_col_left: Option<(u32, usize, f32)> = None; // (page, col, min_x0)
+    let mut prev_mono_pre: Option<(u32, usize, f32)> = None; // (page, col, y1)
     let mut i = 0;
     while i < raw_blocks.len() {
         if is_footnote_block[i] {
@@ -157,7 +181,20 @@ pub fn build_blocks(
                 in_references = true;
             }
 
-            let spans = merge_lines_to_spans(&b.lines, lang);
+            let mut spans = merge_lines_to_spans(&b.lines, lang);
+            // Headings in PDFs typically use a bold base font; strip uniform
+            // bold across the entire heading so Markdown emits `## Title`
+            // rather than `## **Title**` while keeping partial emphasis intact.
+            if spans
+                .iter()
+                .filter(|s| !s.text.trim().is_empty())
+                .all(|s| s.bold)
+            {
+                for s in &mut spans {
+                    s.bold = false;
+                }
+                spans = normalize_spans(spans);
+            }
             anchored.push((b.anchor, Block::Heading { level, spans }));
             i += 1;
             continue;
@@ -227,11 +264,33 @@ pub fn build_blocks(
         if b.is_preformatted {
             let text = format_preformatted_text(&b.lines);
             if !text.trim().is_empty() {
+                let merge_mono = b.mono_ratio >= 0.80
+                    && prev_mono_pre.is_some_and(|(pp, pc, py1)| {
+                        pp == b.anchor.page
+                            && pc == b.anchor.column
+                            && (b.bbox.y0 - py1) <= b.dominant_size * 3.5
+                    });
+                if merge_mono {
+                    if let Some((_, Block::Preformatted { text: prev_text })) = anchored.last_mut()
+                    {
+                        prev_text.push_str("\n\n");
+                        prev_text.push_str(&text);
+                        prev_mono_pre = Some((b.anchor.page, b.anchor.column, b.bbox.y1));
+                        i += 1;
+                        continue;
+                    }
+                }
+                prev_mono_pre = if b.mono_ratio >= 0.80 {
+                    Some((b.anchor.page, b.anchor.column, b.bbox.y1))
+                } else {
+                    None
+                };
                 anchored.push((b.anchor, Block::Preformatted { text }));
             }
             i += 1;
             continue;
         }
+        prev_mono_pre = None;
 
         // Bullet list (collect consecutive bullet blocks into one Block::List).
         if parse_bullet_prefix(trimmed).is_some() {
@@ -293,11 +352,21 @@ pub fn build_blocks(
         let spans = merge_lines_to_spans(&b.lines, lang);
         if !spans.is_empty() {
             // Check if this paragraph is a direct continuation of the previous paragraph
-            // across a column or page break (previous ended mid-sentence, current starts
-            // lowercase or previous ended with a break hyphen).
+            // or list item across a column or page break (previous ended mid-sentence,
+            // current starts lowercase or unindented / previous ended with a break hyphen).
             if should_merge_continuation(&anchored, b, &spans) {
-                if let Some((_, Block::Paragraph { spans: prev_spans, .. })) = anchored.last_mut() {
-                    merge_span_lists(prev_spans, spans, lang);
+                match anchored.last_mut() {
+                    Some((_, Block::Paragraph { spans: prev_spans, .. })) => {
+                        merge_span_lists(prev_spans, spans, lang);
+                    }
+                    Some((_, Block::List { items, .. })) => {
+                        if let Some(last_item) = items.last_mut() {
+                            merge_span_lists(last_item, spans, lang);
+                        }
+                    }
+                    _ => {
+                        anchored.push((b.anchor, Block::Paragraph { spans, align: b.align }));
+                    }
                 }
             } else {
                 anchored.push((b.anchor, Block::Paragraph { spans, align: b.align }));
@@ -344,13 +413,23 @@ fn should_merge_continuation(
     curr_raw: &RawBlock,
     curr_spans: &[Span],
 ) -> bool {
-    let Some((prev_anchor, Block::Paragraph { spans: prev_spans, .. })) = anchored.last() else {
+    let Some((prev_anchor, prev_block)) = anchored.last() else {
         return false;
     };
+    let prev_spans = match prev_block {
+        Block::Paragraph { spans, .. } => spans.as_slice(),
+        Block::List { items, .. } => match items.last() {
+            Some(last) => last.as_slice(),
+            None => return false,
+        },
+        _ => return false,
+    };
+
     // Only merge across a column break or consecutive page break (not within the same column,
     // where `blocks.rs` already decided to split).
     let across_break = (curr_raw.anchor.page == prev_anchor.page
-        && (curr_raw.anchor.column != prev_anchor.column || curr_raw.anchor.band != prev_anchor.band))
+        && (curr_raw.anchor.column != prev_anchor.column
+            || curr_raw.anchor.band != prev_anchor.band))
         || (curr_raw.anchor.page == prev_anchor.page + 1);
     if !across_break {
         return false;
@@ -372,8 +451,11 @@ fn should_merge_continuation(
         .last()
         .is_some_and(super::hyphenation::is_break_hyphen);
     let curr_starts_lower = curr_trim.chars().next().is_some_and(char::is_lowercase);
+    let not_indented = curr_raw.lines.first().is_some_and(|l| {
+        (l.bbox.x0 - curr_raw.column_bounds.x0) <= 6.0
+    });
 
-    prev_hyphen || curr_starts_lower
+    prev_hyphen || curr_starts_lower || not_indented
 }
 
 fn merge_span_lists(prev: &mut Vec<Span>, next: Vec<Span>, lang: Lang) {
@@ -814,5 +896,111 @@ mod tests {
         replace_sup_markers_with_refs(&mut spans, &["1"]);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "As shown previously[^1], this holds.");
+    }
+
+    #[test]
+    fn preserves_multiline_footnotes_with_hanging_indent() {
+        use crate::layout::{analyze, LayoutOptions};
+        use crate::model::{Page, PdfInfo, RawDocument, Rect, TextRun};
+
+        let mk = |text: &str, x0: f32, x1: f32, y: f32, size: f32| TextRun {
+            text: text.into(),
+            font: "Times-Roman".into(),
+            size,
+            bold: false,
+            italic: false,
+            monospace: false,
+            color: 0,
+            bbox: Rect::new(x0, y - size * 0.8, x1, y + size * 0.2),
+            baseline: y,
+        };
+
+        let raw = RawDocument {
+            pages: vec![Page {
+                number: 1,
+                width: 595.0,
+                height: 842.0,
+                runs: vec![
+                    mk("Texto principal sobre repositórios digitais", 72.0, 320.0, 200.0, 10.0),
+                    mk("1", 320.5, 324.0, 196.0, 7.0),
+                    mk(" no Brasil com mais texto para estabelecer o tamanho base.", 324.5, 520.0, 200.0, 10.0),
+                    // Multi-line hanging-indent footnote at page bottom
+                    mk("1", 72.0, 75.2, 767.4, 6.5),
+                    mk("No Brasil, a rede reúne repositórios mantidos por", 81.0, 480.0, 770.0, 8.5),
+                    mk("universidades públicas e privadas.", 81.0, 220.0, 781.0, 8.5),
+                ],
+            }],
+            info: PdfInfo::default(),
+        };
+
+        let doc = analyze(&raw, &[], &LayoutOptions::default());
+        let fns: Vec<(String, String)> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Footnote { label, spans } => Some((label.clone(), spans_plain_text(spans))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].0, "1");
+        assert!(
+            fns[0].1.contains("mantidos por universidades públicas e privadas."),
+            "footnote truncated: {:?}",
+            fns[0].1
+        );
+        // Orphan continuation line must NOT leak as a body paragraph
+        let leaked = doc.blocks.iter().any(|b| match b {
+            Block::Paragraph { spans, .. } => spans_plain_text(spans).contains("universidades públicas"),
+            _ => false,
+        });
+        assert!(!leaked, "footnote continuation leaked into body paragraphs");
+    }
+
+    #[test]
+    fn strips_uniform_base_bold_from_headings() {
+        use crate::layout::{analyze, LayoutOptions};
+        use crate::model::{Page, PdfInfo, RawDocument, Rect, TextRun};
+
+        let mk = |text: &str, y: f32, size: f32, bold: bool| TextRun {
+            text: text.into(),
+            font: if bold { "Times-Bold" } else { "Times-Roman" }.into(),
+            size,
+            bold,
+            italic: false,
+            monospace: false,
+            color: 0,
+            bbox: Rect::new(72.0, y - size * 0.8, 450.0, y + size * 0.2),
+            baseline: y,
+        };
+        let raw = RawDocument {
+            pages: vec![Page {
+                number: 1,
+                width: 612.0,
+                height: 792.0,
+                runs: vec![
+                    mk("Uniform Bold Title", 70.0, 17.0, true),
+                    mk("1. Introduction", 110.0, 13.0, true),
+                    mk(
+                        "Body prose in regular ten point font establishing the document body size.",
+                        135.0,
+                        10.0,
+                        false,
+                    ),
+                ],
+            }],
+            info: PdfInfo::default(),
+        };
+        let doc = analyze(&raw, &[], &LayoutOptions::default());
+        let headings: Vec<&[Span]> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Heading { spans, .. } => Some(spans.as_slice()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headings.len(), 2);
+        assert!(headings.iter().all(|hs| hs.iter().all(|s| !s.bold)));
     }
 }

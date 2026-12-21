@@ -125,9 +125,14 @@ pub fn classify_headings(blocks: &[RawBlock], body_size: f32) -> HeadingMap {
 
         let is_heading = if is_larger {
             // Larger font text is a heading if it looks like a title/heading
-            // (not a giant multi-sentence paragraph).
-            let sentence_count = text.matches(". ").count();
+            // (not a giant multi-sentence paragraph or display equation).
+            // Strip any leading section number (`1. `, `2.1. `, `I. `) before
+            // counting sentence boundaries so `1. Introduction` is not mistaken
+            // for two sentences.
+            let body_part = strip_leading_section_number(text);
+            let sentence_count = body_part.matches(". ").count();
             sentence_count == 0
+                && !looks_like_equation_line(text)
                 && !text.ends_with(',')
                 && !text.ends_with(';')
                 && (text.chars().count() <= 140 || num_depth.is_some() || is_known_sec)
@@ -495,6 +500,34 @@ fn normalize_heading_name(text: &str) -> String {
         .to_lowercase()
 }
 
+fn strip_leading_section_number(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some((first, rest)) = trimmed.split_once(char::is_whitespace) {
+        let f = first.trim_end_matches('.');
+        let is_num = !f.is_empty()
+            && (f
+                .split('.')
+                .all(|s| !s.is_empty() && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()))
+                || matches!(
+                    f,
+                    "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX" | "X"
+                ));
+        if is_num {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
+fn looks_like_equation_line(text: &str) -> bool {
+    text.contains(" = ")
+        || text.contains("<=")
+        || text.contains(">=")
+        || text.contains("exp(")
+        || text.contains('∑')
+        || text.contains('∫')
+}
+
 fn is_all_caps_heading(text: &str) -> bool {
     let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
     letters.len() >= 3 && letters.iter().all(|c| c.is_uppercase())
@@ -552,6 +585,51 @@ mod tests {
         assert_eq!(hmap.levels.get(&1), Some(&2)); // 13pt
         assert_eq!(hmap.levels.get(&3), Some(&3)); // 11.5pt
         assert_eq!(hmap.levels.get(&5), Some(&4)); // 10pt bold
+    }
+
+    #[test]
+    fn classifies_dotted_numbered_section_headings_and_skips_equations() {
+        let runs = vec![
+            mk_run("Article Main Title", 100.0, 400.0, 60.0, 17.0, true),
+            mk_run("1. Introduction", 72.0, 200.0, 120.0, 13.0, true),
+            mk_run(
+                "Body paragraph text explaining the problem in ten point font across the column.",
+                72.0,
+                500.0,
+                145.0,
+                10.0,
+                false,
+            ),
+            mk_run("k(T) = A * exp(-Ea / (R * T))", 200.0, 380.0, 175.0, 11.0, false),
+            mk_run("2. Metodologia e Fluxo", 72.0, 240.0, 210.0, 13.0, true),
+            mk_run(
+                "More ten point body prose describing methodology and curation steps in detail.",
+                72.0,
+                500.0,
+                235.0,
+                10.0,
+                false,
+            ),
+            mk_run("2.1 Padronização de Metadados", 72.0, 240.0, 270.0, 11.5, true),
+            mk_run(
+                "Subsection body text elaborating on metadata standardization practices here.",
+                72.0,
+                500.0,
+                295.0,
+                10.0,
+                false,
+            ),
+        ];
+        let body = detect_body_size(std::slice::from_ref(&runs));
+        let layout = layout_page(1, 612.0, 792.0, &runs);
+        let blocks = group_pages_into_blocks(&[layout], body, Lang::En);
+        let hmap = classify_headings(&blocks, body);
+
+        assert_eq!(hmap.levels.get(&0), Some(&1)); // Title
+        assert_eq!(hmap.levels.get(&1), Some(&2)); // 1. Introduction
+        assert_eq!(hmap.levels.get(&3), None);     // Equation must NOT be a heading
+        assert_eq!(hmap.levels.get(&4), Some(&2)); // 2. Metodologia e Fluxo
+        assert_eq!(hmap.levels.get(&6), Some(&3)); // 2.1 Padronização de Metadados
     }
 
     #[test]

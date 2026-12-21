@@ -129,8 +129,14 @@ fn should_split_block(
     let dy = curr.baseline - prev.baseline;
     let gap = curr.bbox.y0 - prev.bbox.y1;
 
+    // 0. Keep grid-aligned table rows together (including bold header -> regular rows
+    //    and generous table row padding up to ~3.2x font size).
+    if dy > 0.0 && dy <= max_size * 3.2 && lines_share_table_grid(prev, curr) {
+        return false;
+    }
+
     // 1. Vertical gap significantly larger than normal line spacing.
-    if dy > expected_step * 1.48 || gap > max_size * 0.72 {
+    if dy > expected_step * 1.36 || gap > max_size * 0.72 {
         return true;
     }
 
@@ -139,9 +145,23 @@ fn should_split_block(
         return true;
     }
 
-    // 3. Special section markers starting on a new line (Abstract/Keywords/Resumo/etc.).
+    // 3. Special section markers or publication metadata lines starting on a new line.
     let curr_trim = curr.text.trim();
-    if starts_with_keywords_label(curr_trim) || starts_with_abstract_label(curr_trim) {
+    if starts_with_keywords_label(curr_trim)
+        || starts_with_abstract_label(curr_trim)
+        || starts_with_pub_metadata_label(curr_trim)
+    {
+        return true;
+    }
+
+    // 3b. Centered front-matter lines (e.g. author / affiliation / publication info)
+    //     with distinct italic style or size stay as separate paragraphs.
+    if bounds.width() > 120.0
+        && line_is_centered(prev, bounds)
+        && line_is_centered(curr, bounds)
+        && ((prev.italic_ratio - curr.italic_ratio).abs() >= 0.80
+            || (prev.dominant_size - curr.dominant_size).abs() >= 0.45)
+    {
         return true;
     }
 
@@ -189,7 +209,20 @@ fn should_split_block(
     let col_w = bounds.width();
     let prev_indent = prev.bbox.x0 - bounds.x0;
     let curr_indent = curr.bbox.x0 - bounds.x0;
-    if col_w > 80.0 && curr_indent >= 8.0 && prev_indent <= 4.5 && !prev.text.trim_end().ends_with('-') {
+    let group_is_hanging_item = current_group.first().is_some_and(|first| {
+        let ft = first.text.trim();
+        parse_bullet_prefix(ft).is_some()
+            || parse_ordered_prefix(ft).is_some()
+            || starts_with_footnote_marker(first)
+    });
+    let curr_starts_lower = curr_trim.chars().next().is_some_and(char::is_lowercase);
+    if col_w > 80.0
+        && !group_is_hanging_item
+        && !(curr_starts_lower && !ends_sentence(prev.text.trim()))
+        && curr_indent >= 8.0
+        && prev_indent <= 4.5
+        && !prev.text.trim_end().ends_with('-')
+    {
         // Distinguish first-line paragraph indent from hanging indent (used in References):
         // in a hanging indent, subsequent lines ALSO stay indented; in a first-line
         // paragraph indent, the next line returns to `bounds.x0` (or `prev` ended a sentence
@@ -347,12 +380,29 @@ pub fn merge_lines_to_spans(lines: &[Line], lang: Lang) -> Vec<Span> {
     normalize_spans(acc)
 }
 
-/// Format a preformatted block preserving line breaks and rough column spacing.
+/// Format a preformatted block preserving line breaks, relative leading
+/// indentation (for code listings), and column spacing (for tables).
 pub fn format_preformatted_text(lines: &[Line]) -> String {
+    let min_x0 = lines
+        .iter()
+        .map(|l| l.bbox.x0)
+        .fold(f32::INFINITY, f32::min);
+    let is_mono_block = lines.iter().all(|l| l.mono_ratio >= 0.80);
+
     let mut out_lines = Vec::with_capacity(lines.len());
     for line in lines {
         let mut s = String::new();
-        let char_w = (line.dominant_size * 0.55).max(3.5);
+        let char_w = if is_mono_block {
+            (line.dominant_size * 0.60).max(3.5)
+        } else {
+            (line.dominant_size * 0.55).max(3.5)
+        };
+        if is_mono_block && min_x0.is_finite() && line.bbox.x0 > min_x0 + 2.0 {
+            let lead_spaces = ((line.bbox.x0 - min_x0) / char_w).round() as usize;
+            for _ in 0..lead_spaces.min(24) {
+                s.push(' ');
+            }
+        }
         for (i, run) in line.runs.iter().enumerate() {
             if i > 0 {
                 let gap = run.bbox.x0 - line.runs[i - 1].bbox.x1;
@@ -465,27 +515,15 @@ fn looks_preformatted(
         return true;
     }
 
-    // 2. Table heuristic: >= 2 lines with wide internal gaps whose column x-starts align.
+    // 2. Table heuristic: >= 2 lines with multi-cell grid alignment (matching
+    //    either left edges x0 or right edges x1 across rows).
     if lines.len() >= 2 {
-        let wide_lines: Vec<Vec<f32>> = lines
-            .iter()
-            .map(Line::wide_gap_positions)
-            .filter(|gaps| !gaps.is_empty())
-            .collect();
-
-        if wide_lines.len() >= 2 && wide_lines.len() * 2 >= lines.len() {
-            // Check whether at least one column start aligns across >= 2 lines (±8pt).
-            let all_starts: Vec<f32> = wide_lines.iter().flatten().copied().collect();
-            let has_aligned_col = all_starts.iter().any(|&x| {
-                wide_lines
-                    .iter()
-                    .filter(|gaps| gaps.iter().any(|&gx| (gx - x).abs() <= 8.0))
-                    .count()
-                    >= 2
-            });
-            if has_aligned_col {
-                return true;
-            }
+        let multi_cell_lines = lines.iter().filter(|l| l.cell_edges().len() >= 2).count();
+        if multi_cell_lines >= 2
+            && multi_cell_lines * 2 >= lines.len()
+            && lines.windows(2).any(|w| lines_share_table_grid(&w[0], &w[1]))
+        {
+            return true;
         }
     }
 
@@ -548,13 +586,35 @@ fn looks_preformatted(
             if sym_ratio >= 0.18 && has_equals && long_alpha_words <= 3 {
                 return true;
             }
-            if align == Align::Center && has_equals && sym_ratio >= 0.10 && long_alpha_words <= 2 {
+            if align == Align::Center && has_equals && sym_ratio >= 0.08 && long_alpha_words <= 2 {
                 return true;
             }
         }
     }
 
     false
+}
+
+/// Return true if two lines look like rows of the same table grid: each line
+/// splits into >= 2 wide-gap cells, has similar font size, and at least 2 cells
+/// align on either their left edge (`x0`) or right edge (`x1`) within ±8pt.
+fn lines_share_table_grid(a: &Line, b: &Line) -> bool {
+    if (a.dominant_size - b.dominant_size).abs() > 1.0 {
+        return false;
+    }
+    let ca = a.cell_edges();
+    let cb = b.cell_edges();
+    if ca.len() < 2 || cb.len() < 2 {
+        return false;
+    }
+    let aligned_cells = ca
+        .iter()
+        .filter(|&&(ax0, ax1)| {
+            cb.iter()
+                .any(|&(bx0, bx1)| (ax0 - bx0).abs() <= 8.0 || (ax1 - bx1).abs() <= 8.0)
+        })
+        .count();
+    aligned_cells >= 2
 }
 
 fn is_math_font_name(font: &str) -> bool {
@@ -573,8 +633,8 @@ fn is_math_font_name(font: &str) -> bool {
 fn is_math_symbol(c: char) -> bool {
     matches!(
         c,
-        '=' | '+' | '−' | '×' | '÷' | '±' | '∓' | '≈' | '≠' | '≤' | '≥' | '<' | '>'
-            | '∑' | '∏' | '∫' | '∮' | '√' | '∞' | '∂' | '∇' | '∈' | '∉' | '⊂' | '⊆'
+        '=' | '+' | '-' | '*' | '/' | '|' | '−' | '×' | '÷' | '±' | '∓' | '≈' | '≠' | '≤' | '≥'
+            | '<' | '>' | '∑' | '∏' | '∫' | '∮' | '√' | '∞' | '∂' | '∇' | '∈' | '∉' | '⊂' | '⊆'
             | '∪' | '∩' | '∀' | '∃' | '→' | '←' | '⇒' | '⇔' | '↔' | '∧' | '∨' | '¬'
             | '⋅' | '·' | '⊗' | '⊕' | '^' | '_'
             | 'α'..='ω'
@@ -703,6 +763,26 @@ pub fn strip_prefix_from_spans(spans: &[Span], mut bytes_to_strip: usize) -> Vec
         }
     }
     normalize_spans(out)
+}
+
+fn starts_with_pub_metadata_label(s: &str) -> bool {
+    let lower = s.trim_start().to_lowercase();
+    for prefix in [
+        "published:",
+        "received:",
+        "accepted:",
+        "doi:",
+        "publicado:",
+        "recebido:",
+        "aceito:",
+        "correspondence:",
+        "corresponding author:",
+    ] {
+        if lower.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn starts_with_keywords_label(s: &str) -> bool {
@@ -928,5 +1008,112 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "information");
         assert!(spans[0].italic);
+    }
+
+    #[test]
+    fn keeps_hanging_indent_list_and_footnote_continuations_attached() {
+        use crate::layout::columns::layout_page;
+
+        // Multi-line bullet item with hanging indent (x0 = 54 for '-', 66 for continuation)
+        let list_runs = vec![
+            mk_run("-", 54.0, 57.3, 100.0, 10.0),
+            mk_run("Mutable Arena: an append-only memory region", 66.0, 270.0, 100.0, 10.0),
+            mk_run("accepting tokenized documents with wait-free readers.", 66.0, 284.0, 112.4, 10.0),
+            mk_run("-", 54.0, 57.3, 127.0, 10.0),
+            mk_run("Warm Tier: compressed in-memory segments.", 66.0, 270.0, 127.0, 10.0),
+        ];
+        let layout = layout_page(1, 300.0, 792.0, &list_runs);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "expected 2 bullet blocks, got {:?}",
+            blocks.iter().map(|b| &b.plain_text).collect::<Vec<_>>()
+        );
+        assert!(blocks[0].plain_text.contains("accepting tokenized documents"));
+    }
+
+    #[test]
+    fn separates_centered_affiliation_and_published_metadata_lines() {
+        use crate::layout::columns::layout_page;
+
+        let mut affil = mk_run(
+            "Department of Computer Science, Northbridge University, Seattle, WA, USA",
+            167.8,
+            444.2,
+            114.5,
+            9.0,
+        );
+        affil.italic = true;
+        let pub_line = mk_run(
+            "Published: March 2025 | DOI: 10.1234/folio.2025.0042",
+            211.4,
+            400.6,
+            128.5,
+            8.5,
+        );
+        // Add a full-width reference run so bounds reflect the full page content width.
+        let body = mk_run(
+            "Full width body line defining the page left and right text bounds accurately.",
+            54.0,
+            558.0,
+            200.0,
+            10.0,
+        );
+        let layout = layout_page(1, 612.0, 792.0, &[affil, pub_line, body]);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks[0].plain_text.contains("Northbridge University"));
+        assert!(blocks[1].plain_text.starts_with("Published: March 2025"));
+    }
+
+    #[test]
+    fn groups_grid_aligned_table_with_bold_header_and_right_aligned_numbers() {
+        use crate::layout::columns::layout_page;
+
+        let mk_bold = |text: &str, x0: f32, x1: f32, y: f32| {
+            let mut r = mk_run(text, x0, x1, y, 8.5);
+            r.bold = true;
+            r
+        };
+        let runs = vec![
+            mk_bold("Index Type", 92.0, 136.4, 477.5),
+            mk_bold("Build Time (s)", 252.6, 308.8, 477.5),
+            mk_bold("Median Latency (ms)", 339.1, 423.2, 477.5),
+            mk_bold("Memory (MB)", 466.2, 520.0, 477.5),
+            mk_run("Flat", 92.0, 106.2, 497.5, 8.5),
+            mk_run("4.2", 297.0, 308.8, 497.5, 8.5),
+            mk_run("38.6", 406.7, 423.2, 497.5, 8.5),
+            mk_run("3072", 501.1, 520.0, 497.5, 8.5),
+            mk_run("Hybrid", 92.0, 116.6, 517.5, 8.5),
+            mk_run("96.8", 292.3, 308.8, 517.5, 8.5),
+            mk_run("3.1", 411.4, 423.2, 517.5, 8.5),
+            mk_run("1740", 501.1, 520.0, 517.5, 8.5),
+        ];
+        let layout = layout_page(1, 612.0, 792.0, &runs);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].is_preformatted);
+        let formatted = format_preformatted_text(&blocks[0].lines);
+        assert_eq!(formatted.lines().count(), 3);
+        assert!(formatted.contains("Index Type") && formatted.contains("Hybrid"));
+    }
+
+    #[test]
+    fn preserves_relative_indentation_in_monospace_preformatted_blocks() {
+        let mk_mono = |text: &str, x0: f32, x1: f32, y: f32| {
+            let mut r = mk_run(text, x0, x1, y, 8.8);
+            r.monospace = true;
+            r
+        };
+        let lines = group_runs_into_lines(
+            1,
+            &[
+                mk_mono("def f(x):", 92.0, 140.0, 125.5),
+                mk_mono("return x + 1", 113.1, 176.0, 137.7),
+            ],
+        );
+        let text = format_preformatted_text(&lines);
+        assert_eq!(text, "def f(x):\n    return x + 1");
     }
 }
