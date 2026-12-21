@@ -6,4 +6,6 @@ python/.venv/
 /out/
 node_modules/
 app/src-tauri/target/
+app/src-tauri/gen/schemas/
+app/dist/
 .DS_Store

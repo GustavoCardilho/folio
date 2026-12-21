@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/folio-core", "crates/folio-text", "crates/folio-cli"]
+members = ["crates/folio-core", "crates/folio-text", "crates/folio-cli", "app/src-tauri"]
 resolver = "2"
 
 [workspace.package]
@@ -16,3 +16,4 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 folio-core = { path = "crates/folio-core" }
 folio-text = { path = "crates/folio-text" }
+folio-cli = { path = "crates/folio-cli" }
