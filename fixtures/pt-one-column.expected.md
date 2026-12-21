@@ -1,5 +1,5 @@
 ---
-title: "Arquiteturas de Preservação Digital para Acervos Acadêmicos Brasileiros"
+title: Arquiteturas de Preservação Digital para Acervos Acadêmicos Brasileiros
 authors:
   - Camila Rodrigues
   - Rafael Oliveira
@@ -10,15 +10,14 @@ keywords:
   - repositórios institucionais
   - metadados
   - ciência aberta
+lang: pt
 pages: 3
 fonts:
   - Times-Bold
   - Times-Italic
   - Times-Roman
-lang: pt
 source: pt-one-column.pdf
-tags:
-  - article
+tags: [article]
 ---
 
 # Arquiteturas de Preservação Digital para Acervos Acadêmicos Brasileiros
@@ -29,8 +28,6 @@ Camila Rodrigues, Rafael Oliveira, Beatriz Almeida
 
 > [!abstract] Resumo
 > A preservação de longo prazo da produção científica em repositórios públicos exige fluxos confiáveis de validação, descrição e migração de formatos. Este artigo propõe uma arquitetura modular voltada a instituições brasileiras de ensino e pesquisa, combinando verificação periódica de integridade, metadados interoperáveis e políticas claras de curadoria. Os resultados obtidos em um projeto piloto demonstram redução de falhas silenciosas e maior acessibilidade para acervos de acesso aberto.
-
-**Palavras-chave:** *preservação digital; repositórios institucionais; metadados; ciência aberta.*
 
 ## 1. Introdução
 
@@ -60,13 +57,10 @@ A combinação de pacotes padronizados, verificação criptográfica recorrente 
 
 ## Referências
 
-[1] M. Arellano. Preservação de documentos digitais. *Ciência da Informação*, 33(2):15-27, 2004.
-
-[2] CCSDS. Reference Model for an Open Archival Information System (OAIS). *ISO 14721:2012*, Magenta Book, 2012.
-
-[3] L. Sayão. Repositórios digitais confiáveis para a preservação de periódicos eletrônicos científicos. *Ponto de Acesso*, 4(3):68-94, 2010.
-
-[4] H. Innarelli. Preservação digital: a influência da gestão dos documentos digitais na preservação da informação e da cultura. *Revista Digital de Biblioteconomia e Ciência da Informação*, 8(2):72-87, 2011.
+- [1] M. Arellano. Preservação de documentos digitais. *Ciência da Informação*, 33(2):15-27, 2004.
+- [2] CCSDS. Reference Model for an Open Archival Information System (OAIS). *ISO 14721:2012*, Magenta Book, 2012.
+- [3] L. Sayão. Repositórios digitais confiáveis para a preservação de periódicos eletrônicos científicos. *Ponto de Acesso*, 4(3):68-94, 2010.
+- [4] H. Innarelli. Preservação digital: a influência da gestão dos documentos digitais na preservação da informação e da cultura. *Revista Digital de Biblioteconomia e Ciência da Informação*, 8(2):72-87, 2011.
 
 [^1]: No Brasil, a rede coordenada pelo IBICT reúne mais de cem repositórios institucionais de acesso aberto mantidos por universidades públicas e privadas.
 [^2]: PREMIS (Preservation Metadata: Implementation Strategies) é mantido pela Biblioteca do Congresso dos Estados Unidos em versão 3.0.

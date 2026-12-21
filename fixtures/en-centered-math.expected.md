@@ -1,5 +1,5 @@
 ---
-title: "Numerical Stability in Aqueous Reaction Kinetics Solvers"
+title: Numerical Stability in Aqueous Reaction Kinetics Solvers
 authors:
   - Nadia Kowalski
   - Thomas Lindholm
@@ -9,16 +9,15 @@ keywords:
   - numerical integration
   - Arrhenius equation
   - stability
+lang: en
 pages: 2
 fonts:
   - Courier
   - Times-Bold
   - Times-Italic
   - Times-Roman
-lang: en
 source: en-centered-math.pdf
-tags:
-  - article
+tags: [article]
 ---
 
 # Numerical Stability in Aqueous Reaction Kinetics Solvers
@@ -33,8 +32,6 @@ Nadia Kowalski, Thomas Lindholm
 
 > [!abstract] Abstract
 > Simulating carbonate equilibria in H<sub>2</sub>O with dissolved CO<sub>2</sub> couples fast proton transfers with slow hydration steps spanning six orders of magnitude. We compare explicit midpoint stepping against damped implicit updates and verify second-order O(h<sup>2</sup>) convergence down to tolerances of 10<sup>-6</sup> mol/L.
-
-**Keywords:** *reaction kinetics, numerical integration, Arrhenius equation, stability*
 
 ## 1. Problem Formulation
 
@@ -77,8 +74,6 @@ Combining Arrhenius rate evaluation with adaptive midpoint stepping offers a tra
 
 ## References
 
-[1] E. Hairer and G. Wanner. *Solving Ordinary Differential Equations II: Stiff and Differential-Algebraic Problems*. Springer, 2nd edition, 1996.
-
-[2] W. Stumm and J. J. Morgan. *Aquatic Chemistry: Chemical Equilibria and Rates in Natural Waters*. Wiley, 3rd edition, 1996.
-
-[3] L. F. Shampine and M. W. Reichelt. The MATLAB ODE suite. *SIAM Journal on Scientific Computing*, 18(1):1-22, 1997.
+- [1] E. Hairer and G. Wanner. *Solving Ordinary Differential Equations II: Stiff and Differential-Algebraic Problems*. Springer, 2nd edition, 1996.
+- [2] W. Stumm and J. J. Morgan. *Aquatic Chemistry: Chemical Equilibria and Rates in Natural Waters*. Wiley, 3rd edition, 1996.
+- [3] L. F. Shampine and M. W. Reichelt. The MATLAB ODE suite. *SIAM Journal on Scientific Computing*, 18(1):1-22, 1997.
