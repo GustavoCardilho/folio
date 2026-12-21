@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -38,7 +39,11 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<AppConfig>({ vault: null, folder: DEFAULT_FOLDER });
   const [loading, setLoading] = useState(true);
 
+  // StrictMode runs effects twice in dev; load once so an error is said once.
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     getConfig()
       .then(setConfig)
       .catch((err) =>
