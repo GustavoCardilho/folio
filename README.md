@@ -11,7 +11,7 @@ figures and metadata.
 
 > Status: early development. See `docs/superpowers/specs/` for the design.
 
-## Usage (planned)
+## Usage
 
 ```sh
 folio convert article.pdf --vault ~/Obsidian --folder Articles
@@ -19,11 +19,30 @@ folio convert ./papers/ --vault ~/Obsidian --jobs 4
 folio inspect article.pdf   # dump raw text runs as JSON
 ```
 
+Requires Rust and [uv](https://docs.astral.sh/uv/) (the image engine runs via
+`uv run`). The default vault and folder can be set in
+`~/.config/folio/config.toml`:
+
+```toml
+vault = "/home/me/Obsidian"
+folder = "Articles"
+```
+
+Existing notes are never replaced unless `--overwrite` is given; `--crossref`
+fills missing metadata from CrossRef using only the DOI.
+
+### Desktop app
+
+```sh
+cd app && bun install && bun run tauri dev
+```
+
 ## Development
 
 ```sh
 cargo test                       # Rust workspace
 cd python && uv run pytest       # image engine
+scripts/compare-fixtures.sh      # diff converted fixtures vs expected notes
 ```
 
 ## License
