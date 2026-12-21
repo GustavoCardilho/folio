@@ -35,12 +35,31 @@ fn merge_spans(spans: &[Span]) -> Vec<MergedSpan> {
             continue;
         }
         let style = SpanStyle::from_span(span);
+        let is_ws_only = span.text.chars().all(char::is_whitespace);
+
         if let Some(last) = merged.last_mut() {
             if last.style == style {
                 last.text.push_str(&span.text);
                 continue;
             }
+            if is_ws_only && last.text.chars().all(char::is_whitespace) {
+                last.text.push_str(&span.text);
+                continue;
+            }
         }
+
+        if !is_ws_only
+            && merged.len() >= 2
+            && merged.last().unwrap().text.chars().all(char::is_whitespace)
+            && merged[merged.len() - 2].style == style
+        {
+            let ws = merged.pop().unwrap();
+            let prev = merged.last_mut().unwrap();
+            prev.text.push_str(&ws.text);
+            prev.text.push_str(&span.text);
+            continue;
+        }
+
         merged.push(MergedSpan {
             text: span.text.clone(),
             style,

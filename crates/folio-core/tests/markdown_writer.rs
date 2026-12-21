@@ -1002,3 +1002,93 @@ fn headings_drop_redundant_all_bold_but_keep_other_styles() {
         "# Article Title\n\n## Study of *E. coli*\n\n### Section **Important**\n"
     );
 }
+
+#[test]
+fn same_style_spans_merge_across_whitespace_spans() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // Bold spans separated by plain space (and chained across 3 words).
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("The "),
+                    Span {
+                        text: "freshness-latency".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "trade-off".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" in "),
+                    Span {
+                        text: "Proc. IEEE".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "ICDE".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain("."),
+                ],
+                align: Align::Left,
+            },
+            // Multiple whitespace-only spans of differing styles absorbed; distinct styles stay separate.
+            Block::Paragraph {
+                spans: vec![
+                    Span {
+                        text: "One".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: " ".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span {
+                        text: "Two".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "Three".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                ],
+                align: Align::Center,
+            },
+        ],
+    };
+
+    let md = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&md);
+    let body_md = md.split_once("\n---\n\n").unwrap().1;
+    assert_eq!(
+        body_md,
+        "The **freshness-latency trade-off** in *Proc. IEEE ICDE*.\n\n**One  Two** *Three*\n"
+    );
+
+    // HTML alignment mode also absorbs whitespace between identical styles.
+    let aligned = render(
+        &doc,
+        &RenderOptions {
+            keep_alignment: true,
+            ..Default::default()
+        },
+    );
+    assert_output_invariants(&aligned);
+    assert!(aligned.contains("<p align=\"center\"><strong>One  Two</strong> <em>Three</em></p>"));
+}
