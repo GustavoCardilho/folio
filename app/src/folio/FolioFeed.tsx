@@ -1,19 +1,541 @@
-import { useFolio } from "./folio";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { AnimatePresence, LayoutGroup, motion, useAnimate } from "motion/react";
+import { AnimateIcon } from "@animate-ui/react/icons";
+import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
+import {
+  blur,
+  ReducedMotionConfig,
+  scale,
+  spring,
+  transition as motionTransition,
+  useShouldReduceMotion,
+  useTempoTransition,
+} from "@animate-ui/react/utils/motion";
+
+import { ChevronDown } from "@/components/animate-ui/icons/chevron-down";
+import { X } from "@/components/animate-ui/icons/x";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
+import { Message, MessageAvatar, MessageContent, MessageGroup } from "@/components/ui/message";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import {
+  autoDismissDelay,
+  expressionForTone,
+  groupMessages,
+  MAX_VISIBLE,
+  TYPING_MS,
+  unreadMessages,
+} from "./feed";
+import { useFolio, type FolioMessage, type FolioTone } from "./folio";
+import { Mascot } from "./Mascot";
 
 /**
- * Placeholder feed. The real chat-bubble feed (shadcn Message + Bubble,
- * animated entrances, mascot avatar) replaces this file.
+ * "Folio speaking": a conversation dock at the bottom-right of the content
+ * area. Messages arrive as chat bubbles from the mascot (after a short typing
+ * indicator), group when they come close together, leave on their own unless
+ * they are errors or offer actions, and the whole dock folds into the mascot
+ * with an unread badge.
  */
 export function FolioFeed() {
-  const { messages } = useFolio();
-  if (messages.length === 0) return null;
+  const { messages, dismiss, clear, playSound } = useFolio();
+  const [collapsed, setCollapsed] = useState(false);
+  const [seenWhenCollapsed, setSeenWhenCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [hovered, setHovered] = useState(false);
+  const revealed = useRevealed(messages);
+
+  const visible = messages.filter((m) => revealed.has(m.id));
+  const pending = messages.filter((m) => !revealed.has(m.id));
+  const shown = visible.slice(-MAX_VISIBLE);
+  const hiddenCount = visible.length - shown.length;
+  const unread = collapsed ? unreadMessages(messages, seenWhenCollapsed) : [];
+
+  useAutoDismiss(shown, hovered || collapsed, dismiss);
+
+  const collapse = useCallback(() => {
+    setSeenWhenCollapsed(new Set(messages.map((m) => m.id)));
+    setCollapsed(true);
+    setHovered(false);
+    playSound("toggle");
+  }, [messages, playSound]);
+
+  const expand = useCallback(() => {
+    setCollapsed(false);
+    playSound("toggle");
+  }, [playSound]);
+
+  const dismissOne = useCallback(
+    (id: string) => {
+      dismiss(id);
+      playSound("click");
+    },
+    [dismiss, playSound],
+  );
+
+  const clearAll = useCallback(() => {
+    clear();
+    playSound("click");
+  }, [clear, playSound]);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !collapsed) {
+      event.stopPropagation();
+      collapse();
+    }
+  };
+
+  const open = !collapsed && (shown.length > 0 || pending.length > 0);
+
   return (
-    <div className="fixed right-4 bottom-4 flex max-w-sm flex-col gap-2">
-      {messages.slice(-3).map((m) => (
-        <div key={m.id} className="rounded-xl border bg-card px-3 py-2 text-sm shadow-sm">
-          {m.text}
-        </div>
-      ))}
+    <ReducedMotionConfig>
+      <section
+        aria-label="Mensagens do Folio"
+        className="pointer-events-none absolute right-4 bottom-4 z-30 flex w-[min(23rem,calc(100%-2rem))] flex-col items-end"
+        onKeyDown={onKeyDown}
+      >
+        <AnimatePresence mode="popLayout" initial={false}>
+          {open ? (
+            <Stack
+              key="stack"
+              shown={shown}
+              typing={pending[0]}
+              hiddenCount={hiddenCount}
+              onHoverChange={setHovered}
+              onCollapse={collapse}
+              onClear={clearAll}
+              onDismiss={dismissOne}
+            />
+          ) : collapsed ? (
+            <CollapsedButton key="button" unread={unread} onExpand={expand} />
+          ) : null}
+        </AnimatePresence>
+      </section>
+    </ReducedMotionConfig>
+  );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Timing                                                                    */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Ids of the messages whose bubble is out. A new message stays "typing" for
+ * TYPING_MS first; messages already there when the feed mounts show at once.
+ * `say` stays synchronous: only the drawing waits.
+ */
+function useRevealed(messages: FolioMessage[]): ReadonlySet<string> {
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set(messages.map((m) => m.id)));
+  const scheduled = useRef(new Set<string>());
+
+  useEffect(() => {
+    const fresh = messages.filter((m) => !revealed.has(m.id) && !scheduled.current.has(m.id));
+    if (fresh.length === 0) return;
+    for (const m of fresh) scheduled.current.add(m.id);
+    // Timers are not cleared on re-render: a message keeps its own reveal time.
+    window.setTimeout(() => {
+      setRevealed((prev) => {
+        const next = new Set(prev);
+        for (const m of fresh) {
+          next.add(m.id);
+          scheduled.current.delete(m.id);
+        }
+        return next;
+      });
+    }, TYPING_MS);
+  }, [messages, revealed]);
+
+  return revealed;
+}
+
+/**
+ * Dismiss shown messages once their time is up. Paused while the pointer or
+ * focus is on the dock, or while it is collapsed: a message nobody saw does
+ * not leave. Remaining time carries over across pauses.
+ */
+function useAutoDismiss(shown: FolioMessage[], paused: boolean, dismiss: (id: string) => void) {
+  const remaining = useRef(new Map<string, number>());
+  const ids = shown.map((m) => m.id).join("|");
+
+  useEffect(() => {
+    if (paused) return;
+    const started = Date.now();
+    const timed = shown.flatMap((m) => {
+      const delay = autoDismissDelay(m);
+      if (delay === null) return [];
+      const left = remaining.current.get(m.id) ?? delay;
+      return [{ id: m.id, left, timer: window.setTimeout(() => dismiss(m.id), left) }];
+    });
+    return () => {
+      const elapsed = Date.now() - started;
+      const next = new Map<string, number>();
+      for (const t of timed) {
+        window.clearTimeout(t.timer);
+        next.set(t.id, Math.max(0, t.left - elapsed));
+      }
+      remaining.current = next;
+    };
+    // `ids` stands for `shown`; the messages themselves never change in place.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ids, paused, dismiss]);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Expanded stack                                                            */
+/* ------------------------------------------------------------------------ */
+
+type Row =
+  | { kind: "message"; id: string; createdAt: number; message: FolioMessage }
+  | { kind: "typing"; id: string; createdAt: number };
+
+function Stack({
+  shown,
+  typing,
+  hiddenCount,
+  onHoverChange,
+  onCollapse,
+  onClear,
+  onDismiss,
+  ref,
+}: {
+  shown: FolioMessage[];
+  typing: FolioMessage | undefined;
+  hiddenCount: number;
+  onHoverChange: (hovered: boolean) => void;
+  onCollapse: () => void;
+  onClear: () => void;
+  onDismiss: (id: string) => void;
+  ref?: Ref<HTMLDivElement>;
+}) {
+  const enter = useTempoTransition(spring.toast);
+  const leave = useTempoTransition(motionTransition.dismiss);
+
+  const rows: Row[] = shown.map((m) => ({ kind: "message", id: m.id, createdAt: m.createdAt, message: m }));
+  // The typing row takes the pending message's id, so it turns into that bubble in place.
+  if (typing) rows.push({ kind: "typing", id: typing.id, createdAt: typing.createdAt });
+  const groups = groupMessages(rows);
+  const total = shown.length + hiddenCount;
+
+  return (
+    <motion.div
+      ref={ref}
+      className="pointer-events-auto flex w-full flex-col items-end gap-1.5"
+      style={{ originX: 1, originY: 1 }}
+      initial={{ opacity: 0, scale: scale.toast, filter: blur.surface }}
+      animate={{ opacity: 1, scale: 1, filter: "blur(0px)", transition: enter }}
+      exit={{ opacity: 0, scale: scale.toast, filter: blur.surface, transition: leave }}
+      onPointerEnter={() => onHoverChange(true)}
+      onPointerLeave={() => onHoverChange(false)}
+      onFocus={() => onHoverChange(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onHoverChange(false);
+      }}
+    >
+      <Toolbar hiddenCount={hiddenCount} canClear={total > 1} onCollapse={onCollapse} onClear={onClear} />
+
+      <LayoutGroup>
+        <MessageGroup className="w-full gap-0" role="log" aria-live="polite" aria-relevant="additions">
+          <AnimatePresence initial={false} mode="popLayout">
+            {groups.flatMap((group, g) => {
+              const last = group.items[group.items.length - 1];
+              const tone = last.kind === "message" ? last.message.tone : "info";
+              return group.items.map((row, i) => (
+                <motion.div
+                  key={row.id}
+                  layout="position"
+                  className={cn("w-full", i === 0 && g > 0 ? "pt-3" : i > 0 && "pt-1")}
+                  style={{ originX: 0, originY: 1 }}
+                  initial={{ opacity: 0, y: "150%", scale: scale.toast, filter: blur.surface }}
+                  animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)", transition: enter }}
+                  exit={{ opacity: 0, scale: scale.toast, filter: blur.surface, transition: leave }}
+                  transition={enter}
+                >
+                  <FeedRow
+                    row={row}
+                    isLast={row === last}
+                    groupKey={group.key}
+                    avatarTone={tone}
+                    typingAvatar={last.kind === "typing"}
+                    onDismiss={onDismiss}
+                  />
+                </motion.div>
+              ));
+            })}
+          </AnimatePresence>
+        </MessageGroup>
+      </LayoutGroup>
+    </motion.div>
+  );
+}
+
+function Toolbar({
+  hiddenCount,
+  canClear,
+  onCollapse,
+  onClear,
+}: {
+  hiddenCount: number;
+  canClear: boolean;
+  onCollapse: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-1 rounded-full border bg-background/80 px-1 py-0.5 text-xs text-muted-foreground shadow-xs backdrop-blur-sm">
+      {hiddenCount > 0 && <span className="px-1.5">+{hiddenCount} anteriores</span>}
+      {canClear && (
+        <Button variant="ghost" size="xs" className="rounded-full text-muted-foreground" onClick={onClear}>
+          Limpar tudo
+        </Button>
+      )}
+      <Tooltip>
+        <AnimateIcon animateOnHover asChild>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="rounded-full text-muted-foreground"
+              aria-label="Minimizar o Folio"
+              onClick={onCollapse}
+            >
+              <ChevronDown />
+            </Button>
+          </TooltipTrigger>
+        </AnimateIcon>
+        <TooltipContent side="top">Minimizar (Esc)</TooltipContent>
+      </Tooltip>
     </div>
+  );
+}
+
+const BUBBLE_VARIANT: Record<FolioTone, "muted" | "tinted" | "outline" | "destructive"> = {
+  info: "muted",
+  success: "tinted",
+  celebrate: "tinted",
+  warning: "outline",
+  error: "destructive",
+};
+
+/** Warnings have no Bubble variant: a warm amber tint on the outline one. */
+const WARNING_BUBBLE =
+  "*:data-[slot=bubble-content]:border-warning/40 *:data-[slot=bubble-content]:bg-[color-mix(in_oklch,var(--warning)_14%,var(--background))]";
+
+function FeedRow({
+  row,
+  isLast,
+  groupKey,
+  avatarTone,
+  typingAvatar,
+  onDismiss,
+}: {
+  row: Row;
+  isLast: boolean;
+  groupKey: string;
+  avatarTone: FolioTone;
+  typingAvatar: boolean;
+  onDismiss: (id: string) => void;
+}) {
+  const glide = useTempoTransition(spring.toast);
+  const swap = useTempoTransition(motionTransition.swap);
+  return (
+    <Message className="items-end">
+      {/* One avatar per group, under its newest bubble; it glides down as the group grows. */}
+      <MessageAvatar className="size-8 min-w-8 overflow-visible rounded-none bg-transparent">
+        {isLast && (
+          <motion.span layoutId={`folio-avatar-${groupKey}`} className="flex" transition={glide}>
+            <Mascot
+              size={32}
+              expression={typingAvatar ? "talking" : expressionForTone(avatarTone)}
+              animate={typingAvatar ? undefined : row.id}
+            />
+          </motion.span>
+        )}
+      </MessageAvatar>
+      <MessageContent className="min-w-0">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.div
+            key={row.kind}
+            className="min-w-0"
+            initial={{ opacity: 0, filter: blur.icon }}
+            animate={{ opacity: 1, filter: "blur(0px)", transition: swap }}
+            exit={{ opacity: 0, filter: blur.icon, transition: swap }}
+          >
+            {row.kind === "typing" ? (
+              <TypingBubble />
+            ) : (
+              <FeedBubble message={row.message} isLast={isLast} onDismiss={onDismiss} />
+            )}
+          </motion.div>
+        </AnimatePresence>
+      </MessageContent>
+    </Message>
+  );
+}
+
+function TypingBubble() {
+  const reduce = useShouldReduceMotion();
+  return (
+    <Bubble variant="muted" className="max-w-full">
+      <BubbleContent className="flex items-center gap-1 rounded-bl-sm border-border/60 px-3.5 py-3 shadow-md" aria-label="Folio está digitando">
+        {[0, 1, 2].map((i) => (
+          <motion.span
+            key={i}
+            className="size-1.5 rounded-full bg-muted-foreground"
+            animate={reduce ? { opacity: [0.35, 1, 0.35] } : { y: [0, -3, 0], opacity: [0.45, 1, 0.45] }}
+            transition={{ duration: 0.7, repeat: Infinity, ease: "easeInOut", delay: i * 0.12 }}
+          />
+        ))}
+      </BubbleContent>
+    </Bubble>
+  );
+}
+
+function FeedBubble({
+  message,
+  isLast,
+  onDismiss,
+}: {
+  message: FolioMessage;
+  isLast: boolean;
+  onDismiss: (id: string) => void;
+}) {
+  const isError = message.tone === "error";
+  return (
+    <Bubble
+      variant={BUBBLE_VARIANT[message.tone]}
+      className={cn("group/bubble max-w-full", message.tone === "warning" && WARNING_BUBBLE)}
+      role={isError ? "alert" : undefined}
+    >
+      <BubbleContent className={cn("border-border/60 pr-7 shadow-md", isLast && "rounded-bl-sm", isError && "border-destructive/25")}>
+        <p className={cn(message.tone === "celebrate" && "font-medium")}>{message.text}</p>
+        {message.detail && <Detail text={message.detail} />}
+        {message.actions && message.actions.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {message.actions.map((action) => (
+              <Button
+                key={action.label}
+                size="xs"
+                variant={isError ? "destructive" : "outline"}
+                className="rounded-full"
+                onClick={() => {
+                  action.onSelect();
+                  onDismiss(message.id);
+                }}
+              >
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        )}
+      </BubbleContent>
+      <AnimateIcon animateOnHover asChild>
+        <button
+          type="button"
+          aria-label="Dispensar mensagem"
+          onClick={() => onDismiss(message.id)}
+          className={cn(
+            "absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full text-muted-foreground transition-[opacity,color,background-color] outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+            isError ? "text-destructive/70 opacity-100" : "opacity-0 group-hover/bubble:opacity-100",
+          )}
+        >
+          <X className="size-3" />
+        </button>
+      </AnimateIcon>
+    </Bubble>
+  );
+}
+
+/** Technical detail: a muted mono line, clamped; click to read it whole. */
+function Detail({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 70 || text.includes("\n");
+  if (!long) return <p className="mt-0.5 font-mono text-[11px] leading-snug break-all opacity-70">{text}</p>;
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen((o) => !o)}
+      aria-expanded={open}
+      title={open ? "Mostrar menos" : "Mostrar tudo"}
+      className={cn(
+        "mt-0.5 block w-full rounded-sm text-left font-mono text-[11px] leading-snug break-all whitespace-pre-wrap opacity-70 outline-none hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+        !open && "line-clamp-2",
+      )}
+    >
+      {text}
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Collapsed                                                                 */
+/* ------------------------------------------------------------------------ */
+
+function CollapsedButton({
+  unread,
+  onExpand,
+  ref,
+}: {
+  unread: FolioMessage[];
+  onExpand: () => void;
+  ref?: Ref<HTMLButtonElement>;
+}) {
+  const pop = useTempoTransition(spring.pop);
+  const leave = useTempoTransition(motionTransition.dismiss);
+  const press = useTempoTransition(spring.press);
+  const latest = unread[unread.length - 1];
+  const hasError = unread.some((m) => m.tone === "error");
+  const label =
+    unread.length === 0
+      ? "Abrir mensagens do Folio"
+      : `Abrir mensagens do Folio, ${unread.length} ${unread.length === 1 ? "nova" : "novas"}`;
+
+  return (
+    <motion.button
+      ref={ref}
+      type="button"
+      aria-label={label}
+      onClick={onExpand}
+      className="pointer-events-auto relative grid size-12 place-items-center rounded-full border bg-background shadow-lg outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      style={{ originX: 1, originY: 1 }}
+      initial={{ opacity: 0, scale: scale.tooltip, filter: blur.surface }}
+      animate={{ opacity: 1, scale: 1, filter: "blur(0px)", transition: pop }}
+      exit={{ opacity: 0, scale: scale.tooltip, filter: blur.surface, transition: leave }}
+      whileTap={{ scale: scale.press, transition: press }}
+    >
+      <Mascot size={32} expression={latest ? expressionForTone(latest.tone) : "happy"} animate={latest?.id} />
+      <AnimatePresence>
+        {unread.length > 0 && <UnreadBadge count={unread.length} alert={hasError} />}
+      </AnimatePresence>
+    </motion.button>
+  );
+}
+
+/** Count badge: pops in, bumps when it grows, digits roll. */
+function UnreadBadge({ count, alert }: { count: number; alert: boolean }) {
+  const [scope, animate] = useAnimate<HTMLSpanElement>();
+  const reduce = useShouldReduceMotion();
+  const bump = useTempoTransition(spring.bounce);
+  const pop = useTempoTransition(spring.pop);
+  const popOut = useTempoTransition(motionTransition.popOut);
+  const previous = useRef(count);
+
+  useEffect(() => {
+    const grew = count > previous.current;
+    previous.current = count;
+    if (grew && !reduce) animate(scope.current, { scale: [1.15, 1] }, bump);
+  }, [count, reduce, animate, scope, bump]);
+
+  return (
+    <motion.span
+      ref={scope}
+      aria-hidden="true"
+      className={cn(
+        "absolute -top-1 -right-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ring-2 ring-background",
+        alert ? "bg-destructive text-white" : "bg-primary text-primary-foreground",
+      )}
+      initial={{ opacity: 0, scale: scale.icon }}
+      animate={{ opacity: 1, scale: 1, transition: pop }}
+      exit={{ opacity: 0, scale: scale.icon, transition: popOut }}
+    >
+      <SlidingNumber number={count} />
+    </motion.span>
   );
 }
