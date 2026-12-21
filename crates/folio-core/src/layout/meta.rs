@@ -152,6 +152,17 @@ fn looks_like_non_author_line(line: &str) -> bool {
     let lower = line.to_lowercase();
     let trimmed = line.trim();
 
+    // Epigraph / attribution / quotation lines
+    if trimmed.starts_with("--")
+        || trimmed.starts_with('—')
+        || trimmed.starts_with('–')
+        || trimmed.starts_with('"')
+        || trimmed.starts_with('“')
+        || lower.contains("lecture notes")
+    {
+        return true;
+    }
+
     // Pure email or URL line
     if trimmed.contains("http://")
         || trimmed.contains("https://")
@@ -530,5 +541,16 @@ mod tests {
         assert_eq!(find_plausible_year("Published May 2024 in Journal"), Some(2024));
         assert_eq!(find_plausible_year("DOI 10.2020/abc © 2023 ACM"), Some(2023));
         assert_eq!(find_plausible_year("D:20220315120000Z"), Some(2022));
+    }
+
+    #[test]
+    fn rejects_epigraph_attribution_lines_as_authors() {
+        assert!(looks_like_non_author_line(
+            "-- H. Lindholm, Lecture Notes on Stiff Systems"
+        ));
+        assert!(looks_like_non_author_line("— Albert Einstein"));
+        assert!(!looks_like_non_author_line(
+            "Nadia Kowalski, Thomas Lindholm"
+        ));
     }
 }

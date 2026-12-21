@@ -16,6 +16,8 @@ pub struct Line {
     pub dominant_size: f32,
     /// Fraction of non-whitespace characters that are bold (0.0..=1.0).
     pub bold_ratio: f32,
+    /// Fraction of non-whitespace characters that are italic (0.0..=1.0).
+    pub italic_ratio: f32,
     /// Fraction of non-whitespace characters that are monospace (0.0..=1.0).
     pub mono_ratio: f32,
     /// Plain concatenated text (with inferred spaces between runs).
@@ -38,7 +40,7 @@ impl Line {
         }
 
         let (dominant_size, baseline) = compute_dominant_metrics(&runs);
-        let (bold_ratio, mono_ratio) = compute_style_ratios(&runs);
+        let (bold_ratio, italic_ratio, mono_ratio) = compute_style_ratios(&runs);
         let text = concat_run_text(&runs, dominant_size);
 
         Some(Self {
@@ -48,6 +50,7 @@ impl Line {
             baseline,
             dominant_size,
             bold_ratio,
+            italic_ratio,
             mono_ratio,
             text,
         })
@@ -355,9 +358,10 @@ fn compute_dominant_metrics(runs: &[TextRun]) -> (f32, f32) {
     }
 }
 
-fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32) {
+fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32, f32) {
     let mut total = 0usize;
     let mut bold = 0usize;
+    let mut italic = 0usize;
     let mut mono = 0usize;
     for r in runs {
         let count = r.text.chars().filter(|c| !c.is_whitespace()).count();
@@ -365,14 +369,18 @@ fn compute_style_ratios(runs: &[TextRun]) -> (f32, f32) {
         if r.bold {
             bold += count;
         }
+        if r.italic {
+            italic += count;
+        }
         if r.monospace {
             mono += count;
         }
     }
     if total == 0 {
-        (0.0, 0.0)
+        (0.0, 0.0, 0.0)
     } else {
-        (bold as f32 / total as f32, mono as f32 / total as f32)
+        let t = total as f32;
+        (bold as f32 / t, italic as f32 / t, mono as f32 / t)
     }
 }
 

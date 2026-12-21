@@ -139,9 +139,23 @@ fn should_split_block(
         return true;
     }
 
-    // 3. Special section markers starting on a new line (Abstract/Keywords/Resumo/etc.).
+    // 3. Special section markers or publication metadata lines starting on a new line.
     let curr_trim = curr.text.trim();
-    if starts_with_keywords_label(curr_trim) || starts_with_abstract_label(curr_trim) {
+    if starts_with_keywords_label(curr_trim)
+        || starts_with_abstract_label(curr_trim)
+        || starts_with_pub_metadata_label(curr_trim)
+    {
+        return true;
+    }
+
+    // 3b. Centered front-matter lines (e.g. author / affiliation / publication info)
+    //     with distinct italic style or size stay as separate paragraphs.
+    if bounds.width() > 120.0
+        && line_is_centered(prev, bounds)
+        && line_is_centered(curr, bounds)
+        && ((prev.italic_ratio - curr.italic_ratio).abs() >= 0.80
+            || (prev.dominant_size - curr.dominant_size).abs() >= 0.45)
+    {
         return true;
     }
 
@@ -718,6 +732,26 @@ pub fn strip_prefix_from_spans(spans: &[Span], mut bytes_to_strip: usize) -> Vec
     normalize_spans(out)
 }
 
+fn starts_with_pub_metadata_label(s: &str) -> bool {
+    let lower = s.trim_start().to_lowercase();
+    for prefix in [
+        "published:",
+        "received:",
+        "accepted:",
+        "doi:",
+        "publicado:",
+        "recebido:",
+        "aceito:",
+        "correspondence:",
+        "corresponding author:",
+    ] {
+        if lower.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn starts_with_keywords_label(s: &str) -> bool {
     let lower = s.trim_start().to_lowercase();
     for prefix in [
@@ -964,5 +998,39 @@ mod tests {
             blocks.iter().map(|b| &b.plain_text).collect::<Vec<_>>()
         );
         assert!(blocks[0].plain_text.contains("accepting tokenized documents"));
+    }
+
+    #[test]
+    fn separates_centered_affiliation_and_published_metadata_lines() {
+        use crate::layout::columns::layout_page;
+
+        let mut affil = mk_run(
+            "Department of Computer Science, Northbridge University, Seattle, WA, USA",
+            167.8,
+            444.2,
+            114.5,
+            9.0,
+        );
+        affil.italic = true;
+        let pub_line = mk_run(
+            "Published: March 2025 | DOI: 10.1234/folio.2025.0042",
+            211.4,
+            400.6,
+            128.5,
+            8.5,
+        );
+        // Add a full-width reference run so bounds reflect the full page content width.
+        let body = mk_run(
+            "Full width body line defining the page left and right text bounds accurately.",
+            54.0,
+            558.0,
+            200.0,
+            10.0,
+        );
+        let layout = layout_page(1, 612.0, 792.0, &[affil, pub_line, body]);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks[0].plain_text.contains("Northbridge University"));
+        assert!(blocks[1].plain_text.starts_with("Published: March 2025"));
     }
 }
