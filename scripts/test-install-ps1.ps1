@@ -1,0 +1,323 @@
+<#
+.SYNOPSIS
+    End-to-end test suite for install.ps1 using fake release archives and env hooks.
+
+.DESCRIPTION
+    Builds fake Windows release .zip archives conforming to docs/release.md and exercises
+    install, checksum verification, force reinstall, doctor, update, iex/scriptblock
+    invocation, and uninstall (with and without -Purge) using FOLIO_PREFIX and
+    FOLIO_SKIP_DEPS=1.
+
+    Runs natively on Windows (PowerShell 5.1 and 7+) and on Linux with pwsh (skipping
+    Windows-only Start Menu shortcut checks when not on Windows).
+#>
+$ErrorActionPreference = 'Stop'
+
+$OnWindows = ($env:OS -eq 'Windows_NT') -or ($PSVersionTable.PSVersion.Major -lt 6) -or ($PSVersionTable.Platform -eq 'Win32NT')
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$InstallerPath = Join-Path $RepoRoot 'install.ps1'
+
+if (-not (Test-Path -LiteralPath $InstallerPath)) {
+    throw "Installer not found at $InstallerPath"
+}
+
+$script:Passed = 0
+$script:Failed = 0
+
+function Assert-True([bool]$Condition, [string]$Message) {
+    if ($Condition) {
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+        $script:Passed++
+    } else {
+        Write-Host "  [FAIL] $Message" -ForegroundColor Red
+        $script:Failed++
+        throw "Assertion failed: $Message"
+    }
+}
+
+function Assert-Equal($Actual, $Expected, [string]$Message) {
+    if ($Actual -eq $Expected) {
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+        $script:Passed++
+    } else {
+        Write-Host "  [FAIL] $Message (expected '$Expected', got '$Actual')" -ForegroundColor Red
+        $script:Failed++
+        throw "Assertion failed: $Message (expected '$Expected', got '$Actual')"
+    }
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Content) {
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $Content, $utf8)
+}
+
+function New-FakeReleaseArchive([string]$WorkDir, [string]$Version) {
+    $stageRoot = Join-Path $WorkDir "stage-$Version"
+    $topDir = Join-Path $stageRoot "folio-$Version"
+
+    New-Item -ItemType Directory -Path (Join-Path $topDir 'bin') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path (Join-Path (Join-Path $topDir 'engine') 'src') 'folio_images') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $topDir 'share') -Force | Out-Null
+
+    Write-Utf8NoBom (Join-Path $topDir 'VERSION') "$Version`n"
+    Write-Utf8NoBom (Join-Path $topDir 'LICENSE') "AGPL-3.0-only`n"
+    Write-Utf8NoBom (Join-Path $topDir 'README.md') "# Folio $Version`n"
+    Write-Utf8NoBom (Join-Path (Join-Path $topDir 'bin') 'folio.exe') "fake-folio-$Version"
+    Write-Utf8NoBom (Join-Path (Join-Path $topDir 'bin') 'folio-app.exe') "fake-folio-app-$Version"
+    Write-Utf8NoBom (Join-Path (Join-Path $topDir 'engine') 'pyproject.toml') "[project]`nname = `"folio-images`"`nversion = `"$Version`"`n"
+    Write-Utf8NoBom (Join-Path (Join-Path $topDir 'engine') 'uv.lock') "version = 1`n"
+    Write-Utf8NoBom (Join-Path (Join-Path (Join-Path (Join-Path $topDir 'engine') 'src') 'folio_images') '__init__.py') "# fake`n"
+    Write-Utf8NoBom (Join-Path (Join-Path $topDir 'share') 'folio.png') "fake-png"
+
+    $assetName = "folio-$Version-x86_64-pc-windows-msvc.zip"
+    $zipPath = Join-Path $WorkDir $assetName
+    if (Test-Path -LiteralPath $zipPath) {
+        Remove-Item -LiteralPath $zipPath -Force
+    }
+
+    $prevProgress = $global:ProgressPreference
+    $global:ProgressPreference = 'SilentlyContinue'
+    try {
+        Compress-Archive -Path $topDir -DestinationPath $zipPath -Force
+    } finally {
+        $global:ProgressPreference = $prevProgress
+    }
+
+    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumsPath = Join-Path $WorkDir "SHA256SUMS-$Version"
+    Write-Utf8NoBom $sumsPath "$hash  $assetName`n"
+
+    return [PSCustomObject]@{
+        Version   = $Version
+        AssetName = $assetName
+        ZipPath   = $zipPath
+        SumsPath  = $sumsPath
+        Hash      = $hash
+    }
+}
+
+function Invoke-InstallerFile([string[]]$Arguments) {
+    $shellExe = (Get-Process -Id $PID).Path
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $InstallerPath) + $Arguments
+    if (-not $OnWindows) {
+        $argList = @('-NoProfile', '-File', $InstallerPath) + $Arguments
+    }
+    $output = & $shellExe @argList 2>&1
+    $code = $LASTEXITCODE
+    return [PSCustomObject]@{
+        ExitCode = $code
+        Output   = ($output | Out-String)
+    }
+}
+
+# Save caller environment
+$savedEnv = @{
+    FOLIO_ARCHIVE    = $env:FOLIO_ARCHIVE
+    FOLIO_SHA256SUMS = $env:FOLIO_SHA256SUMS
+    FOLIO_PREFIX     = $env:FOLIO_PREFIX
+    FOLIO_SKIP_DEPS  = $env:FOLIO_SKIP_DEPS
+    FOLIO_VERSION    = $env:FOLIO_VERSION
+    FOLIO_YES        = $env:FOLIO_YES
+    APPDATA          = $env:APPDATA
+    PATH             = $env:Path
+}
+
+$workDir = Join-Path ([IO.Path]::GetTempPath()) ("folio-ps1-test-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+try {
+    Write-Host "=== Testing install.ps1 (OnWindows=$OnWindows, PS=$($PSVersionTable.PSVersion)) ===" -ForegroundColor Cyan
+
+    # 0. Syntax check via PowerShell AST parser
+    Write-Host "`n--- 0. Parser syntax check ---" -ForegroundColor Cyan
+    $tokens = $null
+    $parseErrors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($InstallerPath, [ref]$tokens, [ref]$parseErrors)
+    Assert-Equal $parseErrors.Count 0 "install.ps1 parses with zero syntax errors"
+
+    $prefixDir = Join-Path $workDir 'prefix'
+    $appdataDir = Join-Path $workDir 'appdata'
+    $vaultDir = Join-Path $workDir 'obsidian-vault'
+    New-Item -ItemType Directory -Path $appdataDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $vaultDir -Force | Out-Null
+
+    $rel1 = New-FakeReleaseArchive $workDir '0.1.0'
+    $rel2Rc = New-FakeReleaseArchive $workDir '0.2.0-rc.1'
+    $rel2 = New-FakeReleaseArchive $workDir '0.2.0'
+    $badSums = Join-Path $workDir 'SHA256SUMS-bad'
+    Write-Utf8NoBom $badSums ("0" * 64 + "  $($rel1.AssetName)`n")
+
+    $env:FOLIO_PREFIX = $prefixDir
+    $env:FOLIO_SKIP_DEPS = '1'
+    $env:APPDATA = $appdataDir
+    $env:FOLIO_VERSION = ''
+    $env:FOLIO_YES = ''
+
+    # 1. Help flags (-Help and --help)
+    Write-Host "`n--- 1. Help output ---" -ForegroundColor Cyan
+    $r = Invoke-InstallerFile @('-Help')
+    Assert-Equal $r.ExitCode 0 "-Help exits 0"
+    Assert-True ($r.Output -match 'Folio installer for Windows') "-Help displays usage"
+
+    $r = Invoke-InstallerFile @('--help')
+    Assert-Equal $r.ExitCode 0 "--help exits 0"
+
+    $r = Invoke-InstallerFile @('bogus-command')
+    Assert-Equal $r.ExitCode 1 "unknown command exits 1"
+
+    $env:FOLIO_ARCHIVE = $rel1.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel1.SumsPath
+    $r = Invoke-InstallerFile @('update', '-Yes')
+    Assert-Equal $r.ExitCode 1 "update before install exits 1"
+    Assert-True ($r.Output -match 'not installed') "update before install reports not installed"
+
+    # 2. Checksum mismatch must fail before touching prefix
+    Write-Host "`n--- 2. SHA256 mismatch rejection ---" -ForegroundColor Cyan
+    $env:FOLIO_ARCHIVE = $rel1.ZipPath
+    $env:FOLIO_SHA256SUMS = $badSums
+    $r = Invoke-InstallerFile @('install', '-Yes')
+    Assert-Equal $r.ExitCode 1 "Install rejects mismatched SHA256"
+    Assert-True ($r.Output -match 'SHA256 mismatch') "Error reports SHA256 mismatch"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefixDir 'current'))) "Prefix was not modified on checksum failure"
+
+    # 3. Install 0.1.0 with valid checksum
+    Write-Host "`n--- 3. Fresh install 0.1.0 ---" -ForegroundColor Cyan
+    $env:FOLIO_ARCHIVE = $rel1.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel1.SumsPath
+    $r = Invoke-InstallerFile @('install', '-Yes')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "Install 0.1.0 exits 0"
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.1.0')) "versions/0.1.0 created"
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION')) "current/VERSION exists"
+    $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
+    Assert-Equal $installedVer '0.1.0' "current/VERSION reads 0.1.0"
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio.exe')) "current/bin/folio.exe exists"
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $prefixDir 'current') 'engine') 'pyproject.toml')) "current/engine/pyproject.toml exists"
+    if ($OnWindows) {
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'applications') 'Folio.lnk')) "Windows shortcut created in <prefix>/applications/Folio.lnk"
+    }
+
+    # 4. Reinstall same version without -Force skips; with -Force reinstalls
+    Write-Host "`n--- 4. Same-version guard & -Force ---" -ForegroundColor Cyan
+    $r = Invoke-InstallerFile @('install', '-Yes')
+    Assert-Equal $r.ExitCode 0 "Reinstall same version without -Force exits 0"
+    Assert-True ($r.Output -match 'already installed') "Reports already installed"
+
+    $r = Invoke-InstallerFile @('install', '-Yes', '-Force')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "Reinstall same version with -Force exits 0"
+    Assert-True ($r.Output -match 'Activated Folio 0\.1\.0') "Reinstall with -Force re-activates 0.1.0"
+
+    # 5. Doctor with installed 0.1.0 and valid config/vault
+    Write-Host "`n--- 5. Doctor checks ---" -ForegroundColor Cyan
+    $configFile = Join-Path (Join-Path $appdataDir 'folio') 'config.toml'
+    Write-Utf8NoBom $configFile "vault = '$vaultDir'`n"
+    $hasUv = $null -ne (Get-Command uv -ErrorAction SilentlyContinue)
+    $r = Invoke-InstallerFile @('doctor')
+    Assert-True ($r.Output -match 'Installed version: 0\.1\.0') "doctor reports installed version 0.1.0"
+    Assert-True ($r.Output -match 'Config:') "doctor reports config status"
+    if ($hasUv) {
+        Assert-Equal $r.ExitCode 0 "doctor exits 0 when installed and uv is present"
+    } else {
+        Assert-Equal $r.ExitCode 1 "doctor exits 1 when uv is missing"
+    }
+
+    # 6. Update with same version is a no-op
+    Write-Host "`n--- 6. Update (already up to date) ---" -ForegroundColor Cyan
+    $r = Invoke-InstallerFile @('update', '-Yes')
+    Assert-Equal $r.ExitCode 0 "update with same version exits 0"
+    Assert-True ($r.Output -match 'already up to date') "update reports already up to date"
+
+    # 7. Update through prerelease 0.2.0-rc.1 -> 0.2.0 (SemVer + skip checksum warning + old version cleanup)
+    Write-Host "`n--- 7. Update SemVer (0.1.0 -> 0.2.0-rc.1 -> 0.2.0, no downgrade) ---" -ForegroundColor Cyan
+    $env:FOLIO_ARCHIVE = $rel2Rc.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel2Rc.SumsPath
+    $r = Invoke-InstallerFile @('update', '-Yes')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "update from 0.1.0 to 0.2.0-rc.1 exits 0"
+    $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
+    Assert-Equal $installedVer '0.2.0-rc.1' "current/VERSION updated to 0.2.0-rc.1"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.1.0'))) "older version 0.1.0 deleted after update"
+
+    $env:FOLIO_ARCHIVE = $rel2.ZipPath
+    $env:FOLIO_SHA256SUMS = ''
+    $r = Invoke-InstallerFile @('update', '-Yes')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "update from 0.2.0-rc.1 to 0.2.0 exits 0"
+    Assert-True ($r.Output -match 'skipping SHA256 verification') "warns when FOLIO_SHA256SUMS is unset with FOLIO_ARCHIVE"
+    $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
+    Assert-Equal $installedVer '0.2.0' "current/VERSION updated to 0.2.0"
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.2.0')) "versions/0.2.0 exists"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.2.0-rc.1'))) "older version 0.2.0-rc.1 deleted after update"
+
+    # Attempting to update from 0.2.0 to 0.2.0-rc.1 must NOT downgrade
+    $env:FOLIO_ARCHIVE = $rel2Rc.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel2Rc.SumsPath
+    $r = Invoke-InstallerFile @('update', '-Yes')
+    Assert-Equal $r.ExitCode 0 "update from 0.2.0 to 0.2.0-rc.1 exits 0 (no-op)"
+    Assert-True ($r.Output -match 'already up to date') "does not downgrade 0.2.0 to 0.2.0-rc.1"
+    $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
+    Assert-Equal $installedVer '0.2.0' "remains on 0.2.0"
+
+    # 8. Scriptblock and iex invocation forms
+    Write-Host "`n--- 8. Scriptblock & iex invocation forms ---" -ForegroundColor Cyan
+    $scriptText = Get-Content -LiteralPath $InstallerPath -Raw
+    $env:FOLIO_YES = '1'
+    $env:FOLIO_ARCHIVE = $rel2.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel2.SumsPath
+    # iex form (default action install; 0.2.0 already installed -> no-op, must not kill process)
+    $scriptText | Invoke-Expression
+    Assert-True $true "iex invocation completed without terminating session"
+
+    # scriptblock form with POSIX --help
+    & ([scriptblock]::Create($scriptText)) --help
+    Assert-True $true "scriptblock invocation with --help completed"
+
+    # 9. Uninstall without -Purge keeps config and vault
+    Write-Host "`n--- 9. Uninstall (keep config & vault) ---" -ForegroundColor Cyan
+    $r = Invoke-InstallerFile @('uninstall', '-Yes')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "uninstall exits 0"
+    Assert-True (-not (Test-Path -LiteralPath $prefixDir)) "install root removed"
+    Assert-True (Test-Path -LiteralPath $configFile) "config.toml preserved without -Purge"
+    Assert-True (Test-Path -LiteralPath $vaultDir) "Obsidian vault untouched"
+
+    # 10. Doctor fails when Folio is not installed
+    Write-Host "`n--- 10. Doctor after uninstall ---" -ForegroundColor Cyan
+    $r = Invoke-InstallerFile @('doctor')
+    Assert-Equal $r.ExitCode 1 "doctor exits 1 when Folio is not installed"
+
+    # 11. Reinstall and uninstall with -Purge removes config but NEVER touches vault
+    Write-Host "`n--- 11. Uninstall -Purge (removes config, preserves vault) ---" -ForegroundColor Cyan
+    $env:FOLIO_ARCHIVE = $rel2.ZipPath
+    $env:FOLIO_SHA256SUMS = $rel2.SumsPath
+    $r = Invoke-InstallerFile @('install', '-Yes')
+    Assert-Equal $r.ExitCode 0 "reinstall before purge exits 0"
+
+    $r = Invoke-InstallerFile @('uninstall', '-Purge', '-Yes')
+    if ($r.ExitCode -ne 0) { Write-Host $r.Output }
+    Assert-Equal $r.ExitCode 0 "uninstall -Purge exits 0"
+    Assert-True (-not (Test-Path -LiteralPath $prefixDir)) "install root removed on purge"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $appdataDir 'folio'))) "config directory removed on -Purge"
+    Assert-True (Test-Path -LiteralPath $vaultDir) "Obsidian vault STILL untouched after -Purge"
+
+    Write-Host "`n=== All $($script:Passed) assertions passed! ===" -ForegroundColor Green
+} finally {
+    # Restore environment
+    $env:FOLIO_ARCHIVE = $savedEnv.FOLIO_ARCHIVE
+    $env:FOLIO_SHA256SUMS = $savedEnv.FOLIO_SHA256SUMS
+    $env:FOLIO_PREFIX = $savedEnv.FOLIO_PREFIX
+    $env:FOLIO_SKIP_DEPS = $savedEnv.FOLIO_SKIP_DEPS
+    $env:FOLIO_VERSION = $savedEnv.FOLIO_VERSION
+    $env:FOLIO_YES = $savedEnv.FOLIO_YES
+    $env:APPDATA = $savedEnv.APPDATA
+    $env:Path = $savedEnv.PATH
+
+    if (Test-Path -LiteralPath $workDir) {
+        Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
