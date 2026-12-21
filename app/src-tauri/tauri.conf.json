@@ -14,12 +14,14 @@
       {
         "label": "main",
         "title": "Folio",
-        "width": 780,
-        "height": 640,
-        "minWidth": 540,
-        "minHeight": 460,
+        "width": 1280,
+        "height": 820,
+        "minWidth": 760,
+        "minHeight": 540,
         "resizable": true,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "maximized": true,
+        "center": true
       }
     ],
     "security": {

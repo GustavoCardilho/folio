@@ -1,0 +1,84 @@
+import { AnimatePresence, motion } from "motion/react";
+import {
+  blur,
+  ReducedMotionConfig,
+  transition,
+  useTempoTransition,
+} from "@animate-ui/react/utils/motion";
+
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { FolioFeed } from "@/folio/FolioFeed";
+import { FolioProvider } from "@/folio/folio";
+import { HomePage } from "@/pages/HomePage";
+import { IntegrationsPage } from "@/pages/IntegrationsPage";
+import { SettingsPage } from "@/pages/SettingsPage";
+import { PreferencesProvider } from "@/settings/preferences";
+import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
+import { findTool } from "@/tools/registry";
+import { AppSidebar } from "./AppSidebar";
+import { ConfigProvider } from "./config";
+import { NavigationProvider, useNavigation, type ViewId } from "./navigation";
+
+function ViewContent({ view }: { view: ViewId }) {
+  if (view === "home") return <HomePage />;
+  if (view === "settings") return <SettingsPage />;
+  if (view === "integrations") return <IntegrationsPage />;
+  const tool = findTool(view.slice("tool:".length));
+  if (!tool) return <HomePage />;
+  if (tool.status === "soon" || !tool.Page) return <ComingSoonPage tool={tool} />;
+  return <tool.Page />;
+}
+
+/** Swaps pages like tab panels: the old one blurs out, then the new one fades in. */
+function AnimatedView() {
+  const { view } = useNavigation();
+  const panelOut = useTempoTransition(transition.panelOut);
+  const panelIn = useTempoTransition(transition.panelIn);
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div
+        key={view}
+        className="min-h-full"
+        initial={{ opacity: 0, filter: blur.panel }}
+        animate={{ opacity: 1, filter: "blur(0px)", transition: panelIn }}
+        exit={{ opacity: 0, filter: blur.panel, transition: panelOut }}
+      >
+        <ViewContent view={view} />
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+function Shell() {
+  return (
+    <SidebarProvider>
+      <AppSidebar />
+      <SidebarInset className="relative h-svh overflow-hidden">
+        <SidebarTrigger className="absolute top-3 left-3 z-20 text-muted-foreground" />
+        <div className="h-full overflow-y-auto">
+          <AnimatedView />
+        </div>
+        <FolioFeed />
+      </SidebarInset>
+    </SidebarProvider>
+  );
+}
+
+export function App() {
+  return (
+    <ReducedMotionConfig>
+      <PreferencesProvider>
+        <FolioProvider>
+          <ConfigProvider>
+            <NavigationProvider>
+              <TooltipProvider delayDuration={300}>
+                <Shell />
+              </TooltipProvider>
+            </NavigationProvider>
+          </ConfigProvider>
+        </FolioProvider>
+      </PreferencesProvider>
+    </ReducedMotionConfig>
+  );
+}
