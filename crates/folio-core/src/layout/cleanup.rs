@@ -29,6 +29,8 @@ pub fn remove_headers_footers(pages: &[Page], page_runs: &[Vec<TextRun>]) -> Vec
 
     let mut drop_flags: Vec<Vec<bool>> = page_runs.iter().map(|r| vec![false; r.len()]).collect();
     let mut candidates: Vec<MarginLine> = Vec::new();
+    let body_size = estimate_body_size(page_runs);
+    let p1_hints = extract_page1_header_hints(pages.first(), page_runs.first(), body_size);
 
     for (p_idx, (page, runs)) in pages.iter().zip(page_runs.iter()).enumerate() {
         if page.height <= 0.0 || runs.is_empty() {
@@ -110,6 +112,28 @@ pub fn remove_headers_footers(pages: &[Page], page_runs: &[Vec<TextRun>]) -> Vec
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Fallback for 2-page articles (where page 1 suppresses the running header
+    // so page 2's header appears only once): drop tight outer-margin lines on
+    // page >= 2 that match page-1 author surnames or title fragments.
+    for cand in &candidates {
+        if cand.page_idx >= 1
+            && is_single_page_running_header(
+                &page_runs[cand.page_idx],
+                &cand.run_indices,
+                &cand.raw_text,
+                cand.y_center,
+                cand.is_top,
+                pages[cand.page_idx].height,
+                body_size,
+                &p1_hints,
+            )
+        {
+            for &ridx in &cand.run_indices {
+                drop_flags[cand.page_idx][ridx] = true;
             }
         }
     }
@@ -304,6 +328,170 @@ pub fn is_standalone_page_number(s: &str) -> bool {
         )
 }
 
+struct Page1Hints {
+    title_words: HashSet<String>,
+    author_words: HashSet<String>,
+}
+
+fn estimate_body_size(page_runs: &[Vec<TextRun>]) -> f32 {
+    let mut counts: HashMap<i32, (usize, f32)> = HashMap::new();
+    for runs in page_runs {
+        for r in runs {
+            if !r.size.is_finite() || r.size <= 0.0 {
+                continue;
+            }
+            let c = r.text.chars().filter(|ch| !ch.is_whitespace()).count();
+            if c == 0 {
+                continue;
+            }
+            let key = (r.size * 2.0).round() as i32;
+            let entry = counts.entry(key).or_insert((0, 0.0));
+            entry.0 += c;
+            entry.1 += r.size * c as f32;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1 .0.cmp(&b.1 .0))
+        .map(|(_, (c, sum))| sum / c as f32)
+        .unwrap_or(10.0)
+}
+
+fn extract_page1_header_hints(
+    page1: Option<&Page>,
+    runs1: Option<&Vec<TextRun>>,
+    body_size: f32,
+) -> Page1Hints {
+    let mut title_words = HashSet::new();
+    let mut author_words = HashSet::new();
+    let (Some(page), Some(runs)) = (page1, runs1) else {
+        return Page1Hints {
+            title_words,
+            author_words,
+        };
+    };
+    if page.height <= 0.0 || runs.is_empty() {
+        return Page1Hints {
+            title_words,
+            author_words,
+        };
+    }
+
+    let max_title_size = runs
+        .iter()
+        .filter(|r| is_finite_rect(&r.bbox) && r.bbox.y0 <= page.height * 0.40 && r.size.is_finite())
+        .map(|r| r.size)
+        .fold(0.0_f32, f32::max);
+
+    if max_title_size < body_size + 1.0 {
+        return Page1Hints {
+            title_words,
+            author_words,
+        };
+    }
+
+    let mut title_y1 = 0.0_f32;
+    for r in runs {
+        if is_finite_rect(&r.bbox)
+            && r.bbox.y0 <= page.height * 0.40
+            && (r.size - max_title_size).abs() <= 0.75
+        {
+            title_y1 = title_y1.max(r.bbox.y1);
+            for w in significant_words(&r.text) {
+                title_words.insert(w);
+            }
+        }
+    }
+
+    for r in runs {
+        if is_finite_rect(&r.bbox)
+            && r.bbox.y0 >= title_y1 - 2.0
+            && r.bbox.y0 <= title_y1 + 45.0
+            && r.size >= body_size - 1.5
+            && !r.italic
+        {
+            for w in significant_words(&r.text) {
+                author_words.insert(w);
+            }
+        }
+    }
+
+    Page1Hints {
+        title_words,
+        author_words,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_single_page_running_header(
+    runs: &[TextRun],
+    indices: &[usize],
+    trimmed: &str,
+    y_center: f32,
+    is_top: bool,
+    page_height: f32,
+    body_size: f32,
+    hints: &Page1Hints,
+) -> bool {
+    if trimmed.chars().count() > 180 {
+        return false;
+    }
+    let norm = normalize_for_repeat(trimmed, true);
+    if is_protected_heading(&norm) {
+        return false;
+    }
+
+    let in_tight_margin = if is_top {
+        y_center <= page_height * 0.075
+    } else {
+        y_center >= page_height * 0.925
+    };
+    if !in_tight_margin {
+        return false;
+    }
+
+    let max_size = indices
+        .iter()
+        .map(|&i| runs[i].size)
+        .fold(0.0_f32, f32::max);
+    let any_bold = indices.iter().any(|&i| runs[i].bold);
+    let all_italic = indices.iter().all(|&i| runs[i].italic);
+    if max_size > body_size - 0.4 && (!all_italic || max_size > body_size + 0.5) {
+        return false;
+    }
+    if any_bold && max_size >= body_size {
+        return false;
+    }
+
+    let lower = trimmed.to_lowercase();
+    if lower.contains("et al.") {
+        return true;
+    }
+
+    let words = significant_words(trimmed);
+    if words.is_empty() {
+        return false;
+    }
+
+    let author_hits = words
+        .iter()
+        .filter(|w| hints.author_words.contains(w.as_str()))
+        .count();
+    let title_hits = words
+        .iter()
+        .filter(|w| hints.title_words.contains(w.as_str()))
+        .count();
+
+    author_hits >= 1 || title_hits >= 2 || (title_hits >= 1 && title_hits * 2 >= words.len())
+}
+
+fn significant_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.chars().count() >= 4)
+        .map(str::to_lowercase)
+        .collect()
+}
+
 fn is_protected_heading(norm: &str) -> bool {
     matches!(
         norm,
@@ -379,5 +567,55 @@ mod tests {
         assert_eq!(cleaned[0][0].text, "Body text on page one.");
         assert_eq!(cleaned[1].len(), 1);
         assert_eq!(cleaned[1][0].text, "Body text on page two.");
+    }
+
+    #[test]
+    fn removes_two_page_running_header_matching_authors_or_title() {
+        let mut h_left = mk_run("Vance et al.", 54.0, 31.0, 94.0, 41.0);
+        h_left.size = 8.5;
+        h_left.italic = true;
+        let mut h_right =
+            mk_run("Adaptive Indexing for Low-Latency Streams", 370.0, 31.0, 558.0, 41.0);
+        h_right.size = 8.5;
+        h_right.italic = true;
+
+        let mut title =
+            mk_run("Adaptive Indexing for Low-Latency Streams", 104.0, 60.0, 508.0, 78.0);
+        title.size = 17.0;
+        title.bold = true;
+        let mut authors = mk_run("Elena Vance, Marcus Chen", 205.0, 90.0, 406.0, 102.0);
+        authors.size = 10.5;
+        let mut body1 = mk_run(
+            "Regular body text on page one establishing ten point font size across the article.",
+            54.0,
+            200.0,
+            500.0,
+            212.0,
+        );
+        body1.size = 10.0;
+        let mut body2 = mk_run(
+            "Regular body text on page two that must survive header cleanup intact.",
+            54.0,
+            80.0,
+            500.0,
+            92.0,
+        );
+        body2.size = 10.0;
+
+        let p1 = Page {
+            number: 1,
+            width: 612.0,
+            height: 792.0,
+            runs: vec![title, authors, body1],
+        };
+        let p2 = Page {
+            number: 2,
+            width: 612.0,
+            height: 792.0,
+            runs: vec![h_left, h_right, body2],
+        };
+        let cleaned = remove_headers_footers(&[p1.clone(), p2.clone()], &[p1.runs, p2.runs]);
+        assert_eq!(cleaned[1].len(), 1);
+        assert!(cleaned[1][0].text.contains("must survive header cleanup"));
     }
 }
