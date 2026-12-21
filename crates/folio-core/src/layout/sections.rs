@@ -93,6 +93,7 @@ pub fn build_blocks(
     //    References, Lists, Preformatted, Headings, and Paragraphs.
     let mut in_references = false;
     let mut ref_col_left: Option<(u32, usize, f32)> = None; // (page, col, min_x0)
+    let mut prev_mono_pre: Option<(u32, usize, f32)> = None; // (page, col, y1)
     let mut i = 0;
     while i < raw_blocks.len() {
         if is_footnote_block[i] {
@@ -250,11 +251,33 @@ pub fn build_blocks(
         if b.is_preformatted {
             let text = format_preformatted_text(&b.lines);
             if !text.trim().is_empty() {
+                let merge_mono = b.mono_ratio >= 0.80
+                    && prev_mono_pre.is_some_and(|(pp, pc, py1)| {
+                        pp == b.anchor.page
+                            && pc == b.anchor.column
+                            && (b.bbox.y0 - py1) <= b.dominant_size * 3.5
+                    });
+                if merge_mono {
+                    if let Some((_, Block::Preformatted { text: prev_text })) = anchored.last_mut()
+                    {
+                        prev_text.push_str("\n\n");
+                        prev_text.push_str(&text);
+                        prev_mono_pre = Some((b.anchor.page, b.anchor.column, b.bbox.y1));
+                        i += 1;
+                        continue;
+                    }
+                }
+                prev_mono_pre = if b.mono_ratio >= 0.80 {
+                    Some((b.anchor.page, b.anchor.column, b.bbox.y1))
+                } else {
+                    None
+                };
                 anchored.push((b.anchor, Block::Preformatted { text }));
             }
             i += 1;
             continue;
         }
+        prev_mono_pre = None;
 
         // Bullet list (collect consecutive bullet blocks into one Block::List).
         if parse_bullet_prefix(trimmed).is_some() {

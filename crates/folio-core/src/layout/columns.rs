@@ -463,11 +463,14 @@ fn find_two_col_gutter(rows: &[YRow], min_x: f32, content_w: f32) -> Option<f32>
             .filter(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 > center)
             .collect();
         if !left_runs.is_empty() {
-            left_spans.push(left_runs.last().unwrap().bbox.x1 - left_runs.first().unwrap().bbox.x0);
+            // Use actual summed ink width (not outer span) so sparse multi-column
+            // tables on a 1-column page are not mistaken for 2-column prose.
+            let ink_l: f32 = left_runs.iter().map(|r| r.bbox.width().max(0.0)).sum();
+            left_spans.push(ink_l);
         }
         if !right_runs.is_empty() {
-            right_spans
-                .push(right_runs.last().unwrap().bbox.x1 - right_runs.first().unwrap().bbox.x0);
+            let ink_r: f32 = right_runs.iter().map(|r| r.bbox.width().max(0.0)).sum();
+            right_spans.push(ink_r);
         }
     }
 
@@ -650,6 +653,44 @@ mod tests {
         assert_eq!(layout.slices.len(), 2);
         assert!(layout.slices[0].lines[0].text.starts_with("Left staggered"));
         assert!(layout.slices[1].lines[0].text.starts_with("Right staggered"));
+    }
+
+    #[test]
+    fn does_not_split_single_column_page_with_sparse_table() {
+        let mut runs = Vec::new();
+        // Full-width prose above table
+        for i in 0..4 {
+            let y = 80.0 + i as f32 * 14.0;
+            runs.push(mk_run(
+                "Full width single column prose paragraph spanning across the entire page width.",
+                72.0,
+                540.0,
+                y,
+                10.0,
+            ));
+        }
+        // Sparse 4-column table (short cells with wide gaps)
+        for (i, (c0, c1, c2, c3)) in [
+            ("Flat", "4.2", "38.6", "3072"),
+            ("IVF-PQ", "62.5", "6.4", "480"),
+            ("HNSW", "184.0", "2.9", "4120"),
+            ("Hybrid", "96.8", "3.1", "1740"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 200.0 + i as f32 * 20.0;
+            runs.push(mk_run(c0, 92.0, 120.0, y, 8.5));
+            runs.push(mk_run(c1, 290.0, 308.8, y, 8.5));
+            runs.push(mk_run(c2, 406.0, 423.2, y, 8.5));
+            runs.push(mk_run(c3, 501.0, 520.0, y, 8.5));
+        }
+        let layout = layout_page(1, 612.0, 792.0, &runs);
+        assert!(
+            layout.gutters.is_empty(),
+            "sparse table on 1-col page should not trigger 2-col split: {:?}",
+            layout.gutters
+        );
     }
 
     #[test]

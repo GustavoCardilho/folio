@@ -89,18 +89,27 @@ impl Line {
         normalize_spans(raw_spans)
     }
 
-    /// Count horizontal gaps within this line that are significantly wider than
-    /// a normal word space (useful for table/column-aligned preformatted detection).
-    pub fn wide_gap_positions(&self) -> Vec<f32> {
+    /// Group runs on this line into horizontal cells separated by wide gaps
+    /// (`>= max(1.6 * font_size, 12pt)`), returning each cell's `(x0, x1)` bounds.
+    pub fn cell_edges(&self) -> Vec<(f32, f32)> {
+        if self.runs.is_empty() {
+            return Vec::new();
+        }
         let threshold = (self.dominant_size * 1.6).max(12.0);
-        let mut starts = Vec::new();
-        for w in self.runs.windows(2) {
-            let gap = w[1].bbox.x0 - w[0].bbox.x1;
-            if gap >= threshold {
-                starts.push(w[1].bbox.x0);
+        let mut cells: Vec<(f32, f32)> = Vec::new();
+        let mut cur_x0 = self.runs[0].bbox.x0;
+        let mut cur_x1 = self.runs[0].bbox.x1;
+        for run in &self.runs[1..] {
+            if run.bbox.x0 - cur_x1 >= threshold {
+                cells.push((cur_x0, cur_x1));
+                cur_x0 = run.bbox.x0;
+                cur_x1 = run.bbox.x1;
+            } else {
+                cur_x1 = cur_x1.max(run.bbox.x1);
             }
         }
-        starts
+        cells.push((cur_x0, cur_x1));
+        cells
     }
 }
 

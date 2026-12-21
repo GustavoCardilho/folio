@@ -129,6 +129,12 @@ fn should_split_block(
     let dy = curr.baseline - prev.baseline;
     let gap = curr.bbox.y0 - prev.bbox.y1;
 
+    // 0. Keep grid-aligned table rows together (including bold header -> regular rows
+    //    and generous table row padding up to ~3.2x font size).
+    if dy > 0.0 && dy <= max_size * 3.2 && lines_share_table_grid(prev, curr) {
+        return false;
+    }
+
     // 1. Vertical gap significantly larger than normal line spacing.
     if dy > expected_step * 1.36 || gap > max_size * 0.72 {
         return true;
@@ -374,12 +380,29 @@ pub fn merge_lines_to_spans(lines: &[Line], lang: Lang) -> Vec<Span> {
     normalize_spans(acc)
 }
 
-/// Format a preformatted block preserving line breaks and rough column spacing.
+/// Format a preformatted block preserving line breaks, relative leading
+/// indentation (for code listings), and column spacing (for tables).
 pub fn format_preformatted_text(lines: &[Line]) -> String {
+    let min_x0 = lines
+        .iter()
+        .map(|l| l.bbox.x0)
+        .fold(f32::INFINITY, f32::min);
+    let is_mono_block = lines.iter().all(|l| l.mono_ratio >= 0.80);
+
     let mut out_lines = Vec::with_capacity(lines.len());
     for line in lines {
         let mut s = String::new();
-        let char_w = (line.dominant_size * 0.55).max(3.5);
+        let char_w = if is_mono_block {
+            (line.dominant_size * 0.60).max(3.5)
+        } else {
+            (line.dominant_size * 0.55).max(3.5)
+        };
+        if is_mono_block && min_x0.is_finite() && line.bbox.x0 > min_x0 + 2.0 {
+            let lead_spaces = ((line.bbox.x0 - min_x0) / char_w).round() as usize;
+            for _ in 0..lead_spaces.min(24) {
+                s.push(' ');
+            }
+        }
         for (i, run) in line.runs.iter().enumerate() {
             if i > 0 {
                 let gap = run.bbox.x0 - line.runs[i - 1].bbox.x1;
@@ -492,27 +515,15 @@ fn looks_preformatted(
         return true;
     }
 
-    // 2. Table heuristic: >= 2 lines with wide internal gaps whose column x-starts align.
+    // 2. Table heuristic: >= 2 lines with multi-cell grid alignment (matching
+    //    either left edges x0 or right edges x1 across rows).
     if lines.len() >= 2 {
-        let wide_lines: Vec<Vec<f32>> = lines
-            .iter()
-            .map(Line::wide_gap_positions)
-            .filter(|gaps| !gaps.is_empty())
-            .collect();
-
-        if wide_lines.len() >= 2 && wide_lines.len() * 2 >= lines.len() {
-            // Check whether at least one column start aligns across >= 2 lines (±8pt).
-            let all_starts: Vec<f32> = wide_lines.iter().flatten().copied().collect();
-            let has_aligned_col = all_starts.iter().any(|&x| {
-                wide_lines
-                    .iter()
-                    .filter(|gaps| gaps.iter().any(|&gx| (gx - x).abs() <= 8.0))
-                    .count()
-                    >= 2
-            });
-            if has_aligned_col {
-                return true;
-            }
+        let multi_cell_lines = lines.iter().filter(|l| l.cell_edges().len() >= 2).count();
+        if multi_cell_lines >= 2
+            && multi_cell_lines * 2 >= lines.len()
+            && lines.windows(2).any(|w| lines_share_table_grid(&w[0], &w[1]))
+        {
+            return true;
         }
     }
 
@@ -575,13 +586,35 @@ fn looks_preformatted(
             if sym_ratio >= 0.18 && has_equals && long_alpha_words <= 3 {
                 return true;
             }
-            if align == Align::Center && has_equals && sym_ratio >= 0.10 && long_alpha_words <= 2 {
+            if align == Align::Center && has_equals && sym_ratio >= 0.08 && long_alpha_words <= 2 {
                 return true;
             }
         }
     }
 
     false
+}
+
+/// Return true if two lines look like rows of the same table grid: each line
+/// splits into >= 2 wide-gap cells, has similar font size, and at least 2 cells
+/// align on either their left edge (`x0`) or right edge (`x1`) within ±8pt.
+fn lines_share_table_grid(a: &Line, b: &Line) -> bool {
+    if (a.dominant_size - b.dominant_size).abs() > 1.0 {
+        return false;
+    }
+    let ca = a.cell_edges();
+    let cb = b.cell_edges();
+    if ca.len() < 2 || cb.len() < 2 {
+        return false;
+    }
+    let aligned_cells = ca
+        .iter()
+        .filter(|&&(ax0, ax1)| {
+            cb.iter()
+                .any(|&(bx0, bx1)| (ax0 - bx0).abs() <= 8.0 || (ax1 - bx1).abs() <= 8.0)
+        })
+        .count();
+    aligned_cells >= 2
 }
 
 fn is_math_font_name(font: &str) -> bool {
@@ -600,8 +633,8 @@ fn is_math_font_name(font: &str) -> bool {
 fn is_math_symbol(c: char) -> bool {
     matches!(
         c,
-        '=' | '+' | '−' | '×' | '÷' | '±' | '∓' | '≈' | '≠' | '≤' | '≥' | '<' | '>'
-            | '∑' | '∏' | '∫' | '∮' | '√' | '∞' | '∂' | '∇' | '∈' | '∉' | '⊂' | '⊆'
+        '=' | '+' | '-' | '*' | '/' | '|' | '−' | '×' | '÷' | '±' | '∓' | '≈' | '≠' | '≤' | '≥'
+            | '<' | '>' | '∑' | '∏' | '∫' | '∮' | '√' | '∞' | '∂' | '∇' | '∈' | '∉' | '⊂' | '⊆'
             | '∪' | '∩' | '∀' | '∃' | '→' | '←' | '⇒' | '⇔' | '↔' | '∧' | '∨' | '¬'
             | '⋅' | '·' | '⊗' | '⊕' | '^' | '_'
             | 'α'..='ω'
@@ -1032,5 +1065,55 @@ mod tests {
         assert_eq!(blocks.len(), 3);
         assert!(blocks[0].plain_text.contains("Northbridge University"));
         assert!(blocks[1].plain_text.starts_with("Published: March 2025"));
+    }
+
+    #[test]
+    fn groups_grid_aligned_table_with_bold_header_and_right_aligned_numbers() {
+        use crate::layout::columns::layout_page;
+
+        let mk_bold = |text: &str, x0: f32, x1: f32, y: f32| {
+            let mut r = mk_run(text, x0, x1, y, 8.5);
+            r.bold = true;
+            r
+        };
+        let runs = vec![
+            mk_bold("Index Type", 92.0, 136.4, 477.5),
+            mk_bold("Build Time (s)", 252.6, 308.8, 477.5),
+            mk_bold("Median Latency (ms)", 339.1, 423.2, 477.5),
+            mk_bold("Memory (MB)", 466.2, 520.0, 477.5),
+            mk_run("Flat", 92.0, 106.2, 497.5, 8.5),
+            mk_run("4.2", 297.0, 308.8, 497.5, 8.5),
+            mk_run("38.6", 406.7, 423.2, 497.5, 8.5),
+            mk_run("3072", 501.1, 520.0, 497.5, 8.5),
+            mk_run("Hybrid", 92.0, 116.6, 517.5, 8.5),
+            mk_run("96.8", 292.3, 308.8, 517.5, 8.5),
+            mk_run("3.1", 411.4, 423.2, 517.5, 8.5),
+            mk_run("1740", 501.1, 520.0, 517.5, 8.5),
+        ];
+        let layout = layout_page(1, 612.0, 792.0, &runs);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].is_preformatted);
+        let formatted = format_preformatted_text(&blocks[0].lines);
+        assert_eq!(formatted.lines().count(), 3);
+        assert!(formatted.contains("Index Type") && formatted.contains("Hybrid"));
+    }
+
+    #[test]
+    fn preserves_relative_indentation_in_monospace_preformatted_blocks() {
+        let mk_mono = |text: &str, x0: f32, x1: f32, y: f32| {
+            let mut r = mk_run(text, x0, x1, y, 8.8);
+            r.monospace = true;
+            r
+        };
+        let lines = group_runs_into_lines(
+            1,
+            &[
+                mk_mono("def f(x):", 92.0, 140.0, 125.5),
+                mk_mono("return x + 1", 113.1, 176.0, 137.7),
+            ],
+        );
+        let text = format_preformatted_text(&lines);
+        assert_eq!(text, "def f(x):\n    return x + 1");
     }
 }
