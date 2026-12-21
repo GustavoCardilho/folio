@@ -1,8 +1,8 @@
-//! Persistent configuration stored at `~/.config/folio/config.toml`.
+//! Persistent configuration, at the same path the CLI uses
+//! (see `folio_cli::config::config_path`).
 //!
 //! Preserves unrelated keys written by the CLI (such as `py_engine`).
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -54,28 +54,12 @@ impl AppConfig {
     }
 }
 
-/// Resolve `~/.config/folio/config.toml` (honoring `XDG_CONFIG_HOME` if set).
+/// Resolve the shared config path (XDG on Linux, `%APPDATA%` on Windows).
 pub fn default_config_path() -> Result<PathBuf> {
-    config_path_from_env(
-        env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        env::var_os("HOME").map(PathBuf::from),
-    )
+    folio_cli::config::config_path()
+        .ok_or_else(|| anyhow!("could not determine config directory (HOME/APPDATA not set)"))
 }
 
-fn config_path_from_env(
-    xdg_config_home: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Result<PathBuf> {
-    if let Some(xdg) = xdg_config_home.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(xdg.join("folio").join("config.toml"));
-    }
-    if let Some(home) = home.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(home.join(".config").join("folio").join("config.toml"));
-    }
-    Err(anyhow!(
-        "could not determine config directory: neither XDG_CONFIG_HOME nor HOME is set"
-    ))
-}
 
 /// Load `AppConfig` from `path`. Returns defaults if the file does not exist.
 pub fn load_from(path: &Path) -> Result<AppConfig> {
@@ -244,18 +228,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolves_xdg_and_home_paths() {
-        let xdg = config_path_from_env(
-            Some(PathBuf::from("/custom/config")),
-            Some(PathBuf::from("/home/u")),
-        )
-        .unwrap();
-        assert_eq!(xdg, PathBuf::from("/custom/config/folio/config.toml"));
-
-        let fallback = config_path_from_env(None, Some(PathBuf::from("/home/u"))).unwrap();
-        assert_eq!(fallback, PathBuf::from("/home/u/.config/folio/config.toml"));
-
-        assert!(config_path_from_env(None, None).is_err());
-    }
 }

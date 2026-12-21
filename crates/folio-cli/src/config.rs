@@ -1,5 +1,7 @@
-//! User configuration at `~/.config/folio/config.toml` (shared with the
-//! desktop app).
+//! User configuration, shared with the desktop app:
+//!
+//! - Linux/macOS: `$XDG_CONFIG_HOME/folio/config.toml` (default `~/.config/...`)
+//! - Windows: `%APPDATA%\folio\config.toml`
 //!
 //! ```toml
 //! vault = "/home/me/Obsidian"
@@ -18,9 +20,12 @@ pub struct Config {
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let non_empty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        non_empty("APPDATA")?
+    } else {
+        non_empty("XDG_CONFIG_HOME").or_else(|| non_empty("HOME").map(|h| h.join(".config")))?
+    };
     Some(base.join("folio").join("config.toml"))
 }
 
