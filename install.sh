@@ -1,0 +1,1418 @@
+#!/bin/sh
+# Folio Linux installer (x86_64)
+# Implements docs/release.md: install, update, uninstall, doctor.
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh -s -- update
+
+set -eu
+
+REPO="GustavoCardilho/folio"
+TARGET="x86_64-unknown-linux-gnu"
+API_LATEST_URL="https://api.github.com/repos/${REPO}/releases/latest"
+WEB_LATEST_URL="https://github.com/${REPO}/releases/latest"
+DOWNLOAD_BASE_URL="https://github.com/${REPO}/releases/download"
+UV_INSTALL_URL="https://astral.sh/uv/install.sh"
+REPO_URL="https://github.com/${REPO}"
+
+# Global state
+CMD="install"
+REQ_VERSION=""
+ASSUME_YES=0
+FORCE=0
+PURGE=0
+TMP_DIR=""
+STAGE_DIR=""
+HTTP_CLIENT=""
+UV_BIN=""
+
+# Colors (enabled only when stdout is a TTY and NO_COLOR is unset)
+C_RESET=""
+C_BOLD=""
+C_RED=""
+C_GREEN=""
+C_YELLOW=""
+C_CYAN=""
+C_DIM=""
+
+init_colors() {
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+        C_RESET=$(printf '\033[0m')
+        C_BOLD=$(printf '\033[1m')
+        C_RED=$(printf '\033[31m')
+        C_GREEN=$(printf '\033[32m')
+        C_YELLOW=$(printf '\033[33m')
+        C_CYAN=$(printf '\033[36m')
+        C_DIM=$(printf '\033[2m')
+    fi
+}
+
+info() {
+    printf '%s==>%s %s\n' "$C_CYAN$C_BOLD" "$C_RESET" "$1"
+}
+
+ok() {
+    printf '%s  ok%s %s\n' "$C_GREEN$C_BOLD" "$C_RESET" "$1"
+}
+
+note() {
+    printf '%s  --%s %s\n' "$C_DIM" "$C_RESET" "$1"
+}
+
+warn() {
+    printf '%swarn:%s %s\n' "$C_YELLOW$C_BOLD" "$C_RESET" "$1" >&2
+}
+
+err() {
+    printf '%serror:%s %s\n' "$C_RED$C_BOLD" "$C_RESET" "$1" >&2
+}
+
+die() {
+    err "$1"
+    if [ -n "${2:-}" ]; then
+        printf '%snext:%s %s\n' "$C_BOLD" "$C_RESET" "$2" >&2
+    fi
+    exit 1
+}
+
+cleanup() {
+    if [ -n "${STAGE_DIR:-}" ] && [ -d "$STAGE_DIR" ]; then
+        rm -rf "$STAGE_DIR"
+    fi
+    if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+        rm -rf "$TMP_DIR"
+    fi
+}
+
+setup_traps() {
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    trap 'cleanup; exit 129' HUP
+}
+
+ensure_tmp_dir() {
+    if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+        return 0
+    fi
+    if command -v mktemp >/dev/null 2>&1; then
+        TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/folio-install.XXXXXX")
+    else
+        TMP_DIR="${TMPDIR:-/tmp}/folio-install.$$"
+        mkdir -p "$TMP_DIR"
+        chmod 700 "$TMP_DIR"
+    fi
+}
+
+usage() {
+    cat <<'EOF'
+Folio installer for Linux (x86_64)
+
+Usage:
+  install.sh [install] [--version V] [--force] [--yes]
+  install.sh update [--yes]
+  install.sh uninstall [--purge] [--yes]
+  install.sh doctor
+  install.sh --help
+
+Subcommands:
+  install              Install the latest release, or version V (default)
+  update               Install the latest release if newer than installed
+  uninstall            Remove installed files, symlinks and desktop entry
+  doctor               Check installation, dependencies, PATH and config
+
+Options:
+  --version V          Install a specific SemVer version (e.g. 0.1.0)
+  --force, -f          Reinstall even if the same version is already installed
+  --purge              With uninstall, also remove the config directory
+  --yes, -y            Do not prompt (assume yes)
+  --help, -h           Show this help message
+
+Environment hooks (testing/CI):
+  FOLIO_ARCHIVE        Local .tar.gz release archive to install/update from
+  FOLIO_SHA256SUMS     Local SHA256SUMS file to verify FOLIO_ARCHIVE against
+  FOLIO_PREFIX         Override install root (uses <prefix>/bin and <prefix>/applications)
+  FOLIO_SKIP_DEPS=1    Skip installing uv and system packages (report only)
+EOF
+}
+
+init_paths() {
+    if [ -z "${HOME:-}" ]; then
+        die "HOME is not set." "Export HOME and re-run the installer."
+    fi
+
+    if [ -n "${FOLIO_PREFIX:-}" ]; then
+        INSTALL_ROOT="$FOLIO_PREFIX"
+        BIN_DIR="$FOLIO_PREFIX/bin"
+        APPS_DIR="$FOLIO_PREFIX/applications"
+    else
+        _xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+        INSTALL_ROOT="$_xdg_data/folio"
+        BIN_DIR="$HOME/.local/bin"
+        APPS_DIR="$_xdg_data/applications"
+    fi
+
+    _xdg_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+    CONFIG_DIR="$_xdg_config/folio"
+    CONFIG_FILE="$CONFIG_DIR/config.toml"
+    CURRENT_LINK="$INSTALL_ROOT/current"
+    VERSIONS_DIR="$INSTALL_ROOT/versions"
+    DESKTOP_FILE="$APPS_DIR/folio.desktop"
+}
+
+check_platform() {
+    _os=$(uname -s 2>/dev/null || printf 'unknown')
+    _arch=$(uname -m 2>/dev/null || printf 'unknown')
+
+    if [ "$_os" != "Linux" ]; then
+        case "$_os" in
+            MINGW*|MSYS*|CYGWIN*)
+                die "This installer is for Linux x86_64 (detected: ${_os}/${_arch})." \
+                    "On Windows, use install.ps1 instead: irm https://raw.githubusercontent.com/${REPO}/main/install.ps1 | iex"
+                ;;
+            *)
+                die "Prebuilt Linux binaries are only available for Linux x86_64 (detected: ${_os}/${_arch})." \
+                    "Build Folio from source instead: ${REPO_URL}"
+                ;;
+        esac
+    fi
+
+    case "$_arch" in
+        x86_64|amd64)
+            ;;
+        *)
+            die "Prebuilt Linux binaries are only available for Linux x86_64 (detected: ${_os}/${_arch})." \
+                "Build Folio from source instead: ${REPO_URL}"
+            ;;
+    esac
+}
+
+validate_version() {
+    _v="$1"
+    if [ -z "$_v" ]; then
+        return 1
+    fi
+    case "$_v" in
+        */*|*..*|*[[:space:]]*)
+            return 1
+            ;;
+    esac
+    printf '%s\n' "$_v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+}
+
+parse_args() {
+    _cmd_set=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            install|update|uninstall|doctor)
+                if [ "$_cmd_set" -eq 1 ]; then
+                    die "Unexpected argument: $1 (command already set to '$CMD')." \
+                        "Run with --help to see valid usage."
+                fi
+                CMD="$1"
+                _cmd_set=1
+                ;;
+            --version)
+                shift
+                if [ "$#" -eq 0 ]; then
+                    die "Option --version requires a value." \
+                        "Example: install --version 0.1.0"
+                fi
+                REQ_VERSION="${1#v}"
+                ;;
+            --version=*)
+                REQ_VERSION="${1#--version=}"
+                REQ_VERSION="${REQ_VERSION#v}"
+                ;;
+            --yes|-y)
+                ASSUME_YES=1
+                ;;
+            --force|-f)
+                FORCE=1
+                ;;
+            --purge)
+                PURGE=1
+                ;;
+            --help|-h)
+                usage
+                exit 0
+                ;;
+            --)
+                shift
+                if [ "$#" -gt 0 ]; then
+                    die "Unexpected argument: $1" "Run with --help to see valid usage."
+                fi
+                break
+                ;;
+            *)
+                die "Unknown option or command: $1" "Run with --help to see valid usage."
+                ;;
+        esac
+        shift
+    done
+
+    if [ -n "$REQ_VERSION" ]; then
+        if [ "$CMD" != "install" ]; then
+            die "Option --version is only valid with the 'install' command." \
+                "Use: install.sh install --version $REQ_VERSION"
+        fi
+        if ! validate_version "$REQ_VERSION"; then
+            die "Invalid SemVer version: $REQ_VERSION" \
+                "Use a version like 0.1.0 or 0.2.0-rc.1."
+        fi
+    fi
+
+    if [ "$PURGE" -eq 1 ] && [ "$CMD" != "uninstall" ]; then
+        die "Option --purge is only valid with the 'uninstall' command." \
+            "Use: install.sh uninstall --purge"
+    fi
+
+    if [ "$FORCE" -eq 1 ] && [ "$CMD" != "install" ]; then
+        die "Option --force is only valid with the 'install' command." \
+            "Use: install.sh install --force"
+    fi
+}
+
+# Interactive prompt helpers
+tty_available() {
+    ( : </dev/tty ) 2>/dev/null
+}
+
+is_interactive() {
+    if [ -t 0 ] || tty_available; then
+        return 0
+    fi
+    return 1
+}
+
+read_prompt_line() {
+    _prompt="$1"
+    _reply=""
+    if [ -t 0 ]; then
+        printf '%s' "$_prompt" >&2
+        read -r _reply || _reply=""
+    elif tty_available; then
+        printf '%s' "$_prompt" >/dev/tty 2>/dev/null || printf '%s' "$_prompt" >&2
+        read -r _reply </dev/tty || _reply=""
+    else
+        return 1
+    fi
+    PROMPT_REPLY="$_reply"
+    return 0
+}
+
+# ask_yes_no <question> <default: y|n>
+ask_yes_no() {
+    _q="$1"
+    _def="$2"
+
+    if [ "$ASSUME_YES" -eq 1 ]; then
+        return 0
+    fi
+
+    if [ "$_def" = "y" ]; then
+        _hint="[Y/n]"
+    else
+        _hint="[y/N]"
+    fi
+
+    if ! read_prompt_line "${_q} ${_hint} "; then
+        if [ "$_def" = "y" ]; then
+            note "Non-interactive shell; assuming default (yes) for: $_q"
+            return 0
+        else
+            note "Non-interactive shell; assuming default (no) for: $_q"
+            return 1
+        fi
+    fi
+
+    case "$PROMPT_REPLY" in
+        [Yy]|[Yy][Ee][Ss])
+            return 0
+            ;;
+        [Nn]|[Nn][Oo])
+            return 1
+            ;;
+        "")
+            [ "$_def" = "y" ]
+            return $?
+            ;;
+        *)
+            [ "$_def" = "y" ]
+            return $?
+            ;;
+    esac
+}
+
+# HTTP helpers (curl or wget)
+detect_http_client() {
+    if [ -n "$HTTP_CLIENT" ]; then
+        return 0
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        HTTP_CLIENT="curl"
+    elif command -v wget >/dev/null 2>&1; then
+        HTTP_CLIENT="wget"
+    else
+        return 1
+    fi
+}
+
+require_http_client() {
+    if ! detect_http_client; then
+        die "Neither curl nor wget was found." \
+            "Install curl or wget with your package manager and re-run."
+    fi
+}
+
+http_get_file() {
+    _url="$1"
+    _dest="$2"
+    require_http_client
+    if [ "$HTTP_CLIENT" = "curl" ]; then
+        curl -fsSL --retry 2 --connect-timeout 15 -o "$_dest" "$_url"
+    else
+        wget -qO "$_dest" --timeout=15 "$_url"
+    fi
+}
+
+http_get_api() {
+    _url="$1"
+    _timeout="${2:-15}"
+    if ! detect_http_client; then
+        return 1
+    fi
+    if [ "$HTTP_CLIENT" = "curl" ]; then
+        curl -fsSL --connect-timeout "$_timeout" --max-time "$_timeout" \
+            -H "Accept: application/vnd.github+json" "$_url" 2>/dev/null
+    else
+        wget -qO- --timeout="$_timeout" --tries=1 \
+            --header="Accept: application/vnd.github+json" "$_url" 2>/dev/null
+    fi
+}
+
+http_redirect_url() {
+    _url="$1"
+    _timeout="${2:-15}"
+    if ! detect_http_client; then
+        return 1
+    fi
+    if [ "$HTTP_CLIENT" = "curl" ]; then
+        curl -fsSLI -o /dev/null -w '%{url_effective}' \
+            --connect-timeout "$_timeout" --max-time "$_timeout" "$_url" 2>/dev/null
+    else
+        wget --spider -S --max-redirect=5 --timeout="$_timeout" --tries=1 "$_url" 2>&1 \
+            | awk '/^[[:space:]]*[Ll]ocation:/ { loc = $2 } END { gsub(/\r/, "", loc); print loc }'
+    fi
+}
+
+# Fetch latest version via GitHub API, falling back to releases/latest redirect
+fetch_latest_version() {
+    _timeout="${1:-15}"
+    _tag=""
+
+    if _body=$(http_get_api "$API_LATEST_URL" "$_timeout"); then
+        _tag=$(printf '%s\n' "$_body" \
+            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            | head -n 1)
+    fi
+
+    if [ -z "$_tag" ]; then
+        if _eff=$(http_redirect_url "$WEB_LATEST_URL" "$_timeout"); then
+            case "$_eff" in
+                */releases/tag/*)
+                    _tag="${_eff##*/releases/tag/}"
+                    _tag="${_tag%%\?*}"
+                    _tag="${_tag%%#*}"
+                    ;;
+            esac
+        fi
+    fi
+
+    _ver="${_tag#v}"
+    if ! validate_version "$_ver"; then
+        return 1
+    fi
+    printf '%s\n' "$_ver"
+}
+
+# SemVer 2.0.0 comparator: prints -1 if a < b, 0 if a == b, 1 if a > b
+semver_compare() {
+    FOLIO_SV_A="${1#v}" FOLIO_SV_B="${2#v}" awk '
+    function cmp_num(x, y) {
+        x = x + 0
+        y = y + 0
+        if (x < y) return -1
+        if (x > y) return 1
+        return 0
+    }
+    function is_digits(s) {
+        return (s ~ /^[0-9]+$/)
+    }
+    function split_ver(v, parts,    idx, core, pre, n, c) {
+        sub(/\+.*$/, "", v)
+        idx = index(v, "-")
+        if (idx > 0) {
+            core = substr(v, 1, idx - 1)
+            pre = substr(v, idx + 1)
+        } else {
+            core = v
+            pre = ""
+        }
+        n = split(core, c, ".")
+        parts["maj"] = (n >= 1) ? c[1] : 0
+        parts["min"] = (n >= 2) ? c[2] : 0
+        parts["pat"] = (n >= 3) ? c[3] : 0
+        parts["pre"] = pre
+    }
+    BEGIN {
+        split_ver(ENVIRON["FOLIO_SV_A"], a)
+        split_ver(ENVIRON["FOLIO_SV_B"], b)
+
+        r = cmp_num(a["maj"], b["maj"])
+        if (r != 0) { print r; exit 0 }
+        r = cmp_num(a["min"], b["min"])
+        if (r != 0) { print r; exit 0 }
+        r = cmp_num(a["pat"], b["pat"])
+        if (r != 0) { print r; exit 0 }
+
+        if (a["pre"] == "" && b["pre"] == "") { print 0; exit 0 }
+        if (a["pre"] == "" && b["pre"] != "") { print 1; exit 0 }
+        if (a["pre"] != "" && b["pre"] == "") { print -1; exit 0 }
+
+        na = split(a["pre"], pa, ".")
+        nb = split(b["pre"], pb, ".")
+        lim = (na < nb) ? na : nb
+        for (i = 1; i <= lim; i++) {
+            da = is_digits(pa[i])
+            db = is_digits(pb[i])
+            if (da && db) {
+                r = cmp_num(pa[i], pb[i])
+                if (r != 0) { print r; exit 0 }
+            } else if (da && !db) {
+                print -1; exit 0
+            } else if (!da && db) {
+                print 1; exit 0
+            } else {
+                if (pa[i] < pb[i]) { print -1; exit 0 }
+                if (pa[i] > pb[i]) { print 1; exit 0 }
+            }
+        }
+        if (na < nb) { print -1; exit 0 }
+        if (na > nb) { print 1; exit 0 }
+        print 0
+    }'
+}
+
+installed_version() {
+    if [ -f "$CURRENT_LINK/VERSION" ]; then
+        tr -d '[:space:]' < "$CURRENT_LINK/VERSION"
+        return 0
+    fi
+    return 1
+}
+
+# SHA-256 verification
+verify_checksum() {
+    _archive="$1"
+    _sums="$2"
+    _name=$(basename "$_archive")
+
+    if [ ! -f "$_sums" ]; then
+        die "Checksum file not found: $_sums" \
+            "Verify the path in FOLIO_SHA256SUMS or re-run without it to download from GitHub."
+    fi
+
+    _expected=$(FOLIO_SUM_TARGET="$_name" awk '
+    BEGIN { target = ENVIRON["FOLIO_SUM_TARGET"] }
+    {
+        sub(/\r$/, "")
+        if (NF < 2) next
+        h = $1
+        f = $0
+        sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "", f)
+        sub(/^\*/, "", f)
+        sub(/^\.\//, "", f)
+        if (f == target) {
+            print tolower(h)
+            found = 1
+            exit 0
+        }
+    }
+    END { if (!found) exit 1 }
+    ' "$_sums") || die "No checksum entry for '$_name' in $_sums." \
+        "Ensure SHA256SUMS matches the downloaded archive."
+
+    if ! printf '%s\n' "$_expected" | grep -Eq '^[0-9a-f]{64}$'; then
+        die "Malformed SHA-256 checksum for '$_name': $_expected" \
+            "Check SHA256SUMS or try downloading the release again."
+    fi
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        _actual=$(sha256sum "$_archive" | awk '{ print tolower($1) }')
+    elif command -v shasum >/dev/null 2>&1; then
+        _actual=$(shasum -a 256 "$_archive" | awk '{ print tolower($1) }')
+    else
+        die "Neither sha256sum nor shasum was found." \
+            "Install coreutils (sha256sum) or shasum and re-run."
+    fi
+
+    if [ "$_actual" != "$_expected" ]; then
+        err "SHA-256 verification failed for $_name."
+        err "  expected: $_expected"
+        err "  actual:   $_actual"
+        die "Aborting without modifying your installation." \
+            "Re-run the installer or check the release checksums at ${REPO_URL}/releases."
+    fi
+
+    ok "Verified SHA-256 checksum for $_name"
+}
+
+# Extract archive and validate layout; sets EXTRACTED_DIR and EXTRACTED_VERSION
+extract_and_validate() {
+    _archive="$1"
+    _expected_ver="${2:-}"
+
+    if ! command -v tar >/dev/null 2>&1; then
+        die "tar is required to extract the release archive." \
+            "Install tar with your package manager and re-run."
+    fi
+
+    ensure_tmp_dir
+    _extract_root="$TMP_DIR/extract"
+    rm -rf "$_extract_root"
+    mkdir -p "$_extract_root"
+
+    if ! tar -xzf "$_archive" -C "$_extract_root"; then
+        die "Failed to extract archive: $_archive" \
+            "The archive may be corrupt; re-run to download it again."
+    fi
+
+    _top_dir=""
+    _count=0
+    for _entry in "$_extract_root"/*; do
+        [ -e "$_entry" ] || continue
+        if [ -d "$_entry" ]; then
+            _top_dir="$_entry"
+            _count=$((_count + 1))
+        fi
+    done
+
+    if [ "$_count" -ne 1 ] || [ -z "$_top_dir" ]; then
+        die "Unexpected archive layout in $_archive (expected a single top-level folio-V/ folder)." \
+            "Check the release archive against docs/release.md."
+    fi
+
+    if [ ! -f "$_top_dir/VERSION" ]; then
+        die "Archive is missing VERSION file in $(basename "$_top_dir")." \
+            "Check the release archive against docs/release.md."
+    fi
+
+    _ver=$(tr -d '[:space:]' < "$_top_dir/VERSION")
+    if ! validate_version "$_ver"; then
+        die "Invalid VERSION inside archive: '$_ver'" \
+            "Check the release archive against docs/release.md."
+    fi
+
+    if [ "$(basename "$_top_dir")" != "folio-${_ver}" ]; then
+        die "Archive top-level folder '$(basename "$_top_dir")' does not match VERSION '${_ver}'." \
+            "Expected folder name 'folio-${_ver}'."
+    fi
+
+    if [ -n "$_expected_ver" ] && [ "$_ver" != "$_expected_ver" ]; then
+        die "Archive VERSION '$_ver' does not match requested version '$_expected_ver'." \
+            "Check the archive or pass --version $_ver."
+    fi
+
+    if [ ! -f "$_top_dir/bin/folio" ]; then
+        die "Archive is missing bin/folio." \
+            "Check the release archive against docs/release.md."
+    fi
+
+    if [ ! -f "$_top_dir/engine/pyproject.toml" ]; then
+        die "Archive is missing engine/pyproject.toml." \
+            "Check the release archive against docs/release.md."
+    fi
+
+    EXTRACTED_DIR="$_top_dir"
+    EXTRACTED_VERSION="$_ver"
+}
+
+# Atomically-ish switch $CURRENT_LINK -> $1
+switch_current_symlink() {
+    _rel_target="$1"
+    _tmp_link="$INSTALL_ROOT/.current.tmp.$$"
+    rm -f "$_tmp_link"
+    ln -s "$_rel_target" "$_tmp_link"
+
+    if [ -d "$CURRENT_LINK" ] && [ ! -L "$CURRENT_LINK" ]; then
+        rm -f "$_tmp_link"
+        die "$CURRENT_LINK is a real directory, not a symlink." \
+            "Back up or remove $CURRENT_LINK and re-run."
+    fi
+
+    if ! mv -Tf "$_tmp_link" "$CURRENT_LINK" 2>/dev/null; then
+        rm -f "$_tmp_link"
+        ln -sfn "$_rel_target" "$CURRENT_LINK"
+    fi
+}
+
+# Substitute @BIN@ and @ICON@ literally (no regex or backslash escape pitfalls)
+render_desktop_entry() {
+    _src="$1"
+    _dst="$2"
+    _bin="$3"
+    _icon="$4"
+
+    FOLIO_REP_BIN="$_bin" FOLIO_REP_ICON="$_icon" awk '
+    function replace_all(str, pat, rep,    idx, out, plen) {
+        out = ""
+        plen = length(pat)
+        while ((idx = index(str, pat)) > 0) {
+            out = out substr(str, 1, idx - 1) rep
+            str = substr(str, idx + plen)
+        }
+        return out str
+    }
+    BEGIN {
+        bin = ENVIRON["FOLIO_REP_BIN"]
+        icon = ENVIRON["FOLIO_REP_ICON"]
+    }
+    {
+        line = replace_all($0, "@BIN@", bin)
+        line = replace_all(line, "@ICON@", icon)
+        print line
+    }
+    ' "$_src" > "$_dst"
+}
+
+# Place extracted version into <root>/versions/<V>, switch current symlink,
+# install symlinks & desktop entry, then prune older versions.
+install_extracted_release() {
+    _src_dir="$1"
+    _ver="$2"
+
+    mkdir -p "$VERSIONS_DIR" "$BIN_DIR"
+
+    _stage_dir="$VERSIONS_DIR/.staging-${_ver}-$$"
+    _final_dir="$VERSIONS_DIR/${_ver}"
+    _old_same_dir="$VERSIONS_DIR/.old-${_ver}-$$"
+
+    rm -rf "$_stage_dir" "$_old_same_dir"
+    STAGE_DIR="$_stage_dir"
+    cp -R "$_src_dir" "$_stage_dir"
+
+    chmod +x "$_stage_dir/bin/folio"
+    if [ -f "$_stage_dir/bin/folio-app" ]; then
+        chmod +x "$_stage_dir/bin/folio-app"
+    fi
+
+    if [ -e "$_final_dir" ]; then
+        # Same version reinstall (--force): keep previous version until new one is live
+        switch_current_symlink "versions/$(basename "$_stage_dir")"
+        mv "$_final_dir" "$_old_same_dir"
+        mv "$_stage_dir" "$_final_dir"
+        STAGE_DIR=""
+        switch_current_symlink "versions/${_ver}"
+    else
+        mv "$_stage_dir" "$_final_dir"
+        STAGE_DIR=""
+        switch_current_symlink "versions/${_ver}"
+    fi
+
+    # Symlinks on PATH
+    ln -sfn "$CURRENT_LINK/bin/folio" "$BIN_DIR/folio"
+    ok "Linked $BIN_DIR/folio -> $CURRENT_LINK/bin/folio"
+
+    if [ -f "$CURRENT_LINK/bin/folio-app" ]; then
+        ln -sfn "$CURRENT_LINK/bin/folio-app" "$BIN_DIR/folio-app"
+        ok "Linked $BIN_DIR/folio-app -> $CURRENT_LINK/bin/folio-app"
+    else
+        warn "folio-app binary was not found in the archive; skipping folio-app symlink."
+    fi
+
+    # Desktop entry
+    if [ -f "$CURRENT_LINK/share/folio.desktop" ]; then
+        mkdir -p "$APPS_DIR"
+        _tmp_desktop="$APPS_DIR/.folio.desktop.tmp.$$"
+        render_desktop_entry \
+            "$CURRENT_LINK/share/folio.desktop" \
+            "$_tmp_desktop" \
+            "$CURRENT_LINK/bin/folio-app" \
+            "$CURRENT_LINK/share/folio.png"
+        mv -f "$_tmp_desktop" "$DESKTOP_FILE"
+        ok "Installed desktop entry at $DESKTOP_FILE"
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+        fi
+    else
+        warn "share/folio.desktop not found in archive; skipping desktop entry."
+    fi
+
+    # Clean up older versions and staging leftovers after success
+    for _entry in "$VERSIONS_DIR"/* "$VERSIONS_DIR"/.*; do
+        [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+        _base=$(basename "$_entry")
+        case "$_base" in
+            .|..|"$_ver")
+                continue
+                ;;
+        esac
+        rm -rf "$_entry"
+    done
+}
+
+# Dependency checks & setup
+find_uv() {
+    if command -v uv >/dev/null 2>&1; then
+        UV_BIN=$(command -v uv)
+        return 0
+    fi
+    if [ -x "$HOME/.local/bin/uv" ]; then
+        PATH="$HOME/.local/bin:$PATH"
+        export PATH
+        UV_BIN="$HOME/.local/bin/uv"
+        return 0
+    fi
+    if [ -x "$HOME/.cargo/bin/uv" ]; then
+        PATH="$HOME/.cargo/bin:$PATH"
+        export PATH
+        UV_BIN="$HOME/.cargo/bin/uv"
+        return 0
+    fi
+    UV_BIN=""
+    return 1
+}
+
+setup_uv_and_engine() {
+    if ! find_uv; then
+        if [ "${FOLIO_SKIP_DEPS:-0}" = "1" ]; then
+            warn "uv is not installed (FOLIO_SKIP_DEPS=1; skipping installation and engine sync)."
+            return 0
+        fi
+
+        warn "uv was not found (required by Folio's Python image engine)."
+        if ask_yes_no "Install uv using Astral's official installer (${UV_INSTALL_URL})?" "y"; then
+            info "Installing uv..."
+            ensure_tmp_dir
+            _uv_script="$TMP_DIR/uv-install.sh"
+            if http_get_file "$UV_INSTALL_URL" "$_uv_script" && sh "$_uv_script"; then
+                if find_uv; then
+                    ok "Installed $("$UV_BIN" --version 2>/dev/null || printf 'uv')"
+                else
+                    warn "uv installer finished, but uv was not found in PATH or ~/.local/bin."
+                    note "Install uv manually (${UV_INSTALL_URL}), then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+                    return 0
+                fi
+            else
+                warn "Failed to install uv."
+                note "Install manually: curl -LsSf ${UV_INSTALL_URL} | sh"
+                note "Then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+                return 0
+            fi
+        else
+            note "Skipping uv installation. Folio CLI works with --no-images, or install uv later:"
+            note "  curl -LsSf ${UV_INSTALL_URL} | sh"
+            note "  uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+            return 0
+        fi
+    else
+        ok "Found $("$UV_BIN" --version 2>/dev/null || printf 'uv') ($UV_BIN)"
+    fi
+
+    info "Syncing Python image engine (PyMuPDF)..."
+    if "$UV_BIN" sync --project "$CURRENT_LINK/engine" --frozen; then
+        ok "Image engine environment ready ($CURRENT_LINK/engine/.venv)"
+    else
+        warn "Failed to sync the image engine environment."
+        note "Retry with: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+    fi
+}
+
+check_webkitgtk() {
+    _ldconfig=""
+    if command -v ldconfig >/dev/null 2>&1; then
+        _ldconfig="ldconfig"
+    elif [ -x /sbin/ldconfig ]; then
+        _ldconfig="/sbin/ldconfig"
+    elif [ -x /usr/sbin/ldconfig ]; then
+        _ldconfig="/usr/sbin/ldconfig"
+    fi
+
+    if [ -n "$_ldconfig" ]; then
+        if "$_ldconfig" -p 2>/dev/null | grep -q 'libwebkit2gtk-4\.1'; then
+            return 0
+        fi
+    fi
+
+    if command -v ldd >/dev/null 2>&1 && [ -x "$CURRENT_LINK/bin/folio-app" ]; then
+        _ldd_out=$(ldd "$CURRENT_LINK/bin/folio-app" 2>/dev/null || true)
+        if printf '%s\n' "$_ldd_out" | grep -q 'libwebkit2gtk-4\.1' \
+            && ! printf '%s\n' "$_ldd_out" | grep -q 'libwebkit2gtk-4\.1.*not found'; then
+            return 0
+        fi
+    fi
+
+    for _lib in \
+        /usr/lib/libwebkit2gtk-4.1.so* \
+        /usr/lib64/libwebkit2gtk-4.1.so* \
+        /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so*; do
+        if [ -e "$_lib" ]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# Sets PKG_MGR
+detect_webkit_pkg_cmd() {
+    PKG_MGR=""
+    if command -v pacman >/dev/null 2>&1; then
+        PKG_MGR="pacman"
+    elif command -v apt-get >/dev/null 2>&1; then
+        PKG_MGR="apt"
+    elif command -v dnf >/dev/null 2>&1; then
+        PKG_MGR="dnf"
+    elif command -v zypper >/dev/null 2>&1; then
+        PKG_MGR="zypper"
+    fi
+}
+
+format_webkit_cmd() {
+    _use_sudo="$1"
+    if [ "$_use_sudo" -eq 1 ]; then
+        case "$PKG_MGR" in
+            pacman) printf 'sudo pacman -S --needed webkit2gtk-4.1' ;;
+            apt)    printf 'sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0' ;;
+            dnf)    printf 'sudo dnf install -y webkit2gtk4.1' ;;
+            zypper) printf 'sudo zypper install -y libwebkit2gtk-4_1-0' ;;
+        esac
+    else
+        case "$PKG_MGR" in
+            pacman) printf 'pacman -S --needed webkit2gtk-4.1' ;;
+            apt)    printf 'apt-get update && apt-get install -y libwebkit2gtk-4.1-0' ;;
+            dnf)    printf 'dnf install -y webkit2gtk4.1' ;;
+            zypper) printf 'zypper install -y libwebkit2gtk-4_1-0' ;;
+        esac
+    fi
+}
+
+setup_webkitgtk() {
+    if check_webkitgtk; then
+        ok "WebKitGTK 4.1 runtime found"
+        return 0
+    fi
+
+    detect_webkit_pkg_cmd
+    warn "WebKitGTK 4.1 (libwebkit2gtk-4.1) was not found. The desktop app (folio-app) needs it; the CLI (folio) works without it."
+
+    if [ -z "$PKG_MGR" ]; then
+        note "Install WebKitGTK 4.1 with your distribution's package manager to use folio-app."
+        return 0
+    fi
+
+    if [ "${FOLIO_SKIP_DEPS:-0}" = "1" ]; then
+        note "FOLIO_SKIP_DEPS=1; skipping system package installation. To install manually, run:"
+        note "  $(format_webkit_cmd 1)"
+        return 0
+    fi
+
+    if [ "$(id -u)" -eq 0 ]; then
+        _full_cmd=$(format_webkit_cmd 0)
+    elif command -v sudo >/dev/null 2>&1; then
+        _full_cmd=$(format_webkit_cmd 1)
+    else
+        note "sudo not found. Run as root to install WebKitGTK 4.1:"
+        note "  $(format_webkit_cmd 0)"
+        return 0
+    fi
+
+    if ask_yes_no "Install WebKitGTK 4.1 now with '${_full_cmd}'?" "n"; then
+        info "Running ${_full_cmd}..."
+        _rc=0
+        if [ "$(id -u)" -eq 0 ]; then
+            case "$PKG_MGR" in
+                pacman) pacman -S --needed webkit2gtk-4.1 || _rc=$? ;;
+                apt) apt-get update && apt-get install -y libwebkit2gtk-4.1-0 || _rc=$? ;;
+                dnf) dnf install -y webkit2gtk4.1 || _rc=$? ;;
+                zypper) zypper install -y libwebkit2gtk-4_1-0 || _rc=$? ;;
+            esac
+        else
+            case "$PKG_MGR" in
+                pacman) sudo pacman -S --needed webkit2gtk-4.1 || _rc=$? ;;
+                apt) sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 || _rc=$? ;;
+                dnf) sudo dnf install -y webkit2gtk4.1 || _rc=$? ;;
+                zypper) sudo zypper install -y libwebkit2gtk-4_1-0 || _rc=$? ;;
+            esac
+        fi
+
+        if [ "$_rc" -eq 0 ] && check_webkitgtk; then
+            ok "Installed WebKitGTK 4.1"
+        else
+            warn "WebKitGTK 4.1 installation did not complete. Folio CLI is still installed and ready."
+            note "To install WebKitGTK 4.1 later, run: ${_full_cmd}"
+        fi
+    else
+        note "Skipped WebKitGTK 4.1. Folio CLI is still installed; to enable folio-app later, run:"
+        note "  ${_full_cmd}"
+    fi
+}
+
+# PATH check & shell-appropriate hint
+bin_dir_on_path() {
+    case ":${PATH:-}:" in
+        *":${BIN_DIR}:"*|*":${BIN_DIR}/:"*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+path_hint_line() {
+    _display_bin="$BIN_DIR"
+    if [ -z "${FOLIO_PREFIX:-}" ]; then
+        _display_bin="\$HOME/.local/bin"
+    fi
+
+    _sh_name=$(basename "${SHELL:-sh}")
+    case "$_sh_name" in
+        fish)
+            if [ -z "${FOLIO_PREFIX:-}" ]; then
+                printf 'fish_add_path "%s"\n' "\$HOME/.local/bin"
+            else
+                printf 'fish_add_path "%s"\n' "$BIN_DIR"
+            fi
+            ;;
+        *)
+            printf 'export PATH="%s:%s"\n' "$_display_bin" "\$PATH"
+            ;;
+    esac
+}
+
+path_rc_file() {
+    _sh_name=$(basename "${SHELL:-sh}")
+    case "$_sh_name" in
+        bash) printf '%s/.bashrc' '~' ;;
+        zsh)  printf '%s/.zshrc' '~' ;;
+        fish) printf '%s/.config/fish/config.fish' '~' ;;
+        *)    printf '%s/.profile' '~' ;;
+    esac
+}
+
+warn_if_not_on_path() {
+    if ! bin_dir_on_path; then
+        warn "$BIN_DIR is not on your PATH."
+        note "Add this line to $(path_rc_file) and restart your shell:"
+        note "  $(path_hint_line)"
+    fi
+}
+
+# TOML helpers for config.toml
+toml_escape() {
+    FOLIO_ESC="$1" awk 'BEGIN {
+        s = ENVIRON["FOLIO_ESC"]
+        gsub(/\\/, "\\\\", s)
+        gsub(/"/, "\\\"", s)
+        print s
+    }'
+}
+
+read_config_vault() {
+    [ -f "$CONFIG_FILE" ] || return 1
+    awk '
+    /^[[:space:]]*vault[[:space:]]*=/ {
+        line = $0
+        sub(/^[[:space:]]*vault[[:space:]]*=[[:space:]]*/, "", line)
+        sub(/\r$/, "", line)
+        if (substr(line, 1, 1) == "\"") {
+            line = substr(line, 2)
+            out = ""
+            esc = 0
+            for (i = 1; i <= length(line); i++) {
+                ch = substr(line, i, 1)
+                if (esc) {
+                    out = out ch
+                    esc = 0
+                } else if (ch == "\\") {
+                    esc = 1
+                } else if (ch == "\"") {
+                    print out
+                    exit 0
+                } else {
+                    out = out ch
+                }
+            }
+        } else if (substr(line, 1, 1) == "\047") {
+            line = substr(line, 2)
+            idx = index(line, "\047")
+            if (idx > 0) {
+                print substr(line, 1, idx - 1)
+                exit 0
+            }
+        }
+    }' "$CONFIG_FILE"
+}
+
+offer_config_setup() {
+    if [ -f "$CONFIG_FILE" ]; then
+        note "Existing config preserved at $CONFIG_FILE"
+        return 0
+    fi
+
+    if [ "$ASSUME_YES" -eq 1 ] || ! is_interactive; then
+        note "Skipping config setup (non-interactive). Create $CONFIG_FILE with: vault = \"/path/to/Obsidian\""
+        return 0
+    fi
+
+    if ! read_prompt_line "Obsidian vault path for $CONFIG_FILE (leave empty to skip): "; then
+        return 0
+    fi
+
+    _vault=$(printf '%s' "$PROMPT_REPLY" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    if [ -z "$_vault" ]; then
+        note "Skipped config creation. You can create $CONFIG_FILE or configure it in folio-app later."
+        return 0
+    fi
+
+    case "$_vault" in
+        "~")
+            _vault="$HOME"
+            ;;
+        \~/*)
+            _vault="${HOME}/${_vault#\~/}"
+            ;;
+    esac
+
+    if [ ! -d "$_vault" ]; then
+        warn "Directory does not exist yet: $_vault (saving it to config anyway)."
+    fi
+
+    _escaped=$(toml_escape "$_vault")
+    mkdir -p "$CONFIG_DIR"
+    printf 'vault = "%s"\nfolder = "Articles"\n' "$_escaped" > "$CONFIG_FILE"
+    ok "Created $CONFIG_FILE"
+}
+
+# Download release archive + SHA256SUMS for version $1 into $TMP_DIR and verify
+download_and_extract_release() {
+    _ver="$1"
+    _asset="folio-${_ver}-${TARGET}.tar.gz"
+    _archive_url="${DOWNLOAD_BASE_URL}/v${_ver}/${_asset}"
+    _sums_url="${DOWNLOAD_BASE_URL}/v${_ver}/SHA256SUMS"
+
+    ensure_tmp_dir
+    _archive_path="$TMP_DIR/$_asset"
+    _sums_path="$TMP_DIR/SHA256SUMS"
+
+    info "Downloading Folio ${_ver} (${TARGET})..."
+    if ! http_get_file "$_archive_url" "$_archive_path"; then
+        die "Failed to download ${_archive_url}." \
+            "Check your internet connection and verify release v${_ver} exists at ${REPO_URL}/releases."
+    fi
+
+    if ! http_get_file "$_sums_url" "$_sums_path"; then
+        die "Failed to download ${_sums_url}." \
+            "Check your internet connection and verify release v${_ver} includes SHA256SUMS."
+    fi
+
+    verify_checksum "$_archive_path" "$_sums_path"
+    extract_and_validate "$_archive_path" "$_ver"
+}
+
+# Prepare archive from FOLIO_ARCHIVE (verify if FOLIO_SHA256SUMS set, extract, read VERSION)
+prepare_local_archive() {
+    _local_archive="$FOLIO_ARCHIVE"
+    if [ ! -f "$_local_archive" ]; then
+        die "FOLIO_ARCHIVE does not exist: $_local_archive" \
+            "Check the path set in FOLIO_ARCHIVE."
+    fi
+
+    if [ -n "${FOLIO_SHA256SUMS:-}" ]; then
+        verify_checksum "$_local_archive" "$FOLIO_SHA256SUMS"
+    else
+        warn "FOLIO_SHA256SUMS is unset; skipping checksum verification for local archive."
+    fi
+
+    extract_and_validate "$_local_archive" "$REQ_VERSION"
+}
+
+# Subcommands
+cmd_install() {
+    _existing=""
+    if _existing=$(installed_version); then
+        :
+    else
+        _existing=""
+    fi
+
+    if [ -n "${FOLIO_ARCHIVE:-}" ]; then
+        prepare_local_archive
+        _target_ver="$EXTRACTED_VERSION"
+
+        if [ -n "$_existing" ] && [ "$_existing" = "$_target_ver" ] && [ "$FORCE" -eq 0 ]; then
+            info "Folio ${_target_ver} is already installed at $CURRENT_LINK."
+            note "Pass --force to reinstall."
+            return 0
+        fi
+    else
+        if [ -n "$REQ_VERSION" ]; then
+            _target_ver="$REQ_VERSION"
+        else
+            info "Checking latest Folio release..."
+            if ! _target_ver=$(fetch_latest_version 15); then
+                die "Could not determine the latest Folio release from GitHub." \
+                    "Check your internet connection, pass --version V explicitly, or see ${REPO_URL}/releases."
+            fi
+        fi
+
+        if [ -n "$_existing" ] && [ "$_existing" = "$_target_ver" ] && [ "$FORCE" -eq 0 ]; then
+            info "Folio ${_target_ver} is already installed at $CURRENT_LINK."
+            note "Pass --force to reinstall."
+            return 0
+        fi
+
+        download_and_extract_release "$_target_ver"
+    fi
+
+    info "Installing Folio ${_target_ver} to $INSTALL_ROOT..."
+    install_extracted_release "$EXTRACTED_DIR" "$_target_ver"
+
+    setup_uv_and_engine
+    setup_webkitgtk
+    offer_config_setup
+    warn_if_not_on_path
+
+    if [ -n "$_existing" ] && [ "$_existing" != "$_target_ver" ]; then
+        ok "Folio ${_target_ver} installed (replaced ${_existing})."
+    else
+        ok "Folio ${_target_ver} installed."
+    fi
+}
+
+cmd_update() {
+    if ! _existing=$(installed_version); then
+        die "Folio is not installed at $INSTALL_ROOT." \
+            "Run the installer with 'install' (or no subcommand) to install Folio first."
+    fi
+
+    if [ -n "${FOLIO_ARCHIVE:-}" ]; then
+        prepare_local_archive
+        _latest="$EXTRACTED_VERSION"
+    else
+        info "Checking latest Folio release..."
+        if ! _latest=$(fetch_latest_version 15); then
+            die "Could not determine the latest Folio release from GitHub." \
+                "Check your internet connection or try again later (${REPO_URL}/releases)."
+        fi
+    fi
+
+    _cmp=$(semver_compare "$_existing" "$_latest")
+    if [ "$_cmp" -eq 0 ]; then
+        ok "Folio ${_existing} is already up to date."
+        return 0
+    elif [ "$_cmp" -eq 1 ]; then
+        ok "Folio ${_existing} is already up to date (newer than ${_latest})."
+        return 0
+    fi
+
+    info "Updating Folio from ${_existing} to ${_latest}..."
+    if [ -z "${FOLIO_ARCHIVE:-}" ]; then
+        download_and_extract_release "$_latest"
+    fi
+
+    install_extracted_release "$EXTRACTED_DIR" "$_latest"
+    setup_uv_and_engine
+    setup_webkitgtk
+    warn_if_not_on_path
+
+    ok "Updated Folio from ${_existing} to ${_latest}."
+}
+
+cmd_uninstall() {
+    _found=0
+    if [ -e "$INSTALL_ROOT" ] || [ -L "$BIN_DIR/folio" ] || [ -L "$BIN_DIR/folio-app" ] || [ -e "$DESKTOP_FILE" ]; then
+        _found=1
+    fi
+
+    if [ "$_found" -eq 0 ] && { [ "$PURGE" -eq 0 ] || [ ! -e "$CONFIG_DIR" ]; }; then
+        info "Folio does not appear to be installed at $INSTALL_ROOT."
+        return 0
+    fi
+
+    _prompt_msg="Uninstall Folio from $INSTALL_ROOT"
+    if [ "$PURGE" -eq 1 ]; then
+        _prompt_msg="${_prompt_msg} and remove config at $CONFIG_DIR"
+    fi
+    _prompt_msg="${_prompt_msg}?"
+
+    if ! ask_yes_no "$_prompt_msg" "y"; then
+        note "Uninstall cancelled."
+        return 0
+    fi
+
+    info "Uninstalling Folio..."
+
+    for _bin_name in folio folio-app; do
+        _link="$BIN_DIR/$_bin_name"
+        if [ -L "$_link" ]; then
+            rm -f "$_link"
+            ok "Removed symlink $_link"
+        elif [ -e "$_link" ]; then
+            warn "Skipping $_link (not a symlink)."
+        fi
+    done
+
+    if [ -e "$DESKTOP_FILE" ] || [ -L "$DESKTOP_FILE" ]; then
+        rm -f "$DESKTOP_FILE"
+        ok "Removed desktop entry $DESKTOP_FILE"
+        if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$APPS_DIR" ]; then
+            update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if [ -e "$INSTALL_ROOT" ] || [ -L "$INSTALL_ROOT" ]; then
+        if [ -z "$INSTALL_ROOT" ] || [ "$INSTALL_ROOT" = "/" ] || [ "$INSTALL_ROOT" = "$HOME" ]; then
+            die "Refusing to remove unsafe install root: '$INSTALL_ROOT'" \
+                "Check FOLIO_PREFIX / XDG_DATA_HOME."
+        fi
+        rm -rf "$INSTALL_ROOT"
+        ok "Removed $INSTALL_ROOT"
+    fi
+
+    if [ "$PURGE" -eq 1 ]; then
+        if [ -e "$CONFIG_DIR" ] || [ -L "$CONFIG_DIR" ]; then
+            if [ -z "$CONFIG_DIR" ] || [ "$CONFIG_DIR" = "/" ] || [ "$CONFIG_DIR" = "$HOME" ]; then
+                die "Refusing to remove unsafe config dir: '$CONFIG_DIR'" \
+                    "Check XDG_CONFIG_HOME."
+            fi
+            rm -rf "$CONFIG_DIR"
+            ok "Removed config directory $CONFIG_DIR"
+        else
+            note "Config directory $CONFIG_DIR did not exist."
+        fi
+    elif [ -d "$CONFIG_DIR" ]; then
+        note "Kept config at $CONFIG_DIR (pass --purge to remove it)."
+    fi
+
+    note "Your Obsidian vault was not touched."
+    ok "Folio uninstalled."
+}
+
+cmd_doctor() {
+    _missing_required=0
+    info "Folio doctor"
+
+    # 1. Installed version & binary
+    _inst=""
+    if _inst=$(installed_version) && [ -x "$CURRENT_LINK/bin/folio" ]; then
+        ok "Installed version: ${_inst} ($CURRENT_LINK)"
+    else
+        err "Installed version: not installed ($CURRENT_LINK)"
+        _missing_required=1
+    fi
+
+    if [ -L "$BIN_DIR/folio" ] && [ -x "$BIN_DIR/folio" ]; then
+        ok "CLI symlink: $BIN_DIR/folio"
+    else
+        err "CLI symlink: missing ($BIN_DIR/folio)"
+        _missing_required=1
+    fi
+
+    # 2. Latest version (informational; offline / unreleased does not fail doctor)
+    if _latest=$(fetch_latest_version 5); then
+        if [ -n "$_inst" ]; then
+            _cmp=$(semver_compare "$_inst" "$_latest")
+            if [ "$_cmp" -lt 0 ]; then
+                warn "Latest version: ${_latest} (update available; run install.sh update)"
+            else
+                ok "Latest version: ${_latest} (up to date)"
+            fi
+        else
+            note "Latest version: ${_latest}"
+        fi
+    else
+        note "Latest version: unavailable (offline or no release published)"
+    fi
+
+    # 3. uv
+    if find_uv; then
+        _uv_ver=$("$UV_BIN" --version 2>/dev/null || printf 'uv')
+        ok "uv: ${_uv_ver} ($UV_BIN)"
+    else
+        err "uv: missing (install: curl -LsSf ${UV_INSTALL_URL} | sh)"
+        _missing_required=1
+    fi
+
+    # 4. Engine venv
+    if [ -d "$CURRENT_LINK/engine/.venv" ]; then
+        ok "Engine venv: present ($CURRENT_LINK/engine/.venv)"
+    else
+        err "Engine venv: missing ($CURRENT_LINK/engine/.venv)"
+        if [ -f "$CURRENT_LINK/engine/pyproject.toml" ]; then
+            note "Fix: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+        fi
+        _missing_required=1
+    fi
+
+    # 5. WebKitGTK 4.1 (optional for CLI, required for folio-app)
+    if check_webkitgtk; then
+        ok "WebKitGTK 4.1: present"
+    else
+        detect_webkit_pkg_cmd
+        if [ -n "$PKG_MGR" ]; then
+            warn "WebKitGTK 4.1: missing (needed for folio-app; CLI works without it; install: $(format_webkit_cmd 1))"
+        else
+            warn "WebKitGTK 4.1: missing (needed for folio-app; CLI works without it)"
+        fi
+    fi
+
+    # 6. PATH status
+    if bin_dir_on_path; then
+        ok "PATH: $BIN_DIR is on PATH"
+    else
+        warn "PATH: $BIN_DIR is not on PATH (add to $(path_rc_file): $(path_hint_line))"
+    fi
+
+    # 7. Config & vault
+    if [ -f "$CONFIG_FILE" ]; then
+        _vault=$(read_config_vault || true)
+        if [ -n "$_vault" ]; then
+            if [ -d "$_vault" ]; then
+                ok "Config: $CONFIG_FILE (vault: $_vault)"
+            else
+                warn "Config: $CONFIG_FILE (vault path does not exist: $_vault)"
+            fi
+        else
+            note "Config: $CONFIG_FILE (vault not set)"
+        fi
+    else
+        note "Config: $CONFIG_FILE (not created)"
+    fi
+
+    if [ "$_missing_required" -ne 0 ]; then
+        die "One or more required components are missing." \
+            "Review the errors above and re-run the installer if needed."
+    fi
+
+    ok "All required checks passed."
+}
+
+main() {
+    init_colors
+    setup_traps
+    parse_args "$@"
+    check_platform
+    init_paths
+
+    case "$CMD" in
+        install)   cmd_install ;;
+        update)    cmd_update ;;
+        uninstall) cmd_uninstall ;;
+        doctor)    cmd_doctor ;;
+    esac
+}
+
+main "$@"
