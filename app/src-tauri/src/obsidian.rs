@@ -35,6 +35,7 @@ pub fn build_open_uri(note_path: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn encodes_absolute_path_with_spaces_and_accents() {
         let uri =
@@ -45,12 +46,23 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn encodes_reserved_query_characters() {
         let uri = build_open_uri(Path::new("/vault/a&b?c#d+e%f (2).md")).unwrap();
         assert_eq!(
             uri,
             "obsidian://open?path=%2Fvault%2Fa%26b%3Fc%23d%2Be%25f%20%282%29.md"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encodes_windows_drive_path() {
+        let uri = build_open_uri(Path::new(r"C:\Users\me\Meu Cofre\Introdução & IA.md")).unwrap();
+        assert_eq!(
+            uri,
+            "obsidian://open?path=C%3A%5CUsers%5Cme%5CMeu%20Cofre%5CIntrodu%C3%A7%C3%A3o%20%26%20IA.md"
         );
     }
 

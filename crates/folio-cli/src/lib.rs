@@ -155,7 +155,9 @@ pub fn convert_file(pdf: &Path, opts: &ConvertOptions) -> anyhow::Result<Convert
 
     Ok(ConvertReport {
         source: pdf.to_path_buf(),
-        note: note_path.canonicalize().unwrap_or(note_path),
+        // Not canonicalize(): on Windows it yields `\\?\C:\...` paths, which
+        // Obsidian's `open?path=` URI does not understand.
+        note: std::path::absolute(&note_path).unwrap_or(note_path),
         status: ConvertStatus::Written,
         title: doc.meta.title.clone(),
         figures: figures.len(),
