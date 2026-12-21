@@ -5,7 +5,7 @@ import { Link } from "@/components/animate-ui/icons/link";
 import { Moon } from "@/components/animate-ui/icons/moon";
 import { Settings } from "@/components/animate-ui/icons/settings";
 import { Sun } from "@/components/animate-ui/icons/sun";
-import { LogoMark, Wordmark } from "@/brand/Logo";
+import { AnimatedLogoMark, Wordmark } from "@/brand/Logo";
 import { Badge } from "@/components/ui/badge";
 import {
   Sidebar,
@@ -94,10 +94,17 @@ export function AppSidebar() {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" onClick={() => navigate("home")} tooltip="Folio">
-              <LogoMark size={28} />
-              <Wordmark />
-            </SidebarMenuButton>
+            <AnimateIcon animateOnHover asChild>
+              <SidebarMenuButton
+                size="lg"
+                onClick={() => navigate("home")}
+                tooltip="Folio"
+                className="gap-2.5 hover:bg-transparent active:bg-transparent"
+              >
+                <AnimatedLogoMark size={28} className="size-7!" />
+                <Wordmark className="text-xl" />
+              </SidebarMenuButton>
+            </AnimateIcon>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
