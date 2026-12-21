@@ -15,6 +15,7 @@ import { IntegrationsPage } from "@/pages/IntegrationsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { PreferencesProvider } from "@/settings/preferences";
 import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
+import { ConverterProvider } from "@/tools/pdf-to-markdown/converter";
 import { findTool } from "@/tools/registry";
 import { AppSidebar } from "./AppSidebar";
 import { ConfigProvider } from "./config";
@@ -71,11 +72,13 @@ export function App() {
       <PreferencesProvider>
         <FolioProvider>
           <ConfigProvider>
-            <NavigationProvider>
-              <TooltipProvider delayDuration={300}>
-                <Shell />
-              </TooltipProvider>
-            </NavigationProvider>
+            <ConverterProvider>
+              <NavigationProvider>
+                <TooltipProvider delayDuration={300}>
+                  <Shell />
+                </TooltipProvider>
+              </NavigationProvider>
+            </ConverterProvider>
           </ConfigProvider>
         </FolioProvider>
       </PreferencesProvider>
