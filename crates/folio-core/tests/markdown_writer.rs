@@ -1145,3 +1145,56 @@ mid | and `x | y | z`
 ";
     assert_eq!(body, expected);
 }
+
+#[test]
+fn spaced_multiplication_asterisks_stay_unescaped_while_emphasis_and_bullets_escape() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("x = h * k"),
+                    Span {
+                        text: "1".to_string(),
+                        subscript: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" and "),
+                    Span {
+                        text: "A".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" * "),
+                    Span {
+                        text: "T".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(", but a*b and a ** b escape."),
+                ],
+                align: Align::Left,
+            },
+            Block::Paragraph {
+                spans: vec![Span::plain("* bullet\n  * indented bullet\n* * *\n  * * *")],
+                align: Align::Left,
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    let expected = "\
+x = h * k<sub>1</sub> and *A* * *T*, but a\\*b and a \\*\\* b escape.
+
+\\* bullet
+  \\* indented bullet
+\\* * \\*
+  \\* * \\*
+";
+    assert_eq!(body, expected);
+}

@@ -106,10 +106,21 @@ pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
             });
         }
         if !core.is_empty() {
+            let has_wrapper = span.style.bold
+                || span.style.italic
+                || span.style.monospace
+                || span.style.superscript
+                || span.style.subscript;
             let mut rendered = if span.style.monospace {
                 render_markdown_code(core)
+            } else if has_wrapper {
+                escape_markdown_inline_with_context(core, None, None)
             } else {
-                escape_markdown_inline(core)
+                escape_markdown_inline_with_context(
+                    core,
+                    lead.chars().last(),
+                    trail.chars().next(),
+                )
             };
 
             rendered = match (span.style.bold, span.style.italic) {
@@ -278,20 +289,29 @@ fn render_markdown_code(code: &str) -> String {
 /// wikilink, embed, or malformed footnote (`[[`, `]]`, `](`, `][`, `[^`, `![`).
 /// Pipes `|` are handled per-line in [`finalize_pipes`].
 pub(crate) fn escape_markdown_inline(text: &str) -> String {
+    escape_markdown_inline_with_context(text, None, None)
+}
+
+fn escape_markdown_inline_with_context(
+    text: &str,
+    initial_prev: Option<char>,
+    trailing_next: Option<char>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0;
-    let mut prev: Option<char> = None;
+    let mut prev = initial_prev;
 
     while i < bytes.len() {
         let rest = &text[i..];
         let ch = rest.chars().next().unwrap();
         let ch_len = ch.len_utf8();
-        let next = text[i + ch_len..].chars().next();
+        let next = text[i + ch_len..].chars().next().or(trailing_next);
 
         match ch {
             '\\' => {
-                if next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
+                let raw_next = text[i + ch_len..].chars().next();
+                if raw_next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
                     out.push_str("\\\\");
                 } else {
                     out.push('\\');
@@ -299,7 +319,23 @@ pub(crate) fn escape_markdown_inline(text: &str) -> String {
                 prev = Some(ch);
                 i += ch_len;
             }
-            '*' | '_' | '`' | '$' => {
+            '*' => {
+                // A single `*` flanked by horizontal whitespace on both sides is
+                // neither left- nor right-flanking in CommonMark, so it cannot
+                // open or close emphasis (e.g. `x = h * k`). Line-start `* `
+                // bullets and `* * *` thematic breaks are escaped separately by
+                // `escape_markdown_line_starts`.
+                let flanked_by_space =
+                    matches!(prev, Some(' ' | '\t')) && matches!(next, Some(' ' | '\t'));
+                if flanked_by_space {
+                    out.push('*');
+                } else {
+                    out.push_str("\\*");
+                }
+                prev = Some('*');
+                i += ch_len;
+            }
+            '_' | '`' | '$' => {
                 out.push('\\');
                 out.push(ch);
                 prev = Some(ch);
@@ -435,20 +471,21 @@ fn ordered_list_marker_delim(s: &str) -> Option<usize> {
 fn starts_with_bullet_or_rule(s: &str) -> bool {
     let bytes = s.as_bytes();
     match bytes.first().copied() {
-        Some(b'-') => {
+        Some(b'-' | b'*') => {
+            let marker = bytes[0];
             if matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')) {
                 return true;
             }
-            // Thematic break (`---`, `- - -`, etc.).
-            let mut dashes = 0usize;
+            // Thematic break (`---`, `- - -`, `***`, `* * *`, etc.).
+            let mut count = 0usize;
             for &b in bytes {
-                if b == b'-' {
-                    dashes += 1;
+                if b == marker {
+                    count += 1;
                 } else if b != b' ' && b != b'\t' {
                     return false;
                 }
             }
-            dashes >= 3
+            count >= 3
         }
         Some(b'+') => matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')),
         _ => false,
