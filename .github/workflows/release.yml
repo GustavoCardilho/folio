@@ -206,6 +206,7 @@ jobs:
             $env:FOLIO_PREFIX = $prefix
             $env:FOLIO_SKIP_DEPS = "1"
 
+            $global:LASTEXITCODE = 0
             & .\install.ps1 install --yes
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 install failed ($LASTEXITCODE)" }
 
@@ -232,6 +233,7 @@ jobs:
             if ($notes.Count -ne 1) { throw "Expected 1 note, found $($notes.Count)" }
             if ($pngs.Count -ne 2) { throw "Expected 2 figure PNGs, found $($pngs.Count)" }
 
+            $global:LASTEXITCODE = 0
             & .\install.ps1 uninstall --yes
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 uninstall failed ($LASTEXITCODE)" }
             if (Test-Path (Join-Path $prefix "current")) {
