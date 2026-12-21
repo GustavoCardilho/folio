@@ -116,3 +116,53 @@ jobs:
       - name: Typecheck and build frontend
         working-directory: app
         run: bun run build
+
+  installers:
+    name: Installers (${{ matrix.shell }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            shell: powershell   # Windows PowerShell 5.1, what `irm | iex` runs in
+          - os: windows-latest
+            shell: pwsh
+          - os: ubuntu-22.04
+            shell: sh
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Run the real code paths (release lookup included) the way users do,
+      # without installing anything. Only interpreter/runtime errors fail the
+      # job: "not installed" or "no release yet" are expected outcomes here.
+      - name: doctor and help via iex (Windows)
+        if: runner.os == 'Windows'
+        shell: ${{ matrix.shell }}
+        env:
+          FOLIO_PREFIX: ${{ runner.temp }}\folio-ci
+          FOLIO_SKIP_DEPS: "1"
+        run: |
+          # *>&1: the installer reports errors on the host stream.
+          $out = foreach ($cmd in 'install', 'doctor', 'help') {
+            try { & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) $cmd 2>&1 } catch { $_ }
+          }
+          $out = $out | Out-String
+          Write-Host $out
+          if ($out -match 'CommandNotFoundException|is not recognized|ParserError') {
+            throw 'install.ps1 hit a PowerShell runtime error'
+          }
+
+      - name: doctor and help (Linux)
+        if: runner.os == 'Linux'
+        env:
+          FOLIO_PREFIX: ${{ runner.temp }}/folio-ci
+          FOLIO_SKIP_DEPS: "1"
+        run: |
+          sh -n install.sh
+          out="$( { sh install.sh doctor; sh install.sh --help; } 2>&1 || true)"
+          echo "$out"
+          # dash reports interpreter errors as "install.sh: <line>: ..."
+          if echo "$out" | grep -E '^install\.sh: [0-9]+:|syntax error|parameter not set'; then
+            echo "install.sh hit a shell error" >&2; exit 1
+          fi
