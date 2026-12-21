@@ -801,19 +801,19 @@ setup_uv_and_engine() {
                     ok "Installed $("$UV_BIN" --version 2>/dev/null || printf 'uv')"
                 else
                     warn "uv installer finished, but uv was not found in PATH or ~/.local/bin."
-                    note "Install uv manually (${UV_INSTALL_URL}), then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+                    note "Install uv manually (${UV_INSTALL_URL}), then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen --no-dev"
                     return 0
                 fi
             else
                 warn "Failed to install uv."
                 note "Install manually: curl -LsSf ${UV_INSTALL_URL} | sh"
-                note "Then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+                note "Then run: uv sync --project \"$CURRENT_LINK/engine\" --frozen --no-dev"
                 return 0
             fi
         else
             note "Skipping uv installation. Folio CLI works with --no-images, or install uv later:"
             note "  curl -LsSf ${UV_INSTALL_URL} | sh"
-            note "  uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+            note "  uv sync --project \"$CURRENT_LINK/engine\" --frozen --no-dev"
             return 0
         fi
     else
@@ -821,11 +821,11 @@ setup_uv_and_engine() {
     fi
 
     info "Syncing Python image engine (PyMuPDF)..."
-    if "$UV_BIN" sync --project "$CURRENT_LINK/engine" --frozen; then
+    if "$UV_BIN" sync --project "$CURRENT_LINK/engine" --frozen --no-dev; then
         ok "Image engine environment ready ($CURRENT_LINK/engine/.venv)"
     else
         warn "Failed to sync the image engine environment."
-        note "Retry with: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+        note "Retry with: uv sync --project \"$CURRENT_LINK/engine\" --frozen --no-dev"
     fi
 }
 
@@ -1352,7 +1352,7 @@ cmd_doctor() {
     else
         err "Engine venv: missing ($CURRENT_LINK/engine/.venv)"
         if [ -f "$CURRENT_LINK/engine/pyproject.toml" ]; then
-            note "Fix: uv sync --project \"$CURRENT_LINK/engine\" --frozen"
+            note "Fix: uv sync --project \"$CURRENT_LINK/engine\" --frozen --no-dev"
         fi
         _missing_required=1
     fi

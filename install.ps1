@@ -946,21 +946,21 @@ public static extern IntPtr SendMessageTimeout(
                         if ($null -ne $uvInfo) {
                             Write-Ok "Installed uv: $($uvInfo.Version)"
                         } else {
-                            Write-Warn "uv was installed, but was not found on PATH yet. Open a new terminal and run: uv sync --project `"$CurrentEngineDir`" --frozen"
+                            Write-Warn "uv was installed, but was not found on PATH yet. Open a new terminal and run: uv sync --project `"$CurrentEngineDir`" --frozen --no-dev"
                         }
                     }
                 } else {
-                    Write-Warn "Skipped uv installation. Install uv later and run: uv sync --project `"$CurrentEngineDir`" --frozen"
+                    Write-Warn "Skipped uv installation. Install uv later and run: uv sync --project `"$CurrentEngineDir`" --frozen --no-dev"
                 }
             } else {
                 Write-Ok "uv: $($uvInfo.Version)"
             }
 
             if ($null -ne $uvInfo -and (Test-Path -LiteralPath (Join-Path $CurrentEngineDir 'pyproject.toml'))) {
-                Write-Info "Syncing Python image engine (uv sync --project `"$CurrentEngineDir`" --frozen)..."
-                & $uvInfo.Path sync --project $CurrentEngineDir --frozen
+                Write-Info "Syncing Python image engine (uv sync --project `"$CurrentEngineDir`" --frozen --no-dev)..."
+                & $uvInfo.Path sync --project $CurrentEngineDir --frozen --no-dev
                 if ($LASTEXITCODE -ne 0) {
-                    Write-Warn "uv sync failed (exit code $LASTEXITCODE). Retry manually with: uv sync --project `"$CurrentEngineDir`" --frozen"
+                    Write-Warn "uv sync failed (exit code $LASTEXITCODE). Retry manually with: uv sync --project `"$CurrentEngineDir`" --frozen --no-dev"
                 } else {
                     Write-Ok "Synced image engine environment"
                 }
@@ -1337,7 +1337,7 @@ public static extern IntPtr SendMessageTimeout(
         if (Test-Path -LiteralPath $venvDir) {
             Write-Ok "Engine venv: $venvDir"
         } elseif (Test-Path -LiteralPath (Join-Path $CurrentEngineDir 'pyproject.toml')) {
-            Write-Warn "Engine venv: not synced yet (run: uv sync --project `"$CurrentEngineDir`" --frozen)"
+            Write-Warn "Engine venv: not synced yet (run: uv sync --project `"$CurrentEngineDir`" --frozen --no-dev)"
         } else {
             Write-Fail "Engine: missing at $CurrentEngineDir"
             $missingRequired = $true

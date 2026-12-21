@@ -44,6 +44,7 @@ pub fn spawn(engine_dir: &Path, pdf: &Path, out_dir: &Path) -> std::io::Result<P
     let child = cmd
         .arg("run")
         .arg("--quiet")
+        .arg("--no-dev")
         .arg("--project")
         .arg(engine_dir)
         .arg("folio-images")
