@@ -1,0 +1,550 @@
+"""Vector figure detection (charts, diagrams), table/rule rejection, and PNG rendering."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+
+from .captions import TextBlock, TextLine, is_caption_text, is_table_caption_text
+from .report import CandidateFigure, Rect, normalize_rect, page_bounds
+
+THIN_RULE_MAX = 3.0
+CLUSTER_GAP = 14.0
+SECONDARY_ABSORB_GAP = 18.0
+FULL_PAGE_RATIO = 0.88
+FULL_CLUSTER_BORDER_RATIO = 0.90
+ROW_STRIPE_WIDTH_RATIO = 0.85
+ROW_STRIPE_MAX_HEIGHT = 32.0
+TABLE_CAPTION_GAP = 28.0
+RENDER_PAD = 1.5
+
+
+def _is_near_white(color: tuple[float, ...] | list[float] | None) -> bool:
+    if not color:
+        return False
+    return all(float(c) >= 0.98 for c in color)
+
+
+@dataclass(frozen=True)
+class _DrawingItem:
+    bbox: Rect
+    is_thin_rule: bool
+    is_filled_shape: bool
+    is_stroked_box: bool
+    n_curves: int
+    n_diag_lines: int
+    n_hv_lines: int
+    item_count: int
+
+
+def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> _DrawingItem | None:
+    raw_rect = raw.get("rect")
+    if raw_rect is None:
+        return None
+    norm = normalize_rect(raw_rect, page)
+    if norm.width < 0.5 and norm.height < 0.5:
+        return None
+
+    stroke_color = raw.get("color")
+    fill_color = raw.get("fill")
+    stroke_opacity = raw.get("stroke_opacity")
+    fill_opacity = raw.get("fill_opacity")
+
+    has_stroke = stroke_color is not None and (stroke_opacity is None or float(stroke_opacity) > 0.0)
+    has_fill = (
+        fill_color is not None
+        and (fill_opacity is None or float(fill_opacity) > 0.0)
+        and not _is_near_white(fill_color)
+    )
+
+    if not has_stroke and not has_fill:
+        return None
+
+    # Purely horizontal or vertical stroked lines have 0 height or 0 width in PyMuPDF;
+    # inflate the zero-thickness axis by half the stroke width before clamping.
+    if norm.width < 0.5 or norm.height < 0.5:
+        stroke_w = float(raw.get("width") or 0.5)
+        half = max(stroke_w * 0.5, 0.5)
+        x0, y0, x1, y1 = norm.x0, norm.y0, norm.x1, norm.y1
+        if norm.width < 0.5:
+            x0 -= half
+            x1 += half
+        if norm.height < 0.5:
+            y0 -= half
+            y1 += half
+        norm = Rect(x0, y0, x1, y1)
+
+    bbox = norm.clamp(pbounds)
+    if bbox.is_empty:
+        return None
+
+    # Ignore full-page frames or background fills.
+    if (
+        pbounds.width > 0
+        and pbounds.height > 0
+        and bbox.width >= FULL_PAGE_RATIO * pbounds.width
+        and bbox.height >= FULL_PAGE_RATIO * pbounds.height
+    ):
+        return None
+
+    is_thin_rule = min(bbox.width, bbox.height) <= THIN_RULE_MAX
+
+    n_curves = 0
+    n_diag_lines = 0
+    n_hv_lines = 0
+    items = raw.get("items") or []
+
+    if is_thin_rule:
+        n_hv_lines = max(1, len(items))
+    else:
+        for item in items:
+            if not item:
+                continue
+            op = item[0]
+            if op == "c":
+                n_curves += 1
+            elif op == "l" and len(item) >= 3:
+                p1, p2 = item[1], item[2]
+                dx = abs(float(p1.x) - float(p2.x))
+                dy = abs(float(p1.y) - float(p2.y))
+                if dx > 1.5 and dy > 1.5:
+                    n_diag_lines += 1
+                else:
+                    n_hv_lines += 1
+            elif op == "qu" and len(item) >= 2:
+                q = item[1]
+                # Check if quad edges are axis-aligned
+                xs = {round(float(p.x), 1) for p in (q.ul, q.ur, q.ll, q.lr)}
+                ys = {round(float(p.y), 1) for p in (q.ul, q.ur, q.ll, q.lr)}
+                if len(xs) > 2 or len(ys) > 2:
+                    n_diag_lines += 1
+                else:
+                    n_hv_lines += 1
+
+    is_filled_shape = not is_thin_rule and has_fill and bbox.area >= 16.0
+    is_stroked_box = not is_thin_rule and has_stroke and not is_filled_shape and bbox.area >= 16.0
+
+    return _DrawingItem(
+        bbox=bbox,
+        is_thin_rule=is_thin_rule,
+        is_filled_shape=is_filled_shape,
+        is_stroked_box=is_stroked_box,
+        n_curves=n_curves,
+        n_diag_lines=n_diag_lines,
+        n_hv_lines=n_hv_lines,
+        item_count=len(items),
+    )
+
+
+class _UnionFind:
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+
+    def find(self, x: int) -> int:
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[rb] = ra
+
+
+def _cluster_drawings(items: list[_DrawingItem], gap: float = CLUSTER_GAP) -> list[list[_DrawingItem]]:
+    n = len(items)
+    if n == 0:
+        return []
+    uf = _UnionFind(n)
+    for i in range(n):
+        bi = items[i].bbox
+        for j in range(i + 1, n):
+            if bi.gap_to(items[j].bbox) <= gap:
+                uf.union(i, j)
+
+    groups: dict[int, list[_DrawingItem]] = defaultdict(list)
+    for idx, item in enumerate(items):
+        groups[uf.find(idx)].append(item)
+    return list(groups.values())
+
+
+def _cluster_bbox(cluster: list[_DrawingItem]) -> Rect:
+    bbox = cluster[0].bbox
+    for item in cluster[1:]:
+        bbox = bbox.union(item.bbox)
+    return bbox
+
+
+def _filter_non_stripe_filled(filled: list[Rect], c_bbox: Rect) -> list[Rect]:
+    """Exclude full-width table row bands and uniform tiled header cell strips."""
+    if not filled or c_bbox.width <= 0:
+        return []
+
+    # Group filled rects that share nearly identical top and bottom y coordinates
+    # (as in cell-by-cell shaded table header rows).
+    row_groups: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for idx, r in enumerate(filled):
+        row_groups[(round(r.y0 / 3.0), round(r.y1 / 3.0))].append(idx)
+
+    stripe_indices: set[int] = set()
+    for idx, r in enumerate(filled):
+        if r.width >= ROW_STRIPE_WIDTH_RATIO * c_bbox.width and r.height <= ROW_STRIPE_MAX_HEIGHT:
+            stripe_indices.add(idx)
+
+    for indices in row_groups.values():
+        if len(indices) < 2:
+            continue
+        rects = [filled[i] for i in indices]
+        max_h = max(r.height for r in rects)
+        if max_h > ROW_STRIPE_MAX_HEIGHT:
+            continue
+        span_x0 = min(r.x0 for r in rects)
+        span_x1 = max(r.x1 for r in rects)
+        span_w = span_x1 - span_x0
+        if span_w < ROW_STRIPE_WIDTH_RATIO * c_bbox.width:
+            continue
+        total_w = sum(r.width for r in rects)
+        # Touching header cells cover >= 85% of their span; separated chart bars do not.
+        if total_w / span_w >= 0.85:
+            stripe_indices.update(indices)
+
+    return [r for idx, r in enumerate(filled) if idx not in stripe_indices]
+
+
+def _has_adjacent_table_caption(c_bbox: Rect, text_blocks: list[TextBlock]) -> bool:
+    for blk in text_blocks:
+        if not blk.is_table_caption:
+            continue
+        if blk.bbox.horizontal_overlap(c_bbox) <= 0.0:
+            continue
+        above_gap = c_bbox.y0 - blk.bbox.y1
+        below_gap = blk.bbox.y0 - c_bbox.y1
+        if -6.0 <= above_gap <= TABLE_CAPTION_GAP or -6.0 <= below_gap <= TABLE_CAPTION_GAP:
+            return True
+    return False
+
+
+def _is_figure_cluster(
+    cluster: list[_DrawingItem],
+    c_bbox: Rect,
+    pbounds: Rect,
+    min_size: float,
+    text_blocks: list[TextBlock],
+) -> bool:
+    """Return True when a drawing cluster represents a chart/diagram rather than table/rules/borders."""
+    if c_bbox.width < min_size or c_bbox.height < min_size:
+        return False
+
+    if (
+        pbounds.width > 0
+        and pbounds.height > 0
+        and c_bbox.width >= FULL_CLUSTER_BORDER_RATIO * pbounds.width
+        and c_bbox.height >= FULL_CLUSTER_BORDER_RATIO * pbounds.height
+    ):
+        return False
+
+    n_curves = sum(d.n_curves for d in cluster)
+    n_diag_lines = sum(d.n_diag_lines for d in cluster)
+    n_hv_lines = sum(d.n_hv_lines for d in cluster)
+    filled_rects = [d.bbox for d in cluster if d.is_filled_shape]
+    stroked_boxes = [d.bbox for d in cluster if d.is_stroked_box]
+    non_stripe_filled = _filter_non_stripe_filled(filled_rects, c_bbox)
+
+    # Strong guard: axis-aligned rules/boxes adjacent to a "Table N" / "Tabela N" caption.
+    if n_curves == 0 and n_diag_lines == 0 and len(non_stripe_filled) == 0:
+        if _has_adjacent_table_caption(c_bbox, text_blocks):
+            return False
+
+    # Curves or diagonal segments strongly indicate a plot, chart, or diagram.
+    if n_curves >= 1:
+        return True
+    if n_diag_lines >= 2:
+        return True
+    if n_diag_lines == 1 and (len(non_stripe_filled) >= 1 or len(stroked_boxes) >= 1 or n_hv_lines >= 2):
+        return True
+
+    # Multiple non-stripe filled shapes (e.g. bar chart, stacked bars, colored diagram).
+    if len(non_stripe_filled) >= 2:
+        return True
+
+    # Single non-stripe filled shape: accept only when accompanied by axes/boxes/complex path
+    # (rejects standalone text highlight or shaded callout rectangle).
+    if len(non_stripe_filled) == 1:
+        single_item = next(d for d in cluster if d.is_filled_shape and d.bbox == non_stripe_filled[0])
+        if n_hv_lines >= 2 or len(stroked_boxes) >= 1 or single_item.item_count >= 3:
+            return True
+        return False
+
+    # No curves, no diagonals, no non-stripe filled shapes:
+    # Thin lines / row stripes alone are never figures (booktabs, grid rules, separators, underlines).
+    if len(stroked_boxes) == 0:
+        return False
+
+    # A single stroked box framing the cluster (callout box, boxed table, page border).
+    if len(stroked_boxes) == 1:
+        b = stroked_boxes[0]
+        if b.width >= 0.85 * c_bbox.width and b.height >= 0.85 * c_bbox.height:
+            return False
+        # One inner stroked box with axes/connectors.
+        return n_hv_lines >= 2
+
+    # Multiple stroked boxes: reject stacked full-width table rows or tightly tiled grid cells.
+    if all(b.width >= ROW_STRIPE_WIDTH_RATIO * c_bbox.width for b in stroked_boxes):
+        return False
+
+    inner_boxes = [
+        b
+        for b in stroked_boxes
+        if not (b.width >= 0.90 * c_bbox.width and b.height >= 0.90 * c_bbox.height)
+    ]
+    if not inner_boxes:
+        return False
+
+    tiled_ratio = sum(b.area for b in inner_boxes) / max(c_bbox.area, 1.0)
+    if tiled_ratio >= 0.80:
+        return False
+
+    # Separated boxes (flowchart / block diagram / hollow bar chart).
+    return True
+
+
+def _is_label_candidate(line: TextLine, parent: TextBlock) -> bool:
+    if parent.is_caption or parent.is_table_caption or parent.is_prose_paragraph:
+        return False
+    text = line.text.strip()
+    if not text or len(text) > 48:
+        return False
+    if is_caption_text(text) or is_table_caption_text(text):
+        return False
+    words = text.split()
+    if len(words) >= 6 and text.endswith("."):
+        return False
+    return True
+
+
+def _expand_with_labels(
+    fig_bbox: Rect,
+    text_blocks: list[TextBlock],
+    pbounds: Rect,
+) -> Rect:
+    """Expand a vector figure bbox to include internal text and adjacent axis/tick/legend labels."""
+    line_pairs: list[tuple[TextLine, TextBlock]] = [
+        (line, blk)
+        for blk in text_blocks
+        for line in blk.lines
+        if _is_label_candidate(line, blk)
+    ]
+    if not line_pairs:
+        return fig_bbox
+
+    expanded = fig_bbox
+    included: set[int] = set()
+
+    # Pass 0: text centered inside the drawing region.
+    for idx, (line, _blk) in enumerate(line_pairs):
+        lb = line.bbox
+        if expanded.expand(2.0).contains(Rect(lb.cx, lb.cy, lb.cx, lb.cy)):
+            expanded = expanded.union(lb)
+            included.add(idx)
+
+    # Passes 1 & 2: pick up tick labels right next to axes, then axis titles next to ticks.
+    for _ in range(2):
+        changed = False
+        base = expanded
+        for idx, (line, blk) in enumerate(line_pairs):
+            if idx in included:
+                continue
+            lb = line.bbox
+            is_vertical = lb.height > lb.width * 1.4
+
+            # Left of y-axis (y tick labels or rotated y-axis title)
+            left_ok = (
+                lb.vertical_overlap(base.expand(4.0)) > 0.0
+                and -4.0 <= (base.x0 - lb.x1) <= 22.0
+                and (lb.width <= 90.0 or is_vertical)
+            )
+            # Below x-axis (x tick labels or x-axis title)
+            below_ok = (
+                lb.x0 >= base.x0 - 20.0
+                and lb.x1 <= base.x1 + 20.0
+                and lb.horizontal_overlap(base.expand(12.0)) > 0.0
+                and -4.0 <= (lb.y0 - base.y1) <= 16.0
+                and lb.height <= 22.0
+            )
+            # Right of plot (legend items or secondary y-axis ticks)
+            right_ok = (
+                lb.vertical_overlap(base.expand(4.0)) > 0.0
+                and -4.0 <= (lb.x0 - base.x1) <= 18.0
+                and (lb.width <= 90.0 or is_vertical)
+            )
+            # Above plot (bar value labels or single-line short chart title)
+            above_ok = (
+                len(blk.lines) == 1
+                and len(line.text.strip()) <= 42
+                and lb.x0 >= base.x0 - 10.0
+                and lb.x1 <= base.x1 + 10.0
+                and lb.horizontal_overlap(base) > 0.0
+                and -4.0 <= (base.y0 - lb.y1) <= 14.0
+                and lb.height <= 22.0
+            )
+
+            if left_ok or below_ok or right_ok or above_ok:
+                expanded = expanded.union(lb)
+                included.add(idx)
+                changed = True
+
+        if not changed:
+            break
+
+    return expanded.clamp(pbounds)
+
+
+def _merge_nearby_figure_bboxes(bboxes: list[Rect], gap: float = CLUSTER_GAP) -> list[Rect]:
+    n = len(bboxes)
+    if n <= 1:
+        return bboxes
+    uf = _UnionFind(n)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if bboxes[i].gap_to(bboxes[j]) <= gap:
+                uf.union(i, j)
+    groups: dict[int, list[Rect]] = defaultdict(list)
+    for idx, r in enumerate(bboxes):
+        groups[uf.find(idx)].append(r)
+    merged: list[Rect] = []
+    for rects in groups.values():
+        u = rects[0]
+        for r in rects[1:]:
+            u = u.union(r)
+        merged.append(u)
+    return merged
+
+
+def extract_vector_candidates(
+    page: pymupdf.Page,
+    page_number: int,
+    *,
+    min_size: float,
+    text_blocks: list[TextBlock],
+    raster_candidates: list[CandidateFigure],
+    warnings: list[str],
+) -> tuple[list[CandidateFigure], list[CandidateFigure]]:
+    """Detect vector figures on a page and reconcile overlaps with raster candidates.
+
+    Returns `(vector_candidates, remaining_raster_candidates)`.
+    """
+    pbounds = page_bounds(page)
+    try:
+        raw_drawings = page.get_drawings()
+    except Exception as exc:
+        warnings.append(f"page {page_number}: failed to read vector drawings: {exc}")
+        return [], raster_candidates
+
+    items: list[_DrawingItem] = []
+    for raw in raw_drawings:
+        analyzed = _analyze_drawing(raw, page, pbounds)
+        if analyzed is not None:
+            items.append(analyzed)
+
+    if not items:
+        return [], raster_candidates
+
+    raw_clusters = _cluster_drawings(items, gap=CLUSTER_GAP)
+
+    valid_bboxes: list[Rect] = []
+    small_clusters: list[Rect] = []
+
+    for cluster in raw_clusters:
+        c_bbox = _cluster_bbox(cluster)
+        if _is_figure_cluster(cluster, c_bbox, pbounds, min_size, text_blocks):
+            valid_bboxes.append(c_bbox)
+        elif c_bbox.width < min_size or c_bbox.height < min_size:
+            # Small nearby legend markers / tick marks that may belong to an adjacent chart.
+            if any(d.is_filled_shape or d.n_curves > 0 or d.n_diag_lines > 0 for d in cluster):
+                small_clusters.append(c_bbox)
+
+    if not valid_bboxes:
+        return [], raster_candidates
+
+    # Absorb small nearby graphic sub-clusters (e.g. legend swatches) into their chart.
+    for idx, v_bbox in enumerate(valid_bboxes):
+        updated = v_bbox
+        for small in small_clusters:
+            if updated.gap_to(small) <= SECONDARY_ABSORB_GAP:
+                updated = updated.union(small)
+        valid_bboxes[idx] = updated
+
+    valid_bboxes = _merge_nearby_figure_bboxes(valid_bboxes, gap=CLUSTER_GAP)
+
+    # Expand each vector region with its internal/axis text labels.
+    expanded_bboxes = [_expand_with_labels(b, text_blocks, pbounds) for b in valid_bboxes]
+    expanded_bboxes = _merge_nearby_figure_bboxes(expanded_bboxes, gap=4.0)
+
+    # Reconcile overlaps with raster figures so the same figure is not emitted twice.
+    kept_rasters = list(raster_candidates)
+    vector_candidates: list[CandidateFigure] = []
+
+    for v_bbox in expanded_bboxes:
+        covered_by_raster = False
+        rasters_to_absorb: list[int] = []
+        for r_idx, r_cand in enumerate(kept_rasters):
+            inter = v_bbox.intersect(r_cand.bbox).area
+            if inter <= 0.0:
+                continue
+            if inter / max(v_bbox.area, 1.0) >= 0.80:
+                covered_by_raster = True
+                break
+            if inter / max(r_cand.bbox.area, 1.0) >= 0.80 and v_bbox.area > 1.25 * r_cand.bbox.area:
+                rasters_to_absorb.append(r_idx)
+
+        if covered_by_raster:
+            continue
+
+        if rasters_to_absorb:
+            for r_idx in reversed(rasters_to_absorb):
+                v_bbox = v_bbox.union(kept_rasters[r_idx].bbox).clamp(pbounds)
+                kept_rasters.pop(r_idx)
+
+        vector_candidates.append(
+            CandidateFigure(
+                page=page_number,
+                bbox=v_bbox,
+                kind="vector",
+                render_from_page=True,
+            )
+        )
+
+    return vector_candidates, kept_rasters
+
+
+def write_vector_figure(
+    page: pymupdf.Page,
+    candidate: CandidateFigure,
+    out_dir: Path,
+    fig_id: str,
+    *,
+    dpi: int,
+) -> str:
+    """Render a vector figure region at `dpi` to PNG and return its relative filename."""
+    pbounds = page_bounds(page)
+    clip = candidate.bbox.expand(RENDER_PAD).clamp(pbounds)
+
+    # Avoid clipping into the caption text when rendering.
+    if candidate.caption_bbox is not None and clip.overlaps(candidate.caption_bbox):
+        cap = candidate.caption_bbox
+        if cap.y0 >= candidate.bbox.y1 - 2.0:
+            clip = Rect(clip.x0, clip.y0, clip.x1, min(clip.y1, cap.y0))
+        elif candidate.bbox.y0 >= cap.y1 - 2.0:
+            clip = Rect(clip.x0, max(clip.y0, cap.y1), clip.x1, clip.y1)
+        if clip.is_empty:
+            clip = candidate.bbox
+
+    filename = f"{fig_id}.png"
+    pix = page.get_pixmap(clip=clip.to_pymupdf(), dpi=dpi)
+    pix.save(str(out_dir / filename))
+    return filename
