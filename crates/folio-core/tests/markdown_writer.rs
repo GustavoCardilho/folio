@@ -936,3 +936,69 @@ fn edge_cases_headings_multiline_items_figures_and_interleaved_footnotes() {
     assert_output_invariants(&no_dir_out);
     assert!(no_dir_out.ends_with("![[fig-1.png]]\n"));
 }
+
+#[test]
+fn headings_drop_redundant_all_bold_but_keep_other_styles() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // All non-whitespace spans bold (even with plain space between): drop bold.
+            Block::Heading {
+                level: 1,
+                spans: vec![
+                    Span {
+                        text: "Article".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "Title".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+            // All non-whitespace spans bold, one also italic: drop bold, keep italic.
+            Block::Heading {
+                level: 2,
+                spans: vec![
+                    Span {
+                        text: "Study of ".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span {
+                        text: "E. coli".to_string(),
+                        bold: true,
+                        italic: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+            // Mixed bold and non-bold spans: preserve explicit bold emphasis.
+            Block::Heading {
+                level: 3,
+                spans: vec![
+                    Span::plain("Section "),
+                    Span {
+                        text: "Important".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    assert_eq!(
+        body,
+        "# Article Title\n\n## Study of *E. coli*\n\n### Section **Important**\n"
+    );
+}
