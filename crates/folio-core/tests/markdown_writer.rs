@@ -252,8 +252,8 @@ col_a | col_b
 
 ## References
 
-- \\[1\\] Vaswani et al. (2017). *Attention Is All You Need*.
-- \\[2\\] Devlin et al. (2019). BERT.
+- [1] Vaswani et al. (2017). *Attention Is All You Need*.
+- [2] Devlin et al. (2019). BERT.
 
 [^1]: See *Appendix A* for details.
 [^2]: Measured across 5 runs.
@@ -622,7 +622,7 @@ fn markdown_escaping_and_readability() {
 
 ###### Clamped High
 
-Value a\\*b, foo\\_bar, \\`tick\\`, \\[ref\\], array\\[0\\], pipe \\| col, \\$100 + \\$x\\$, \\<T> and \\</p>, p < 0.05, (Smith, 2020), ~50%, see[^1][^note-a], invalid \\[^\\] and \\[^ 1\\].
+Value a\\*b, foo\\_bar, \\`tick\\`, [ref], array[0], pipe | col, \\$100 + \\$x\\$, \\<T> and \\</p>, p < 0.05, (Smith, 2020), ~50%, see[^1][^note-a], invalid \\[^] and \\[^ 1].
 
 \\# Not a heading
 \\> Not a quote
@@ -1091,4 +1091,57 @@ fn same_style_spans_merge_across_whitespace_spans() {
     );
     assert_output_invariants(&aligned);
     assert!(aligned.contains("<p align=\"center\"><strong>One  Two</strong> <em>Three</em></p>"));
+}
+
+#[test]
+fn selective_bracket_and_pipe_escaping() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // Plain brackets and single inline pipe stay readable.
+            Block::Paragraph {
+                spans: vec![Span::plain(
+                    "See [1], d[H2CO3]/dt, and Published: March 2025 | DOI: 10.1234/folio.",
+                )],
+                align: Align::Left,
+            },
+            // Dangerous bracket patterns: wikilink, embed, image, inline link, ref link, broken footnote.
+            Block::Paragraph {
+                spans: vec![Span::plain(
+                    "[[note]], ![[img.png]], ![alt](pic.png), [click](https://ex.com), [foo][bar], [^] and [^ bad], valid[^1][^2].",
+                )],
+                align: Align::Left,
+            },
+            // Pipe rules per line: leading pipe and 2+ pipes escaped; single mid-line pipe and code pipes untouched.
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("| leading pipe\nsingle | pipe\na | b | c\nmid | and "),
+                    Span {
+                        text: "x | y | z".to_string(),
+                        monospace: true,
+                        ..Default::default()
+                    },
+                ],
+                align: Align::Left,
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    let expected = "\
+See [1], d[H2CO3]/dt, and Published: March 2025 | DOI: 10.1234/folio.
+
+\\[\\[note\\]\\], !\\[\\[img.png\\]\\], !\\[alt\\](pic.png), [click\\](https://ex.com), [foo\\]\\[bar], \\[^] and \\[^ bad], valid[^1][^2].
+
+\\| leading pipe
+single | pipe
+a \\| b \\| c
+mid | and `x | y | z`
+";
+    assert_eq!(body, expected);
 }

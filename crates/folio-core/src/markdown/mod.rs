@@ -220,7 +220,7 @@ fn render_figure(fig: &Figure, opts: &RenderOptions) -> String {
     if let Some(caption) = fig.caption.as_deref() {
         let single_line = collapse_newlines_to_space(caption);
         if !single_line.is_empty() {
-            let escaped = inline::escape_markdown_inline(&single_line);
+            let escaped = inline::escape_markdown_plain(&single_line);
             out.push_str("\n*");
             out.push_str(&escaped);
             out.push('*');

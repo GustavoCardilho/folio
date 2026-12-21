@@ -83,6 +83,11 @@ fn split_outer_whitespace(s: &str) -> (&str, &str, &str) {
     (&s[..start], &s[start..end], &s[end..])
 }
 
+struct InlineChunk {
+    text: String,
+    escapable_pipes: bool,
+}
+
 /// Render a slice of [`Span`]s into Obsidian Markdown inline text.
 ///
 /// Adjacent spans with identical styling are merged first. Emphasis and inline
@@ -90,11 +95,16 @@ fn split_outer_whitespace(s: &str) -> (&str, &str, &str) {
 /// markers) and are never emitted around empty/whitespace-only spans.
 pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
     let merged = merge_spans(spans);
-    let mut out = String::new();
+    let mut chunks: Vec<InlineChunk> = Vec::with_capacity(merged.len() * 3);
 
     for span in merged {
         let (lead, core, trail) = split_outer_whitespace(&span.text);
-        out.push_str(lead);
+        if !lead.is_empty() {
+            chunks.push(InlineChunk {
+                text: lead.to_string(),
+                escapable_pipes: false,
+            });
+        }
         if !core.is_empty() {
             let mut rendered = if span.style.monospace {
                 render_markdown_code(core)
@@ -116,9 +126,86 @@ pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
                 rendered = format!("<sup>{rendered}</sup>");
             }
 
-            out.push_str(&rendered);
+            chunks.push(InlineChunk {
+                text: rendered,
+                escapable_pipes: !span.style.monospace,
+            });
         }
-        out.push_str(trail);
+        if !trail.is_empty() {
+            chunks.push(InlineChunk {
+                text: trail.to_string(),
+                escapable_pipes: false,
+            });
+        }
+    }
+
+    finalize_pipes(&chunks)
+}
+
+/// Escape inline Markdown characters and apply table-risk pipe escaping to a
+/// standalone plain-text line (e.g. a figure caption).
+pub(crate) fn escape_markdown_plain(text: &str) -> String {
+    let chunk = InlineChunk {
+        text: escape_markdown_inline(text),
+        escapable_pipes: true,
+    };
+    finalize_pipes(&[chunk])
+}
+
+/// Escape `|` only on lines where it could form a GFM/Obsidian table: a line
+/// whose first non-space character is `|` or that contains 2 or more non-code
+/// pipes. Pipes inside monospace code spans are never escaped.
+fn finalize_pipes(chunks: &[InlineChunk]) -> String {
+    let mut lines: Vec<Vec<(&str, bool)>> = vec![Vec::new()];
+
+    for chunk in chunks {
+        for (idx, part) in chunk.text.split('\n').enumerate() {
+            if idx > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                lines.last_mut().unwrap().push((part, chunk.escapable_pipes));
+            }
+        }
+    }
+
+    let mut out = String::new();
+    for (line_idx, segs) in lines.iter().enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        let mut pipe_count = 0usize;
+        let mut starts_with_pipe = false;
+        let mut seen_non_space = false;
+
+        for &(seg, escapable) in segs {
+            for ch in seg.chars() {
+                if !seen_non_space && ch != ' ' && ch != '\t' {
+                    seen_non_space = true;
+                    if ch == '|' && escapable {
+                        starts_with_pipe = true;
+                    }
+                }
+                if ch == '|' && escapable {
+                    pipe_count += 1;
+                }
+            }
+        }
+
+        let escape_line_pipes = starts_with_pipe || pipe_count >= 2;
+        for &(seg, escapable) in segs {
+            if escape_line_pipes && escapable && seg.contains('|') {
+                for ch in seg.chars() {
+                    if ch == '|' {
+                        out.push_str("\\|");
+                    } else {
+                        out.push(ch);
+                    }
+                }
+            } else {
+                out.push_str(seg);
+            }
+        }
     }
 
     out
@@ -186,51 +273,77 @@ fn render_markdown_code(code: &str) -> String {
 
 /// Escape inline Markdown-significant characters while keeping readable prose
 /// and preserving Obsidian footnote references (`[^label]`).
+///
+/// Brackets `[` and `]` are only escaped where they could form a Markdown link,
+/// wikilink, embed, or malformed footnote (`[[`, `]]`, `](`, `][`, `[^`, `![`).
+/// Pipes `|` are handled per-line in [`finalize_pipes`].
 pub(crate) fn escape_markdown_inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut prev: Option<char> = None;
 
     while i < bytes.len() {
         let rest = &text[i..];
         let ch = rest.chars().next().unwrap();
         let ch_len = ch.len_utf8();
+        let next = text[i + ch_len..].chars().next();
 
         match ch {
             '\\' => {
-                let next = text[i + ch_len..].chars().next();
                 if next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
                     out.push_str("\\\\");
                 } else {
                     out.push('\\');
                 }
+                prev = Some(ch);
                 i += ch_len;
             }
-            '*' | '_' | '`' | ']' | '|' | '$' => {
+            '*' | '_' | '`' | '$' => {
                 out.push('\\');
                 out.push(ch);
+                prev = Some(ch);
                 i += ch_len;
             }
             '[' => {
                 if let Some(fref) = match_footnote_ref(rest) {
                     out.push_str(fref);
+                    prev = Some(']');
                     i += fref.len();
                 } else {
-                    out.push_str("\\[");
+                    let dangerous = matches!(prev, Some('[' | ']' | '!'))
+                        || matches!(next, Some('[' | '^'));
+                    if dangerous {
+                        out.push_str("\\[");
+                    } else {
+                        out.push('[');
+                    }
+                    prev = Some('[');
                     i += ch_len;
                 }
             }
+            ']' => {
+                let dangerous = prev == Some(']') || matches!(next, Some(']' | '(' | '['));
+                if dangerous {
+                    out.push_str("\\]");
+                } else {
+                    out.push(']');
+                }
+                prev = Some(']');
+                i += ch_len;
+            }
             '<' => {
-                let next = text[i + ch_len..].chars().next();
                 if next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!')) {
                     out.push_str("\\<");
                 } else {
                     out.push('<');
                 }
+                prev = Some(ch);
                 i += ch_len;
             }
             _ => {
                 out.push(ch);
+                prev = Some(ch);
                 i += ch_len;
             }
         }
