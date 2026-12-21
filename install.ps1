@@ -1139,7 +1139,7 @@ public static extern IntPtr SendMessageTimeout(
                 $targetVersion = $extracted.Version
                 $sourceDir = $extracted.ExtractedDir
             } else {
-                Write-Header (if ($IsUpdate) { "Checking for updates" } else { "Resolving Folio release" })
+                Write-Header $(if ($IsUpdate) { "Checking for updates" } else { "Resolving Folio release" })
 
                 if ($IsUpdate -or [string]::IsNullOrWhiteSpace($ver)) {
                     $targetVersion = Get-LatestVersion
