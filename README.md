@@ -1,50 +1,238 @@
 # Folio
 
-Convert digital PDF articles (English and Portuguese) into clean, editable
-[Obsidian](https://obsidian.md) Markdown notes, keeping structure, emphasis,
-figures and metadata.
+Turn digital PDF articles (English and Portuguese) into clean, editable
+[Obsidian](https://obsidian.md) notes, with headings, bold and italics,
+figures with captions, footnotes, references and metadata.
+
+```
+article.pdf  ──►  folio  ──►  Vault/Articles/Article Title.md
+                              Vault/Articles/assets/article-title/fig-1.png
+```
 
 - **Rust** reads the text: fonts, sizes, styles and positions, then rebuilds
-  the article's structure (columns, headings, paragraphs, footnotes).
-- **Python** (PyMuPDF) reads the images: embedded pictures and vector figures,
-  paired with their captions.
+  the article's structure (columns, reading order, headings, paragraphs,
+  footnotes, references).
+- **Python** (PyMuPDF) reads the images: embedded pictures and vector
+  charts, each paired with its caption.
+- Works on **Linux** and **Windows**, from the **command line** or a small
+  **desktop app**. Everything runs locally.
 
-> Status: early development. See `docs/superpowers/specs/` for the design.
+> Folio is for PDFs that contain real text (exported from Word, LaTeX, a
+> journal site...). Scanned PDFs, where pages are photos, are not supported yet.
 
-## Usage
+## Install
+
+One command. It downloads the latest release, checks everything Folio needs
+(and offers to install what is missing), puts `folio` on your PATH and adds
+Folio to your app menu.
+
+**Linux** (x86_64):
 
 ```sh
-folio convert article.pdf --vault ~/Obsidian --folder Articles
-folio convert ./papers/ --vault ~/Obsidian --jobs 4
-folio inspect article.pdf   # dump raw text runs as JSON
+curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh
 ```
 
-Requires Rust and [uv](https://docs.astral.sh/uv/) (the image engine runs via
-`uv run`). The default vault and folder can be set in
-`~/.config/folio/config.toml`:
+**Windows** (x86_64, PowerShell, no admin needed):
+
+```powershell
+irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1 | iex
+```
+
+Open a new terminal afterwards and check:
+
+```sh
+folio --version
+```
+
+What the installer takes care of:
+
+| | Linux | Windows |
+|---|---|---|
+| Folio CLI + desktop app | `~/.local/share/folio`, commands in `~/.local/bin` | `%LOCALAPPDATA%\Programs\Folio`, added to your user PATH |
+| [uv](https://docs.astral.sh/uv/) (runs the image engine; brings its own Python) | installed if missing | installed if missing |
+| Desktop app runtime | WebKitGTK 4.1 (offers the right package for pacman/apt/dnf/zypper) | WebView2 (already on Windows 10/11) |
+| Launcher | app menu entry | Start Menu shortcut |
+| Download check | SHA-256 verified | SHA-256 verified |
+
+## Update, check, uninstall
+
+Folio uses [semantic versions](https://semver.org) (`MAJOR.MINOR.PATCH`). The
+same script updates it: it compares your version with the latest release and
+only downloads when there is a newer one.
+
+**Linux:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh -s -- update
+curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh -s -- doctor
+curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh -s -- install --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh -s -- uninstall
+```
+
+**Windows:**
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) update
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) doctor
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) install -Version 0.1.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) uninstall
+```
+
+| Command | What it does |
+|---|---|
+| `install` | Install the latest version (or `--version` / `-Version`). Default. |
+| `update` | Install the latest release if it is newer than yours. |
+| `doctor` | Show installed and latest versions and check every dependency. Changes nothing. |
+| `uninstall` | Remove Folio. Add `--purge` / `-Purge` to also delete its settings. Your vault is never touched. |
+
+## Use it, step by step
+
+### 1. Tell Folio where your vault is (once)
+
+The installer offers to do this for you. To do it by hand, create the config
+file:
+
+- Linux: `~/.config/folio/config.toml`
+- Windows: `%APPDATA%\folio\config.toml`
 
 ```toml
-vault = "/home/me/Obsidian"
-folder = "Articles"
+vault = "/home/you/Obsidian"     # Windows: 'C:\Users\you\Documents\Obsidian'
+folder = "Articles"              # folder inside the vault for converted notes
 ```
 
-Existing notes are never replaced unless `--overwrite` is given; `--crossref`
-fills missing metadata from CrossRef using only the DOI.
+You can also skip this and pass `--vault` on every command. The desktop app
+asks for the vault the first time you open it and saves it in the same file.
 
-### Desktop app
+### 2a. Convert with the desktop app
+
+1. Open **Folio** from the app menu / Start Menu (or run `folio-app`).
+2. Pick your vault the first time.
+3. Drag PDFs onto the window (or click **Escolher arquivos**).
+4. Click **Abrir no Obsidian** next to a finished file.
+
+### 2b. Convert from the command line
 
 ```sh
-cd app && bun install && bun run tauri dev
+# one article
+folio convert ~/Downloads/paper.pdf
+
+# a whole folder (subfolders included), 4 at a time
+folio convert ~/Downloads/papers/ --jobs 4
+
+# another vault or folder
+folio convert paper.pdf --vault ~/Obsidian --folder "Reading/Papers"
 ```
+
+Each PDF becomes `<vault>/<folder>/<Article title>.md`, and its figures go to
+`<vault>/<folder>/assets/<article-title>/`.
+
+### 3. Open the note in Obsidian
+
+You get a note like this, ready to edit:
+
+```markdown
+---
+title: Adaptive Indexing for Low-Latency Document Streams
+authors:
+  - Elena Vance
+  - Marcus Chen
+year: 2025
+doi: 10.1234/folio.2025.0042
+keywords:
+  - document indexing
+lang: en
+source: paper.pdf
+tags: [article]
+---
+
+# Adaptive Indexing for Low-Latency Document Streams
+
+> [!abstract] Abstract
+> Continuous document ingestion pipelines must serve ...
+
+## 1. Introduction
+
+Users expect newly published material to become searchable in *near-real-time* ...[^1]
+
+![[assets/adaptive-indexing-for-low-latency-document-streams/fig-1.png]]
+*Figure 1: Visibility latency per workload.*
+
+## References
+
+- [1] P. O'Neil et al. The log-structured merge-tree. *Acta Informatica*, 1996.
+
+[^1]: Measured on commodity hardware.
+```
+
+### Options
+
+| Option | Effect |
+|---|---|
+| `--vault <dir>` | Vault root (overrides the config file). |
+| `--folder <name>` | Folder inside the vault (default `Articles`). |
+| `--overwrite` | Replace a note converted earlier from the same PDF. **Without it, Folio never overwrites a note**, so your edits are safe. |
+| `--no-images` | Text only, no figure extraction. |
+| `--keep-alignment` | Keep centered/right-aligned paragraphs as HTML (`<p align="center">`). Off by default to keep notes easy to edit. |
+| `--crossref` | Fill missing title/authors/year from [CrossRef](https://www.crossref.org). Sends **only the DOI**; nothing else leaves your machine. |
+| `--jobs <n>` | Files converted in parallel. |
+
+`folio inspect paper.pdf` prints every text fragment Folio read (font, size,
+style, position) as JSON, which helps explain an odd conversion.
+
+## Troubleshooting
+
+- **Notes have no figures**: run `doctor`; the image engine needs `uv`. Folio
+  still converts the text and prints a warning.
+- **`folio: command not found`**: open a new terminal. On Linux, make sure
+  `~/.local/bin` is on your PATH (`doctor` tells you the exact line to add).
+- **The desktop app does not start on Linux**: WebKitGTK 4.1 is missing; run
+  `doctor` and install the package it names.
+- **"note already exists"**: you converted that PDF before. Use `--overwrite`
+  to replace it, or delete the old note.
+
+## Build from source
+
+Requires Rust (stable), [uv](https://docs.astral.sh/uv/) and, for the
+desktop app, [bun](https://bun.sh) plus the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+Building on Windows also needs the Visual Studio Build Tools and LLVM (MuPDF is
+compiled from source).
+
+```sh
+git clone https://github.com/GustavoCardilho/folio
+cd folio
+cargo build --release -p folio-cli          # CLI at target/release/folio
+cd app && bun install && bun run tauri dev  # desktop app
+```
+
+When run from a source checkout, the CLI finds the image engine in `python/`
+automatically.
 
 ## Development
 
 ```sh
-cargo test                       # Rust workspace
-cd python && uv run pytest       # image engine
-scripts/compare-fixtures.sh      # diff converted fixtures vs expected notes
+cargo test --workspace            # Rust: text engine, layout, writer, CLI, app
+cd python && uv run pytest        # Python image engine
+scripts/compare-fixtures.sh       # convert fixtures/*.pdf and diff with the expected notes
 ```
+
+Architecture and decisions: [`docs/superpowers/specs/`](docs/superpowers/specs/).
+Release and installer contract: [`docs/release.md`](docs/release.md).
+Commit conventions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Releasing
+
+```sh
+scripts/bump-version.sh 0.2.0     # updates VERSION, Cargo, Tauri, package.json, pyproject
+git commit -am "chore: release v0.2.0"
+git tag v0.2.0
+git push --follow-tags
+```
+
+The tag starts the release workflow: it builds Linux and Windows packages,
+tests both installers against them, and only then publishes the GitHub Release
+with `SHA256SUMS`. Users get it with the installer's `update` command.
 
 ## License
 
-AGPL-3.0-only. See [LICENSE](LICENSE).
+[AGPL-3.0-only](LICENSE).
