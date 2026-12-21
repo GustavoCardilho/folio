@@ -154,6 +154,9 @@ jobs:
           if ($out -match 'CommandNotFoundException|is not recognized|ParserError') {
             throw 'install.ps1 hit a PowerShell runtime error'
           }
+          # The installer's own exit code ("not installed", "no release yet")
+          # is an expected outcome here, not a failure of this check.
+          exit 0
 
       - name: doctor and help (Linux)
         if: runner.os == 'Linux'
