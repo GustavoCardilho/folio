@@ -112,6 +112,7 @@ dependencies = [
  "clap",
  "folio-core",
  "folio-text",
+ "serde",
  "serde_json",
 ]
 
