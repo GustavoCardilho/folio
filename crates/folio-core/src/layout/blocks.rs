@@ -130,7 +130,7 @@ fn should_split_block(
     let gap = curr.bbox.y0 - prev.bbox.y1;
 
     // 1. Vertical gap significantly larger than normal line spacing.
-    if dy > expected_step * 1.48 || gap > max_size * 0.72 {
+    if dy > expected_step * 1.36 || gap > max_size * 0.72 {
         return true;
     }
 
@@ -189,7 +189,20 @@ fn should_split_block(
     let col_w = bounds.width();
     let prev_indent = prev.bbox.x0 - bounds.x0;
     let curr_indent = curr.bbox.x0 - bounds.x0;
-    if col_w > 80.0 && curr_indent >= 8.0 && prev_indent <= 4.5 && !prev.text.trim_end().ends_with('-') {
+    let group_is_hanging_item = current_group.first().is_some_and(|first| {
+        let ft = first.text.trim();
+        parse_bullet_prefix(ft).is_some()
+            || parse_ordered_prefix(ft).is_some()
+            || starts_with_footnote_marker(first)
+    });
+    let curr_starts_lower = curr_trim.chars().next().is_some_and(char::is_lowercase);
+    if col_w > 80.0
+        && !group_is_hanging_item
+        && !(curr_starts_lower && !ends_sentence(prev.text.trim()))
+        && curr_indent >= 8.0
+        && prev_indent <= 4.5
+        && !prev.text.trim_end().ends_with('-')
+    {
         // Distinguish first-line paragraph indent from hanging indent (used in References):
         // in a hanging indent, subsequent lines ALSO stay indented; in a first-line
         // paragraph indent, the next line returns to `bounds.x0` (or `prev` ended a sentence
@@ -928,5 +941,28 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "information");
         assert!(spans[0].italic);
+    }
+
+    #[test]
+    fn keeps_hanging_indent_list_and_footnote_continuations_attached() {
+        use crate::layout::columns::layout_page;
+
+        // Multi-line bullet item with hanging indent (x0 = 54 for '-', 66 for continuation)
+        let list_runs = vec![
+            mk_run("-", 54.0, 57.3, 100.0, 10.0),
+            mk_run("Mutable Arena: an append-only memory region", 66.0, 270.0, 100.0, 10.0),
+            mk_run("accepting tokenized documents with wait-free readers.", 66.0, 284.0, 112.4, 10.0),
+            mk_run("-", 54.0, 57.3, 127.0, 10.0),
+            mk_run("Warm Tier: compressed in-memory segments.", 66.0, 270.0, 127.0, 10.0),
+        ];
+        let layout = layout_page(1, 300.0, 792.0, &list_runs);
+        let blocks = group_pages_into_blocks(&[layout], 10.0, Lang::En);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "expected 2 bullet blocks, got {:?}",
+            blocks.iter().map(|b| &b.plain_text).collect::<Vec<_>>()
+        );
+        assert!(blocks[0].plain_text.contains("accepting tokenized documents"));
     }
 }
