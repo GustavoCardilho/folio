@@ -79,7 +79,23 @@ fn render_block(block: &Block, lang: Lang, opts: &RenderOptions) -> Option<Strin
 
 fn render_heading(level: u8, spans: &[Span]) -> Option<String> {
     let hashes = "#".repeat(level.clamp(1, 6) as usize);
-    let rendered = inline::render_spans_markdown(spans);
+    let all_bold = spans
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .all(|s| s.bold);
+    let rendered = if all_bold && spans.iter().any(|s| s.bold) {
+        let unbolded: Vec<Span> = spans
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.bold = false;
+                s
+            })
+            .collect();
+        inline::render_spans_markdown(&unbolded)
+    } else {
+        inline::render_spans_markdown(spans)
+    };
     let single_line = collapse_newlines_to_space(&rendered);
     if single_line.is_empty() {
         return None;
@@ -204,7 +220,7 @@ fn render_figure(fig: &Figure, opts: &RenderOptions) -> String {
     if let Some(caption) = fig.caption.as_deref() {
         let single_line = collapse_newlines_to_space(caption);
         if !single_line.is_empty() {
-            let escaped = inline::escape_markdown_inline(&single_line);
+            let escaped = inline::escape_markdown_plain(&single_line);
             out.push_str("\n*");
             out.push_str(&escaped);
             out.push('*');

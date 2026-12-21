@@ -35,12 +35,31 @@ fn merge_spans(spans: &[Span]) -> Vec<MergedSpan> {
             continue;
         }
         let style = SpanStyle::from_span(span);
+        let is_ws_only = span.text.chars().all(char::is_whitespace);
+
         if let Some(last) = merged.last_mut() {
             if last.style == style {
                 last.text.push_str(&span.text);
                 continue;
             }
+            if is_ws_only && last.text.chars().all(char::is_whitespace) {
+                last.text.push_str(&span.text);
+                continue;
+            }
         }
+
+        if !is_ws_only
+            && merged.len() >= 2
+            && merged.last().unwrap().text.chars().all(char::is_whitespace)
+            && merged[merged.len() - 2].style == style
+        {
+            let ws = merged.pop().unwrap();
+            let prev = merged.last_mut().unwrap();
+            prev.text.push_str(&ws.text);
+            prev.text.push_str(&span.text);
+            continue;
+        }
+
         merged.push(MergedSpan {
             text: span.text.clone(),
             style,
@@ -64,6 +83,11 @@ fn split_outer_whitespace(s: &str) -> (&str, &str, &str) {
     (&s[..start], &s[start..end], &s[end..])
 }
 
+struct InlineChunk {
+    text: String,
+    escapable_pipes: bool,
+}
+
 /// Render a slice of [`Span`]s into Obsidian Markdown inline text.
 ///
 /// Adjacent spans with identical styling are merged first. Emphasis and inline
@@ -71,16 +95,32 @@ fn split_outer_whitespace(s: &str) -> (&str, &str, &str) {
 /// markers) and are never emitted around empty/whitespace-only spans.
 pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
     let merged = merge_spans(spans);
-    let mut out = String::new();
+    let mut chunks: Vec<InlineChunk> = Vec::with_capacity(merged.len() * 3);
 
     for span in merged {
         let (lead, core, trail) = split_outer_whitespace(&span.text);
-        out.push_str(lead);
+        if !lead.is_empty() {
+            chunks.push(InlineChunk {
+                text: lead.to_string(),
+                escapable_pipes: false,
+            });
+        }
         if !core.is_empty() {
+            let has_wrapper = span.style.bold
+                || span.style.italic
+                || span.style.monospace
+                || span.style.superscript
+                || span.style.subscript;
             let mut rendered = if span.style.monospace {
                 render_markdown_code(core)
+            } else if has_wrapper {
+                escape_markdown_inline_with_context(core, None, None)
             } else {
-                escape_markdown_inline(core)
+                escape_markdown_inline_with_context(
+                    core,
+                    lead.chars().last(),
+                    trail.chars().next(),
+                )
             };
 
             rendered = match (span.style.bold, span.style.italic) {
@@ -97,9 +137,86 @@ pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
                 rendered = format!("<sup>{rendered}</sup>");
             }
 
-            out.push_str(&rendered);
+            chunks.push(InlineChunk {
+                text: rendered,
+                escapable_pipes: !span.style.monospace,
+            });
         }
-        out.push_str(trail);
+        if !trail.is_empty() {
+            chunks.push(InlineChunk {
+                text: trail.to_string(),
+                escapable_pipes: false,
+            });
+        }
+    }
+
+    finalize_pipes(&chunks)
+}
+
+/// Escape inline Markdown characters and apply table-risk pipe escaping to a
+/// standalone plain-text line (e.g. a figure caption).
+pub(crate) fn escape_markdown_plain(text: &str) -> String {
+    let chunk = InlineChunk {
+        text: escape_markdown_inline(text),
+        escapable_pipes: true,
+    };
+    finalize_pipes(&[chunk])
+}
+
+/// Escape `|` only on lines where it could form a GFM/Obsidian table: a line
+/// whose first non-space character is `|` or that contains 2 or more non-code
+/// pipes. Pipes inside monospace code spans are never escaped.
+fn finalize_pipes(chunks: &[InlineChunk]) -> String {
+    let mut lines: Vec<Vec<(&str, bool)>> = vec![Vec::new()];
+
+    for chunk in chunks {
+        for (idx, part) in chunk.text.split('\n').enumerate() {
+            if idx > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                lines.last_mut().unwrap().push((part, chunk.escapable_pipes));
+            }
+        }
+    }
+
+    let mut out = String::new();
+    for (line_idx, segs) in lines.iter().enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        let mut pipe_count = 0usize;
+        let mut starts_with_pipe = false;
+        let mut seen_non_space = false;
+
+        for &(seg, escapable) in segs {
+            for ch in seg.chars() {
+                if !seen_non_space && ch != ' ' && ch != '\t' {
+                    seen_non_space = true;
+                    if ch == '|' && escapable {
+                        starts_with_pipe = true;
+                    }
+                }
+                if ch == '|' && escapable {
+                    pipe_count += 1;
+                }
+            }
+        }
+
+        let escape_line_pipes = starts_with_pipe || pipe_count >= 2;
+        for &(seg, escapable) in segs {
+            if escape_line_pipes && escapable && seg.contains('|') {
+                for ch in seg.chars() {
+                    if ch == '|' {
+                        out.push_str("\\|");
+                    } else {
+                        out.push(ch);
+                    }
+                }
+            } else {
+                out.push_str(seg);
+            }
+        }
     }
 
     out
@@ -167,51 +284,102 @@ fn render_markdown_code(code: &str) -> String {
 
 /// Escape inline Markdown-significant characters while keeping readable prose
 /// and preserving Obsidian footnote references (`[^label]`).
+///
+/// Brackets `[` and `]` are only escaped where they could form a Markdown link,
+/// wikilink, embed, or malformed footnote (`[[`, `]]`, `](`, `][`, `[^`, `![`).
+/// Pipes `|` are handled per-line in [`finalize_pipes`].
 pub(crate) fn escape_markdown_inline(text: &str) -> String {
+    escape_markdown_inline_with_context(text, None, None)
+}
+
+fn escape_markdown_inline_with_context(
+    text: &str,
+    initial_prev: Option<char>,
+    trailing_next: Option<char>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut prev = initial_prev;
 
     while i < bytes.len() {
         let rest = &text[i..];
         let ch = rest.chars().next().unwrap();
         let ch_len = ch.len_utf8();
+        let next = text[i + ch_len..].chars().next().or(trailing_next);
 
         match ch {
             '\\' => {
-                let next = text[i + ch_len..].chars().next();
-                if next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
+                let raw_next = text[i + ch_len..].chars().next();
+                if raw_next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
                     out.push_str("\\\\");
                 } else {
                     out.push('\\');
                 }
+                prev = Some(ch);
                 i += ch_len;
             }
-            '*' | '_' | '`' | ']' | '|' | '$' => {
+            '*' => {
+                // A single `*` flanked by horizontal whitespace on both sides is
+                // neither left- nor right-flanking in CommonMark, so it cannot
+                // open or close emphasis (e.g. `x = h * k`). Line-start `* `
+                // bullets and `* * *` thematic breaks are escaped separately by
+                // `escape_markdown_line_starts`.
+                let flanked_by_space =
+                    matches!(prev, Some(' ' | '\t')) && matches!(next, Some(' ' | '\t'));
+                if flanked_by_space {
+                    out.push('*');
+                } else {
+                    out.push_str("\\*");
+                }
+                prev = Some('*');
+                i += ch_len;
+            }
+            '_' | '`' | '$' => {
                 out.push('\\');
                 out.push(ch);
+                prev = Some(ch);
                 i += ch_len;
             }
             '[' => {
                 if let Some(fref) = match_footnote_ref(rest) {
                     out.push_str(fref);
+                    prev = Some(']');
                     i += fref.len();
                 } else {
-                    out.push_str("\\[");
+                    let dangerous = matches!(prev, Some('[' | ']' | '!'))
+                        || matches!(next, Some('[' | '^'));
+                    if dangerous {
+                        out.push_str("\\[");
+                    } else {
+                        out.push('[');
+                    }
+                    prev = Some('[');
                     i += ch_len;
                 }
             }
+            ']' => {
+                let dangerous = prev == Some(']') || matches!(next, Some(']' | '(' | '['));
+                if dangerous {
+                    out.push_str("\\]");
+                } else {
+                    out.push(']');
+                }
+                prev = Some(']');
+                i += ch_len;
+            }
             '<' => {
-                let next = text[i + ch_len..].chars().next();
                 if next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!')) {
                     out.push_str("\\<");
                 } else {
                     out.push('<');
                 }
+                prev = Some(ch);
                 i += ch_len;
             }
             _ => {
                 out.push(ch);
+                prev = Some(ch);
                 i += ch_len;
             }
         }
@@ -303,20 +471,21 @@ fn ordered_list_marker_delim(s: &str) -> Option<usize> {
 fn starts_with_bullet_or_rule(s: &str) -> bool {
     let bytes = s.as_bytes();
     match bytes.first().copied() {
-        Some(b'-') => {
+        Some(b'-' | b'*') => {
+            let marker = bytes[0];
             if matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')) {
                 return true;
             }
-            // Thematic break (`---`, `- - -`, etc.).
-            let mut dashes = 0usize;
+            // Thematic break (`---`, `- - -`, `***`, `* * *`, etc.).
+            let mut count = 0usize;
             for &b in bytes {
-                if b == b'-' {
-                    dashes += 1;
+                if b == marker {
+                    count += 1;
                 } else if b != b' ' && b != b'\t' {
                     return false;
                 }
             }
-            dashes >= 3
+            count >= 3
         }
         Some(b'+') => matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')),
         _ => false,

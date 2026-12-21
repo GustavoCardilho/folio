@@ -252,8 +252,8 @@ col_a | col_b
 
 ## References
 
-- \\[1\\] Vaswani et al. (2017). *Attention Is All You Need*.
-- \\[2\\] Devlin et al. (2019). BERT.
+- [1] Vaswani et al. (2017). *Attention Is All You Need*.
+- [2] Devlin et al. (2019). BERT.
 
 [^1]: See *Appendix A* for details.
 [^2]: Measured across 5 runs.
@@ -622,7 +622,7 @@ fn markdown_escaping_and_readability() {
 
 ###### Clamped High
 
-Value a\\*b, foo\\_bar, \\`tick\\`, \\[ref\\], array\\[0\\], pipe \\| col, \\$100 + \\$x\\$, \\<T> and \\</p>, p < 0.05, (Smith, 2020), ~50%, see[^1][^note-a], invalid \\[^\\] and \\[^ 1\\].
+Value a\\*b, foo\\_bar, \\`tick\\`, [ref], array[0], pipe | col, \\$100 + \\$x\\$, \\<T> and \\</p>, p < 0.05, (Smith, 2020), ~50%, see[^1][^note-a], invalid \\[^] and \\[^ 1].
 
 \\# Not a heading
 \\> Not a quote
@@ -935,4 +935,266 @@ fn edge_cases_headings_multiline_items_figures_and_interleaved_footnotes() {
     let no_dir_out = render(&no_dir_doc, &RenderOptions::default());
     assert_output_invariants(&no_dir_out);
     assert!(no_dir_out.ends_with("![[fig-1.png]]\n"));
+}
+
+#[test]
+fn headings_drop_redundant_all_bold_but_keep_other_styles() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // All non-whitespace spans bold (even with plain space between): drop bold.
+            Block::Heading {
+                level: 1,
+                spans: vec![
+                    Span {
+                        text: "Article".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "Title".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+            // All non-whitespace spans bold, one also italic: drop bold, keep italic.
+            Block::Heading {
+                level: 2,
+                spans: vec![
+                    Span {
+                        text: "Study of ".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span {
+                        text: "E. coli".to_string(),
+                        bold: true,
+                        italic: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+            // Mixed bold and non-bold spans: preserve explicit bold emphasis.
+            Block::Heading {
+                level: 3,
+                spans: vec![
+                    Span::plain("Section "),
+                    Span {
+                        text: "Important".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    assert_eq!(
+        body,
+        "# Article Title\n\n## Study of *E. coli*\n\n### Section **Important**\n"
+    );
+}
+
+#[test]
+fn same_style_spans_merge_across_whitespace_spans() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // Bold spans separated by plain space (and chained across 3 words).
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("The "),
+                    Span {
+                        text: "freshness-latency".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "trade-off".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" in "),
+                    Span {
+                        text: "Proc. IEEE".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "ICDE".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain("."),
+                ],
+                align: Align::Left,
+            },
+            // Multiple whitespace-only spans of differing styles absorbed; distinct styles stay separate.
+            Block::Paragraph {
+                spans: vec![
+                    Span {
+                        text: "One".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: " ".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span {
+                        text: "Two".to_string(),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" "),
+                    Span {
+                        text: "Three".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                ],
+                align: Align::Center,
+            },
+        ],
+    };
+
+    let md = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&md);
+    let body_md = md.split_once("\n---\n\n").unwrap().1;
+    assert_eq!(
+        body_md,
+        "The **freshness-latency trade-off** in *Proc. IEEE ICDE*.\n\n**One  Two** *Three*\n"
+    );
+
+    // HTML alignment mode also absorbs whitespace between identical styles.
+    let aligned = render(
+        &doc,
+        &RenderOptions {
+            keep_alignment: true,
+            ..Default::default()
+        },
+    );
+    assert_output_invariants(&aligned);
+    assert!(aligned.contains("<p align=\"center\"><strong>One  Two</strong> <em>Three</em></p>"));
+}
+
+#[test]
+fn selective_bracket_and_pipe_escaping() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            // Plain brackets and single inline pipe stay readable.
+            Block::Paragraph {
+                spans: vec![Span::plain(
+                    "See [1], d[H2CO3]/dt, and Published: March 2025 | DOI: 10.1234/folio.",
+                )],
+                align: Align::Left,
+            },
+            // Dangerous bracket patterns: wikilink, embed, image, inline link, ref link, broken footnote.
+            Block::Paragraph {
+                spans: vec![Span::plain(
+                    "[[note]], ![[img.png]], ![alt](pic.png), [click](https://ex.com), [foo][bar], [^] and [^ bad], valid[^1][^2].",
+                )],
+                align: Align::Left,
+            },
+            // Pipe rules per line: leading pipe and 2+ pipes escaped; single mid-line pipe and code pipes untouched.
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("| leading pipe\nsingle | pipe\na | b | c\nmid | and "),
+                    Span {
+                        text: "x | y | z".to_string(),
+                        monospace: true,
+                        ..Default::default()
+                    },
+                ],
+                align: Align::Left,
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    let expected = "\
+See [1], d[H2CO3]/dt, and Published: March 2025 | DOI: 10.1234/folio.
+
+\\[\\[note\\]\\], !\\[\\[img.png\\]\\], !\\[alt\\](pic.png), [click\\](https://ex.com), [foo\\]\\[bar], \\[^] and \\[^ bad], valid[^1][^2].
+
+\\| leading pipe
+single | pipe
+a \\| b \\| c
+mid | and `x | y | z`
+";
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn spaced_multiplication_asterisks_stay_unescaped_while_emphasis_and_bullets_escape() {
+    let doc = Document {
+        meta: Meta {
+            pages: 1,
+            ..Default::default()
+        },
+        blocks: vec![
+            Block::Paragraph {
+                spans: vec![
+                    Span::plain("x = h * k"),
+                    Span {
+                        text: "1".to_string(),
+                        subscript: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" and "),
+                    Span {
+                        text: "A".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(" * "),
+                    Span {
+                        text: "T".to_string(),
+                        italic: true,
+                        ..Default::default()
+                    },
+                    Span::plain(", but a*b and a ** b escape."),
+                ],
+                align: Align::Left,
+            },
+            Block::Paragraph {
+                spans: vec![Span::plain("* bullet\n  * indented bullet\n* * *\n  * * *")],
+                align: Align::Left,
+            },
+        ],
+    };
+
+    let out = render(&doc, &RenderOptions::default());
+    assert_output_invariants(&out);
+    let body = out.split_once("\n---\n\n").unwrap().1;
+    let expected = "\
+x = h * k<sub>1</sub> and *A* * *T*, but a\\*b and a \\*\\* b escape.
+
+\\* bullet
+  \\* indented bullet
+\\* * \\*
+  \\* * \\*
+";
+    assert_eq!(body, expected);
 }
