@@ -26,7 +26,7 @@ export function PageLayout({
   return (
     <div className={cn("mx-auto w-full max-w-[880px] px-8 pt-20 pb-24 sm:px-12", className)}>
       <header className="mb-10">
-        <div className="mb-4 flex size-16 items-center justify-center text-5xl leading-none select-none">
+        <div className="mb-4 flex h-16 items-center text-5xl leading-none select-none">
           {icon}
         </div>
         <h1 className="font-heading text-4xl font-semibold tracking-tight text-balance">{title}</h1>
@@ -34,15 +34,11 @@ export function PageLayout({
           <p className="mt-2 max-w-prose text-base text-pretty text-muted-foreground">{description}</p>
         ) : null}
       </header>
-      <Effects
-        holdDelay={90}
-        fade
-        slide={{ direction: "up", offset: 12 }}
-        blur={{ initialBlur: 4 }}
-        className="flex flex-col gap-10"
-      >
-        {children}
-      </Effects>
+      <div className="flex flex-col gap-10">
+        <Effects holdDelay={90} fade slide={{ direction: "up", offset: 12 }} blur={{ initialBlur: 4 }}>
+          {children}
+        </Effects>
+      </div>
     </div>
   );
 }
