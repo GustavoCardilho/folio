@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/folio-logo-dark.png">
+    <img src="docs/assets/folio-logo-light.png" alt="Folio" width="166">
+  </picture>
+</p>
+
 # Folio
 
 Turn digital PDF articles (English and Portuguese) into clean, editable
