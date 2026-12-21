@@ -130,6 +130,9 @@ jobs:
           - os: ubuntu-22.04
             shell: sh
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v4
 
@@ -138,7 +141,6 @@ jobs:
       # job: "not installed" or "no release yet" are expected outcomes here.
       - name: doctor and help via iex (Windows)
         if: runner.os == 'Windows'
-        shell: ${{ matrix.shell }}
         env:
           FOLIO_PREFIX: ${{ runner.temp }}\folio-ci
           FOLIO_SKIP_DEPS: "1"
