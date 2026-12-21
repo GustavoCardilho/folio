@@ -43,6 +43,7 @@ folio-V/
   engine/                 # Python image engine, a uv project
     pyproject.toml
     uv.lock
+    .python-version       # pins the Python uv provisions (wheels must exist for it)
     src/folio_images/...
   share/
     folio.png             # 128x128 app icon
@@ -68,7 +69,7 @@ so the folder layout must be kept intact after extraction.
 
 - `uv` (runs the image engine; it provisions Python itself). Installers install
   it with Astral's official installer when missing, then run
-  `uv sync --project <root>/current/engine --frozen` so PyMuPDF is downloaded at
+  `uv sync --project <root>/current/engine --frozen --no-dev` so PyMuPDF is downloaded at
   install time instead of on first conversion.
 - Desktop app: WebKitGTK 4.1 on Linux (`libwebkit2gtk-4.1`), WebView2 runtime
   on Windows (preinstalled on Windows 10/11; installers check and offer the

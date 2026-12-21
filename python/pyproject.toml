@@ -3,7 +3,7 @@ name = "folio-images"
 version = "0.1.0"
 description = "Image and figure extraction engine for Folio"
 license = "AGPL-3.0-only"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 dependencies = ["pymupdf>=1.25"]
 
 [project.scripts]

@@ -81,6 +81,7 @@ fi
 
 cp "$root/python/pyproject.toml" "$stage/engine/pyproject.toml"
 cp "$root/python/uv.lock" "$stage/engine/uv.lock"
+cp "$root/python/.python-version" "$stage/engine/.python-version"
 cp -R "$root/python/src" "$stage/engine/src"
 find "$stage/engine/src" -type d -name '__pycache__' -exec rm -rf {} +
 find "$stage/engine/src" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
