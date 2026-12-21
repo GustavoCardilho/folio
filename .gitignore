@@ -1,0 +1,9 @@
+/target
+**/__pycache__/
+*.pyc
+python/.venv/
+/samples/
+/out/
+node_modules/
+app/src-tauri/target/
+.DS_Store
