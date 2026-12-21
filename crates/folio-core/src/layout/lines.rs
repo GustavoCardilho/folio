@@ -148,7 +148,9 @@ pub fn group_runs_into_lines(page: u32, runs: &[TextRun]) -> Vec<Line> {
         }
     }
 
-    // Pass 2: attach small superscript/subscript orphan clusters to their host line.
+    // Pass 2: attach small superscript/subscript orphan runs to their host line.
+    // Check per-run collisions (not whole-cluster bbox) so two superscripts on
+    // the same host line (e.g. `x² ... note¹`) don't bridge across host words.
     let mut absorbed = vec![false; clusters.len()];
     for i in 0..clusters.len() {
         let (c_size, c_base) = compute_dominant_metrics(&clusters[i]);
@@ -156,10 +158,9 @@ pub fn group_runs_into_lines(page: u32, runs: &[TextRun]) -> Vec<Line> {
             .iter()
             .map(|r| r.text.trim().chars().count())
             .sum();
-        let c_bbox = cluster_bbox(&clusters[i]);
 
         // Only small, short clusters can be superscript/subscript orphans.
-        if c_chars > 16 {
+        if c_chars > 24 {
             continue;
         }
 
@@ -183,20 +184,19 @@ pub fn group_runs_into_lines(page: u32, runs: &[TextRun]) -> Vec<Line> {
                 continue;
             }
 
-            // Must be horizontally adjacent to or inside the host line, without
-            // colliding horizontally with an existing run on the host line.
             let horiz_margin = (h_size * 1.5).max(12.0);
-            let near_x = c_bbox.x0 <= h_bbox.x1 + horiz_margin
-                && c_bbox.x1 >= h_bbox.x0 - horiz_margin;
-            if !near_x {
-                continue;
-            }
-
-            let collides = clusters[j].iter().any(|hr| {
-                let overlap = hr.bbox.x1.min(c_bbox.x1) - hr.bbox.x0.max(c_bbox.x0);
-                overlap > (c_bbox.width().min(hr.bbox.width()) * 0.5).max(1.5)
+            let all_runs_fit = clusters[i].iter().all(|cr| {
+                let near_x = cr.bbox.x0 <= h_bbox.x1 + horiz_margin
+                    && cr.bbox.x1 >= h_bbox.x0 - horiz_margin;
+                if !near_x {
+                    return false;
+                }
+                !clusters[j].iter().any(|hr| {
+                    let overlap = hr.bbox.x1.min(cr.bbox.x1) - hr.bbox.x0.max(cr.bbox.x0);
+                    overlap > (cr.bbox.width().min(hr.bbox.width()) * 0.5).max(1.5)
+                })
             });
-            if collides {
+            if !all_runs_fit {
                 continue;
             }
 

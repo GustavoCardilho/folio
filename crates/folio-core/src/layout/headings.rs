@@ -144,14 +144,13 @@ pub fn classify_headings(blocks: &[RawBlock], body_size: f32) -> HeadingMap {
                     && !text.ends_with(';')
                     && !text.ends_with(':')
                     && next_block_is_body_prose(blocks, idx, body_size))
-        } else if is_known_sec
-            && b.lines.len() == 1
-            && text.chars().count() <= 50
-            && (is_all_caps_heading(text) || b.bold_ratio >= 0.5 || b.align == crate::model::Align::Center)
-        {
-            true
         } else {
-            false
+            is_known_sec
+                && b.lines.len() == 1
+                && text.chars().count() <= 50
+                && (is_all_caps_heading(text)
+                    || b.bold_ratio >= 0.5
+                    || b.align == crate::model::Align::Center)
         };
 
         if is_heading {
@@ -267,10 +266,10 @@ fn find_title_block(blocks: &[RawBlock], body_size: f32) -> Option<usize> {
         }
 
         // Prefer strictly larger font than body size.
-        if b.dominant_size >= body_size + 1.0 {
-            if best.is_none_or(|(_, best_sz)| b.dominant_size > best_sz + 0.4) {
-                best = Some((idx, b.dominant_size));
-            }
+        if b.dominant_size >= body_size + 1.0
+            && best.is_none_or(|(_, best_sz)| b.dominant_size > best_sz + 0.4)
+        {
+            best = Some((idx, b.dominant_size));
         }
     }
     best.map(|(i, _)| i)
@@ -543,7 +542,7 @@ mod tests {
             mk_run("1.1.1 Specific Detail", 72.0, 220.0, 240.0, 10.0, true),
             mk_run("Final body paragraph text elaborating on the specific detail here.", 72.0, 500.0, 265.0, 10.0, false),
         ];
-        let body = detect_body_size(&[runs.clone()]);
+        let body = detect_body_size(std::slice::from_ref(&runs));
         let layout = layout_page(1, 612.0, 792.0, &runs);
         let blocks = group_pages_into_blocks(&[layout], body, Lang::En);
         let hmap = classify_headings(&blocks, body);

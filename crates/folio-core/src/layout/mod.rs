@@ -27,16 +27,10 @@ pub mod sections;
 use crate::model::{Block, Document, Figure, Meta, RawDocument};
 
 /// Tunable thresholds. Defaults must work on the committed fixtures.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LayoutOptions {
     /// Source file name, copied into `Meta::source`.
     pub source: String,
-}
-
-impl Default for LayoutOptions {
-    fn default() -> Self {
-        Self { source: String::new() }
-    }
 }
 
 /// Build the structured document. Must never panic on odd input; degrades to

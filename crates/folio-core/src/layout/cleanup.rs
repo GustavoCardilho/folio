@@ -278,12 +278,30 @@ pub fn is_standalone_page_number(s: &str) -> bool {
         }
     }
 
-    // Small lowercase Roman numerals in header/footer margin: i..xxx
-    if t.len() <= 5 && matches!(lower.as_str(), "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x" | "xi" | "xii" | "xiii" | "xiv" | "xv" | "xvi" | "xvii" | "xviii" | "xix" | "xx") {
-        return true;
-    }
-
-    false
+    // Small lowercase Roman numerals in header/footer margin: i..xx
+    t.len() <= 5
+        && matches!(
+            lower.as_str(),
+            "i" | "ii"
+                | "iii"
+                | "iv"
+                | "v"
+                | "vi"
+                | "vii"
+                | "viii"
+                | "ix"
+                | "x"
+                | "xi"
+                | "xii"
+                | "xiii"
+                | "xiv"
+                | "xv"
+                | "xvi"
+                | "xvii"
+                | "xviii"
+                | "xix"
+                | "xx"
+        )
 }
 
 fn is_protected_heading(norm: &str) -> bool {

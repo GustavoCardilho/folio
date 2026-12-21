@@ -88,7 +88,7 @@ fn is_plausible_title(s: &str) -> bool {
     }
     let lower = s.to_lowercase();
     // Reject obvious generator/filename artifacts.
-    if lower.ends_with(".pdf")
+    !(lower.ends_with(".pdf")
         || lower.ends_with(".doc")
         || lower.ends_with(".docx")
         || lower.ends_with(".tex")
@@ -97,11 +97,7 @@ fn is_plausible_title(s: &str) -> bool {
         || lower.starts_with("untitled")
         || lower == "document"
         || lower == "none"
-        || lower == "slide 1"
-    {
-        return false;
-    }
-    true
+        || lower == "slide 1")
 }
 
 /// Extract author names from page-1 blocks between the title and the abstract /
@@ -258,7 +254,7 @@ pub fn split_author_line(line: &str) -> Vec<String> {
         .join(" ");
 
     // Normalize separators to a single delimiter `\0`.
-    let mut normalized = no_emails.replace(';', "\0").replace(',', "\0").replace('&', "\0");
+    let mut normalized = no_emails.replace([';', ',', '&'], "\0");
     for conj in [" and ", " AND ", " And ", " e ", " E "] {
         normalized = normalized.replace(conj, "\0");
     }
@@ -469,7 +465,7 @@ pub fn find_plausible_year(text: &str) -> Option<u16> {
 }
 
 fn split_info_keywords(raw: &str) -> Vec<String> {
-    raw.split(|c| matches!(c, ',' | ';'))
+    raw.split([',', ';'])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()

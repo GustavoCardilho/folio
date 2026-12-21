@@ -69,6 +69,7 @@ pub fn build_blocks(
     // 2. Walk remaining blocks in reading order, handling Abstract, Keywords,
     //    References, Lists, Preformatted, Headings, and Paragraphs.
     let mut in_references = false;
+    let mut ref_col_left: Option<(u32, usize, f32)> = None; // (page, col, min_x0)
     let mut i = 0;
     while i < raw_blocks.len() {
         if is_footnote_block[i] {
@@ -180,8 +181,41 @@ pub fn build_blocks(
         // References section entries.
         if in_references {
             let ref_entries = split_reference_entries(b, lang);
-            for (anchor, spans) in ref_entries {
-                if !spans.is_empty() {
+            for (entry_idx, (anchor, spans)) in ref_entries.into_iter().enumerate() {
+                if spans.is_empty() {
+                    continue;
+                }
+                let entry_x0 = if entry_idx == 0 {
+                    b.lines.first().map_or(b.bbox.x0, |l| l.bbox.x0)
+                } else {
+                    b.bbox.x0
+                };
+                let entry_text = spans_plain_text(&spans);
+                let is_hanging_cont = match ref_col_left {
+                    Some((rp, rc, min_x0))
+                        if rp == anchor.page
+                            && rc == anchor.column
+                            && entry_x0 >= min_x0 + 6.0
+                            && !starts_with_ref_marker(entry_text.trim_start()) =>
+                    {
+                        matches!(anchored.last(), Some((_, Block::Reference { .. })))
+                    }
+                    _ => false,
+                };
+
+                if is_hanging_cont {
+                    if let Some((_, Block::Reference { spans: prev_spans })) = anchored.last_mut() {
+                        merge_span_lists(prev_spans, spans, lang);
+                    }
+                } else {
+                    match ref_col_left {
+                        Some((rp, rc, min_x0)) if rp == anchor.page && rc == anchor.column => {
+                            ref_col_left = Some((rp, rc, min_x0.min(entry_x0)));
+                        }
+                        _ => {
+                            ref_col_left = Some((anchor.page, anchor.column, entry_x0));
+                        }
+                    }
                     anchored.push((anchor, Block::Reference { spans }));
                 }
             }
@@ -510,13 +544,16 @@ fn replace_sup_markers_with_refs(spans: &mut Vec<Span>, page_labels: &[&str]) {
         if span.superscript {
             let t = span.text.trim();
             let norm = unicode_sup_to_ascii(t);
-            // Exact match (e.g. superscript "1")
-            if page_labels.contains(&norm.as_str()) {
+            let after_math_var = out
+                .last()
+                .is_some_and(|prev| ends_with_single_math_var(&prev.text));
+            // Exact match (e.g. superscript "1"), skipping math exponents like `x²`.
+            if !after_math_var && page_labels.contains(&norm.as_str()) {
                 push_merged_span(&mut out, Span::plain(format!("[^{norm}]")));
                 continue;
             }
             // Comma-separated superscripts like "1,2"
-            if norm.contains(',') {
+            if !after_math_var && norm.contains(',') {
                 let parts: Vec<&str> = norm.split(',').map(str::trim).collect();
                 if !parts.is_empty() && parts.iter().all(|p| page_labels.contains(p)) {
                     for p in parts {
@@ -565,6 +602,20 @@ fn replace_sup_markers_with_refs(spans: &mut Vec<Span>, page_labels: &[&str]) {
     }
 
     *spans = normalize_spans(out);
+}
+
+fn ends_with_single_math_var(s: &str) -> bool {
+    let mut chars = s.chars().rev();
+    let Some(last) = chars.next() else {
+        return false;
+    };
+    if !last.is_ascii_alphabetic() {
+        return false;
+    }
+    match chars.next() {
+        None => true,
+        Some(prev) => prev.is_whitespace() || matches!(prev, '(' | '[' | '=' | '+' | '-' | '·' | '*'),
+    }
 }
 
 fn unicode_sup_to_ascii(s: &str) -> String {
@@ -731,7 +782,7 @@ pub fn parse_keywords_line(line: &str) -> Vec<String> {
     }
 
     rest.trim_end_matches('.')
-        .split(|c| matches!(c, ',' | ';' | '·' | '•'))
+        .split([',', ';', '·', '•'])
         .map(|k| k.trim().trim_end_matches('.').trim().to_string())
         .filter(|k| !k.is_empty() && k.chars().count() <= 80)
         .collect()

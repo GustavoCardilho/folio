@@ -229,16 +229,11 @@ fn should_split_block(
     }
 
     // 10. Clearly terminated short line followed by uppercase start (non-indented, tight-gap prose).
-    if col_w > 120.0
+    col_w > 120.0
         && prev.bbox.x1 < bounds.x1 - col_w * 0.30
         && ends_sentence(prev.text.trim())
         && curr_trim.chars().next().is_some_and(char::is_uppercase)
         && dy > expected_step * 1.15
-    {
-        return true;
-    }
-
-    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -611,10 +606,8 @@ pub fn parse_bullet_prefix(text: &str) -> Option<usize> {
     }
     let after_first = &text[first.len_utf8()..];
     // Require whitespace after ASCII `-`/`*`/dashes; Unicode bullets may directly precede text.
-    if matches!(first, '-' | '*' | '–' | '—' | '·') {
-        if !after_first.starts_with(char::is_whitespace) {
-            return None;
-        }
+    if matches!(first, '-' | '*' | '–' | '—' | '·') && !after_first.starts_with(char::is_whitespace) {
+        return None;
     }
     let ws_len = after_first.len() - after_first.trim_start().len();
     let total = first.len_utf8() + ws_len;
@@ -797,7 +790,7 @@ pub(crate) fn is_unicode_sup_digit(c: char) -> bool {
 }
 
 pub(crate) fn ends_sentence(s: &str) -> bool {
-    let t = s.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '”' | '’' | ')' | ']'));
+    let t = s.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
     t.ends_with('.') || t.ends_with('!') || t.ends_with('?') || t.ends_with(':')
 }
 

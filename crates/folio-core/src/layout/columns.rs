@@ -135,10 +135,9 @@ pub fn layout_page(page: u32, width: f32, height: f32, runs: &[TextRun]) -> Page
         .collect();
 
     // Absorb trailing short lines of a spanning paragraph (e.g. last short line
-    // of a full-width abstract right above a 2-column body) into the spanning band:
-    // if row `i` is not marked spanning, follows a spanning row `i-1` within
-    // normal line spacing, has runs only in column 0 starting near `min_x`, and
-    // has NO runs in columns >= 1 at this row, keep it in the spanning band.
+    // of a full-width abstract right above a 2-column body) AND short leading
+    // headings right above a spanning band (e.g. left-aligned "Abstract" heading
+    // directly above a full-width abstract paragraph).
     for i in 1..y_rows.len() {
         if !is_spanning[i] && is_spanning[i - 1] {
             let dy = y_rows[i].baseline - y_rows[i - 1].baseline;
@@ -147,10 +146,30 @@ pub fn layout_page(page: u32, width: f32, height: f32, runs: &[TextRun]) -> Page
                 .runs
                 .iter()
                 .all(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 < gutters[0]);
-            let starts_near_prev = (y_rows[i].runs[0].bbox.x0 - y_rows[i - 1].runs[0].bbox.x0).abs()
-                <= 24.0;
-            // Also verify the next row isn't a simultaneous right-column start at the same y.
+            let starts_near_prev =
+                (y_rows[i].runs[0].bbox.x0 - y_rows[i - 1].runs[0].bbox.x0).abs() <= 24.0;
             if dy > 0.0 && dy <= max_step && has_only_col0 && starts_near_prev {
+                is_spanning[i] = true;
+            }
+        }
+    }
+    for i in (0..y_rows.len().saturating_sub(1)).rev() {
+        if !is_spanning[i] && is_spanning[i + 1] {
+            let dy = y_rows[i + 1].baseline - y_rows[i].baseline;
+            let max_step = y_rows[i].size.max(y_rows[i + 1].size) * 2.5;
+            let has_only_col0 = y_rows[i]
+                .runs
+                .iter()
+                .all(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 < gutters[0]);
+            // Ensure no right-column run exists at a similar y coordinate.
+            let right_neighbor = y_rows.iter().any(|other| {
+                (other.baseline - y_rows[i].baseline).abs() <= 16.0
+                    && other
+                        .runs
+                        .iter()
+                        .any(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 > gutters[0])
+            });
+            if dy > 0.0 && dy <= max_step && has_only_col0 && !right_neighbor {
                 is_spanning[i] = true;
             }
         }
@@ -287,104 +306,124 @@ fn build_y_rows(runs: &[TextRun]) -> Vec<YRow> {
 }
 
 /// Detect 0, 1 (2-column), or 2 (3-column) vertical gutters on a page.
+///
+/// Handles staggered baselines across columns (when headings, lists, or figures
+/// shift one column's baselines out of phase with the neighboring column) by
+/// checking vertical overlap between runs on the left and right of candidate
+/// empty vertical corridors rather than requiring exact same-baseline alignment.
 fn detect_gutters(rows: &[YRow], min_x: f32, max_x: f32) -> Vec<f32> {
     let content_w = max_x - min_x;
     if content_w < 160.0 || rows.len() < 6 {
         return Vec::new();
     }
 
-    // Sample x at 1pt resolution across the middle region of content width.
-    let step = 1.0_f32;
-    let bins = ((content_w / step).ceil() as usize).max(1);
-    let mut both_sides = vec![0usize; bins];
-    let mut crossing = vec![0usize; bins];
-
-    for row in rows {
-        if row.runs.is_empty() {
-            continue;
-        }
-        let row_min_x = row.runs.first().unwrap().bbox.x0;
-        let row_max_x = row.runs.last().unwrap().bbox.x1;
-
-        for b in 0..bins {
-            let x = min_x + b as f32 * step;
-            if x <= row_min_x + 1.0 || x >= row_max_x - 1.0 {
-                continue;
-            }
-            let mut crosses = false;
-            for r in &row.runs {
-                if r.bbox.x0 < x - 0.5 && r.bbox.x1 > x + 0.5 {
-                    crosses = true;
-                    break;
-                }
-            }
-            if crosses {
-                crossing[b] += 1;
-            } else {
-                // Check if two adjacent runs around `x` have a real gutter gap (not a normal word space).
-                let left_edge = row
-                    .runs
-                    .iter()
-                    .filter(|r| r.bbox.x1 <= x + 0.5)
-                    .map(|r| r.bbox.x1)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let right_edge = row
-                    .runs
-                    .iter()
-                    .filter(|r| r.bbox.x0 >= x - 0.5)
-                    .map(|r| r.bbox.x0)
-                    .fold(f32::INFINITY, f32::min);
-                if left_edge.is_finite() && right_edge.is_finite() && (right_edge - left_edge) >= 8.0
-                {
-                    both_sides[b] += 1;
-                } else {
-                    // Normal inter-word space: counts as continuous text crossing `x`.
-                    crossing[b] += 1;
-                }
-            }
-        }
-    }
-
     // Try 3-column first (two gutters around 1/3 and 2/3), then 2-column (one gutter around 1/2).
-    if let Some((g1, g2)) = find_three_col_gutters(rows, min_x, content_w, &both_sides, &crossing) {
+    if let Some((g1, g2)) = find_three_col_gutters(rows, min_x, content_w) {
         return vec![g1, g2];
     }
-    if let Some(g) = find_two_col_gutter(rows, min_x, content_w, &both_sides, &crossing) {
+    if let Some(g) = find_two_col_gutter(rows, min_x, content_w) {
         return vec![g];
     }
     Vec::new()
 }
 
+/// Evaluate candidate gutter position `gx`: finds the vertical overlap region
+/// where non-crossing rows exist on BOTH sides of `gx`, returning
+/// `(left_rows_in_overlap, right_rows_in_overlap, crossing_in_overlap, overlap_height)`.
+fn evaluate_gutter_x(rows: &[YRow], gx: f32) -> (usize, usize, usize, f32) {
+    let mut left_y0 = f32::INFINITY;
+    let mut left_y1 = f32::NEG_INFINITY;
+    let mut right_y0 = f32::INFINITY;
+    let mut right_y1 = f32::NEG_INFINITY;
+
+    let mut left_only_rows: Vec<&YRow> = Vec::new();
+    let mut right_only_rows: Vec<&YRow> = Vec::new();
+
+    for row in rows {
+        if row_crosses_gutter(row, gx) {
+            continue;
+        }
+        let has_left = row.runs.iter().any(|r| r.bbox.x1 <= gx + 0.5);
+        let has_right = row.runs.iter().any(|r| r.bbox.x0 >= gx - 0.5);
+        if has_left {
+            left_y0 = left_y0.min(row.y0);
+            left_y1 = left_y1.max(row.y1);
+            left_only_rows.push(row);
+        }
+        if has_right {
+            right_y0 = right_y0.min(row.y0);
+            right_y1 = right_y1.max(row.y1);
+            right_only_rows.push(row);
+        }
+    }
+
+    if !left_y0.is_finite() || !right_y0.is_finite() {
+        return (0, 0, rows.len(), 0.0);
+    }
+
+    let ov_y0 = left_y0.max(right_y0);
+    let ov_y1 = left_y1.min(right_y1);
+    let ov_h = (ov_y1 - ov_y0).max(0.0);
+    if ov_h < 30.0 {
+        return (0, 0, rows.len(), 0.0);
+    }
+
+    let left_in_ov = left_only_rows
+        .iter()
+        .filter(|r| r.y1 >= ov_y0 - 4.0 && r.y0 <= ov_y1 + 4.0)
+        .count();
+    let right_in_ov = right_only_rows
+        .iter()
+        .filter(|r| r.y1 >= ov_y0 - 4.0 && r.y0 <= ov_y1 + 4.0)
+        .count();
+    let crossing_in_ov = rows
+        .iter()
+        .filter(|r| r.y1 >= ov_y0 && r.y0 <= ov_y1 && row_crosses_gutter(r, gx))
+        .count();
+
+    (left_in_ov, right_in_ov, crossing_in_ov, ov_h)
+}
+
 fn find_best_gutter_in_range(
+    rows: &[YRow],
     min_x: f32,
     lo_frac: f32,
     hi_frac: f32,
     content_w: f32,
-    both_sides: &[usize],
-    crossing: &[usize],
-    min_rows: usize,
+    min_side_rows: usize,
 ) -> Option<(f32, f32, usize)> {
-    let bins = both_sides.len();
-    let b_lo = ((lo_frac * content_w) as usize).min(bins);
-    let b_hi = ((hi_frac * content_w) as usize).min(bins);
-    if b_lo >= b_hi {
+    let x_lo = (min_x + lo_frac * content_w).floor() as i32;
+    let x_hi = (min_x + hi_frac * content_w).ceil() as i32;
+    if x_lo >= x_hi {
         return None;
     }
 
-    // Find contiguous runs of bins where both_sides >= min_rows and both_sides dominates crossing.
-    let mut best: Option<(f32, f32, usize)> = None; // (center_x, width, peak_both)
-    let mut i = b_lo;
-    while i < b_hi {
-        if both_sides[i] >= min_rows && both_sides[i] > crossing[i] {
+    let mut valid_scores: Vec<(i32, usize)> = Vec::with_capacity((x_hi - x_lo) as usize);
+    for xi in x_lo..x_hi {
+        let gx = xi as f32;
+        let (l_cnt, r_cnt, cross_cnt, ov_h) = evaluate_gutter_x(rows, gx);
+        let side_min = l_cnt.min(r_cnt);
+        let total_ov = (l_cnt + r_cnt).max(1);
+        // Require a clean corridor: substantial rows on both sides overlapping
+        // vertically, and at most tiny crossing noise (< 10%).
+        let ok = side_min >= min_side_rows && ov_h >= 36.0 && cross_cnt * 10 <= total_ov;
+        valid_scores.push((xi, if ok { side_min } else { 0 }));
+    }
+
+    // Find widest/strongest contiguous corridor of width >= 8pt.
+    let mut best: Option<(f32, f32, usize)> = None;
+    let mut i = 0;
+    while i < valid_scores.len() {
+        if valid_scores[i].1 > 0 {
             let start = i;
-            let mut peak = both_sides[i];
-            while i < b_hi && both_sides[i] >= min_rows && both_sides[i] > crossing[i] {
-                peak = peak.max(both_sides[i]);
+            let mut peak = valid_scores[i].1;
+            while i < valid_scores.len() && valid_scores[i].1 > 0 {
+                peak = peak.max(valid_scores[i].1);
                 i += 1;
             }
             let gap_w = (i - start) as f32;
             if gap_w >= 8.0 {
-                let center = min_x + (start as f32 + i as f32) * 0.5;
+                let center = (valid_scores[start].0 as f32 + valid_scores[i - 1].0 as f32) * 0.5;
                 let better = match best {
                     None => true,
                     Some((_, bw, bp)) => peak > bp || (peak == bp && gap_w > bw),
@@ -400,19 +439,13 @@ fn find_best_gutter_in_range(
     best
 }
 
-fn find_two_col_gutter(
-    rows: &[YRow],
-    min_x: f32,
-    content_w: f32,
-    both_sides: &[usize],
-    crossing: &[usize],
-) -> Option<f32> {
-    let min_rows = (rows.len() / 4).max(4);
-    let (center, _gap_w, peak) =
-        find_best_gutter_in_range(min_x, 0.35, 0.65, content_w, both_sides, crossing, min_rows)?;
+fn find_two_col_gutter(rows: &[YRow], min_x: f32, content_w: f32) -> Option<f32> {
+    let min_side = 4usize;
+    let (center, _gap_w, _peak) =
+        find_best_gutter_in_range(rows, min_x, 0.35, 0.65, content_w, min_side)?;
 
-    // Validate that rows split by `center` look like real prose columns (not a
-    // tiny 2-column key/value table): check average text span on both sides.
+    // Validate that both sides have prose-like width (prevents misclassifying a
+    // narrow key-value table as a two-column page).
     let mut left_spans = Vec::new();
     let mut right_spans = Vec::new();
     for row in rows {
@@ -429,15 +462,16 @@ fn find_two_col_gutter(
             .iter()
             .filter(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 > center)
             .collect();
-        if !left_runs.is_empty() && !right_runs.is_empty() {
-            let lw = left_runs.last().unwrap().bbox.x1 - left_runs.first().unwrap().bbox.x0;
-            let rw = right_runs.last().unwrap().bbox.x1 - right_runs.first().unwrap().bbox.x0;
-            left_spans.push(lw);
-            right_spans.push(rw);
+        if !left_runs.is_empty() {
+            left_spans.push(left_runs.last().unwrap().bbox.x1 - left_runs.first().unwrap().bbox.x0);
+        }
+        if !right_runs.is_empty() {
+            right_spans
+                .push(right_runs.last().unwrap().bbox.x1 - right_runs.first().unwrap().bbox.x0);
         }
     }
 
-    if left_spans.len() < min_rows || peak < min_rows {
+    if left_spans.len() < min_side || right_spans.len() < min_side {
         return None;
     }
 
@@ -451,42 +485,46 @@ fn find_two_col_gutter(
     }
 }
 
-fn find_three_col_gutters(
-    rows: &[YRow],
-    min_x: f32,
-    content_w: f32,
-    both_sides: &[usize],
-    crossing: &[usize],
-) -> Option<(f32, f32)> {
+fn find_three_col_gutters(rows: &[YRow], min_x: f32, content_w: f32) -> Option<(f32, f32)> {
     if content_w < 300.0 || rows.len() < 8 {
         return None;
     }
-    let min_rows = (rows.len() / 4).max(5);
-    let (g1, _, _) =
-        find_best_gutter_in_range(min_x, 0.25, 0.42, content_w, both_sides, crossing, min_rows)?;
-    let (g2, _, _) =
-        find_best_gutter_in_range(min_x, 0.58, 0.75, content_w, both_sides, crossing, min_rows)?;
+    let min_side = 5usize;
+    let (g1, _, _) = find_best_gutter_in_range(rows, min_x, 0.25, 0.42, content_w, min_side)?;
+    let (g2, _, _) = find_best_gutter_in_range(rows, min_x, 0.58, 0.75, content_w, min_side)?;
 
     if g2 - g1 < content_w * 0.22 {
         return None;
     }
 
-    // Confirm at least `min_rows` rows have text in all 3 columns without crossing either gutter.
-    let triple_rows = rows
+    // Confirm substantial non-crossing rows in all three columns.
+    let col0_rows = rows
+        .iter()
+        .filter(|row| {
+            !row_crosses_gutter(row, g1)
+                && row.runs.iter().any(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 < g1)
+        })
+        .count();
+    let col1_rows = rows
         .iter()
         .filter(|row| {
             !row_crosses_gutter(row, g1)
                 && !row_crosses_gutter(row, g2)
-                && row.runs.iter().any(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 < g1)
                 && row.runs.iter().any(|r| {
                     let cx = (r.bbox.x0 + r.bbox.x1) * 0.5;
                     cx > g1 && cx < g2
                 })
+        })
+        .count();
+    let col2_rows = rows
+        .iter()
+        .filter(|row| {
+            !row_crosses_gutter(row, g2)
                 && row.runs.iter().any(|r| (r.bbox.x0 + r.bbox.x1) * 0.5 > g2)
         })
         .count();
 
-    if triple_rows >= min_rows {
+    if col0_rows >= min_side && col1_rows >= min_side && col2_rows >= min_side {
         Some((g1, g2))
     } else {
         None
@@ -595,6 +633,23 @@ mod tests {
         assert!(layout.slices[1].lines[0].text.starts_with("Left column line 0"));
         assert_eq!(layout.slices[2].lines.len(), 10);
         assert!(layout.slices[2].lines[0].text.starts_with("Right column line 0"));
+    }
+
+    #[test]
+    fn detects_two_columns_with_staggered_baselines() {
+        let mut runs = Vec::new();
+        for i in 0..10 {
+            // Left and right baselines are shifted by 6pt out of phase!
+            let yl = 100.0 + i as f32 * 13.0;
+            let yr = 106.0 + i as f32 * 13.0;
+            runs.push(mk_run(&format!("Left staggered line {i} text"), 72.0, 280.0, yl, 10.0));
+            runs.push(mk_run(&format!("Right staggered line {i} text"), 320.0, 528.0, yr, 10.0));
+        }
+        let layout = layout_page(1, 612.0, 792.0, &runs);
+        assert_eq!(layout.gutters.len(), 1);
+        assert_eq!(layout.slices.len(), 2);
+        assert!(layout.slices[0].lines[0].text.starts_with("Left staggered"));
+        assert!(layout.slices[1].lines[0].text.starts_with("Right staggered"));
     }
 
     #[test]
