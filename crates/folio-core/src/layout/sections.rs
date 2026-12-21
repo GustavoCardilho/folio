@@ -181,7 +181,20 @@ pub fn build_blocks(
                 in_references = true;
             }
 
-            let spans = merge_lines_to_spans(&b.lines, lang);
+            let mut spans = merge_lines_to_spans(&b.lines, lang);
+            // Headings in PDFs typically use a bold base font; strip uniform
+            // bold across the entire heading so Markdown emits `## Title`
+            // rather than `## **Title**` while keeping partial emphasis intact.
+            if spans
+                .iter()
+                .filter(|s| !s.text.trim().is_empty())
+                .all(|s| s.bold)
+            {
+                for s in &mut spans {
+                    s.bold = false;
+                }
+                spans = normalize_spans(spans);
+            }
             anchored.push((b.anchor, Block::Heading { level, spans }));
             i += 1;
             continue;
@@ -942,5 +955,52 @@ mod tests {
             _ => false,
         });
         assert!(!leaked, "footnote continuation leaked into body paragraphs");
+    }
+
+    #[test]
+    fn strips_uniform_base_bold_from_headings() {
+        use crate::layout::{analyze, LayoutOptions};
+        use crate::model::{Page, PdfInfo, RawDocument, Rect, TextRun};
+
+        let mk = |text: &str, y: f32, size: f32, bold: bool| TextRun {
+            text: text.into(),
+            font: if bold { "Times-Bold" } else { "Times-Roman" }.into(),
+            size,
+            bold,
+            italic: false,
+            monospace: false,
+            color: 0,
+            bbox: Rect::new(72.0, y - size * 0.8, 450.0, y + size * 0.2),
+            baseline: y,
+        };
+        let raw = RawDocument {
+            pages: vec![Page {
+                number: 1,
+                width: 612.0,
+                height: 792.0,
+                runs: vec![
+                    mk("Uniform Bold Title", 70.0, 17.0, true),
+                    mk("1. Introduction", 110.0, 13.0, true),
+                    mk(
+                        "Body prose in regular ten point font establishing the document body size.",
+                        135.0,
+                        10.0,
+                        false,
+                    ),
+                ],
+            }],
+            info: PdfInfo::default(),
+        };
+        let doc = analyze(&raw, &[], &LayoutOptions::default());
+        let headings: Vec<&[Span]> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Heading { spans, .. } => Some(spans.as_slice()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headings.len(), 2);
+        assert!(headings.iter().all(|hs| hs.iter().all(|s| !s.bold)));
     }
 }
