@@ -16,3 +16,4 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 folio-core = { path = "crates/folio-core" }
 folio-text = { path = "crates/folio-text" }
+mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"] }
