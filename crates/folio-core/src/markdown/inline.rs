@@ -1,0 +1,349 @@
+//! Inline span merging, emphasis rendering, and Markdown/HTML escaping.
+
+use crate::model::Span;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpanStyle {
+    bold: bool,
+    italic: bool,
+    monospace: bool,
+    superscript: bool,
+    subscript: bool,
+}
+
+impl SpanStyle {
+    fn from_span(span: &Span) -> Self {
+        Self {
+            bold: span.bold,
+            italic: span.italic,
+            monospace: span.monospace,
+            superscript: span.superscript,
+            subscript: span.subscript,
+        }
+    }
+}
+
+struct MergedSpan {
+    text: String,
+    style: SpanStyle,
+}
+
+fn merge_spans(spans: &[Span]) -> Vec<MergedSpan> {
+    let mut merged: Vec<MergedSpan> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let style = SpanStyle::from_span(span);
+        if let Some(last) = merged.last_mut() {
+            if last.style == style {
+                last.text.push_str(&span.text);
+                continue;
+            }
+        }
+        merged.push(MergedSpan {
+            text: span.text.clone(),
+            style,
+        });
+    }
+    merged
+}
+
+/// Split `s` into `(leading_whitespace, trimmed_core, trailing_whitespace)`.
+/// If `s` is entirely whitespace, `trimmed_core` and `trailing_whitespace` are empty.
+fn split_outer_whitespace(s: &str) -> (&str, &str, &str) {
+    let Some((start, _)) = s.char_indices().find(|&(_, c)| !c.is_whitespace()) else {
+        return (s, "", "");
+    };
+    let (end_idx, end_ch) = s
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .expect("non-whitespace char already found");
+    let end = end_idx + end_ch.len_utf8();
+    (&s[..start], &s[start..end], &s[end..])
+}
+
+/// Render a slice of [`Span`]s into Obsidian Markdown inline text.
+///
+/// Adjacent spans with identical styling are merged first. Emphasis and inline
+/// tags wrap only the trimmed text (leaving leading/trailing spaces outside the
+/// markers) and are never emitted around empty/whitespace-only spans.
+pub(crate) fn render_spans_markdown(spans: &[Span]) -> String {
+    let merged = merge_spans(spans);
+    let mut out = String::new();
+
+    for span in merged {
+        let (lead, core, trail) = split_outer_whitespace(&span.text);
+        out.push_str(lead);
+        if !core.is_empty() {
+            let mut rendered = if span.style.monospace {
+                render_markdown_code(core)
+            } else {
+                escape_markdown_inline(core)
+            };
+
+            rendered = match (span.style.bold, span.style.italic) {
+                (true, true) => format!("***{rendered}***"),
+                (true, false) => format!("**{rendered}**"),
+                (false, true) => format!("*{rendered}*"),
+                (false, false) => rendered,
+            };
+
+            if span.style.subscript {
+                rendered = format!("<sub>{rendered}</sub>");
+            }
+            if span.style.superscript {
+                rendered = format!("<sup>{rendered}</sup>");
+            }
+
+            out.push_str(&rendered);
+        }
+        out.push_str(trail);
+    }
+
+    out
+}
+
+/// Render a slice of [`Span`]s into inline HTML (used inside `<p align="...">`
+/// blocks, since Obsidian does not parse Markdown inside HTML blocks).
+pub(crate) fn render_spans_html(spans: &[Span]) -> String {
+    let merged = merge_spans(spans);
+    let mut out = String::new();
+
+    for span in merged {
+        let (lead, core, trail) = split_outer_whitespace(&span.text);
+        push_escaped_html(&mut out, lead);
+        if !core.is_empty() {
+            let mut rendered = escape_html(core);
+            if span.style.monospace {
+                rendered = format!("<code>{rendered}</code>");
+            }
+            if span.style.italic {
+                rendered = format!("<em>{rendered}</em>");
+            }
+            if span.style.bold {
+                rendered = format!("<strong>{rendered}</strong>");
+            }
+            if span.style.subscript {
+                rendered = format!("<sub>{rendered}</sub>");
+            }
+            if span.style.superscript {
+                rendered = format!("<sup>{rendered}</sup>");
+            }
+            out.push_str(&rendered);
+        }
+        push_escaped_html(&mut out, trail);
+    }
+
+    out
+}
+
+/// Render an inline Markdown code span, expanding the backtick fence if `code`
+/// contains backticks (CommonMark §6.1).
+fn render_markdown_code(code: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for ch in code.chars() {
+        if ch == '`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let needs_pad = code.starts_with('`')
+        || code.ends_with('`')
+        || (code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty());
+    if needs_pad {
+        format!("{fence} {code} {fence}")
+    } else {
+        format!("{fence}{code}{fence}")
+    }
+}
+
+/// Escape inline Markdown-significant characters while keeping readable prose
+/// and preserving Obsidian footnote references (`[^label]`).
+pub(crate) fn escape_markdown_inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let rest = &text[i..];
+        let ch = rest.chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+
+        match ch {
+            '\\' => {
+                let next = text[i + ch_len..].chars().next();
+                if next.is_none_or(|n| n.is_ascii_punctuation() || n == '\n' || n == '\r') {
+                    out.push_str("\\\\");
+                } else {
+                    out.push('\\');
+                }
+                i += ch_len;
+            }
+            '*' | '_' | '`' | ']' | '|' | '$' => {
+                out.push('\\');
+                out.push(ch);
+                i += ch_len;
+            }
+            '[' => {
+                if let Some(fref) = match_footnote_ref(rest) {
+                    out.push_str(fref);
+                    i += fref.len();
+                } else {
+                    out.push_str("\\[");
+                    i += ch_len;
+                }
+            }
+            '<' => {
+                let next = text[i + ch_len..].chars().next();
+                if next.is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!')) {
+                    out.push_str("\\<");
+                } else {
+                    out.push('<');
+                }
+                i += ch_len;
+            }
+            _ => {
+                out.push(ch);
+                i += ch_len;
+            }
+        }
+    }
+
+    out
+}
+
+/// If `s` begins with a valid footnote reference `[^label]`, return that slice.
+fn match_footnote_ref(s: &str) -> Option<&str> {
+    let after_prefix = s.strip_prefix("[^")?;
+    let close = after_prefix.find(']')?;
+    let label = &after_prefix[..close];
+    if label.is_empty() {
+        return None;
+    }
+    if label
+        .chars()
+        .all(|c| !c.is_whitespace() && !matches!(c, '[' | ']' | '\\'))
+    {
+        Some(&s[..2 + close + 1])
+    } else {
+        None
+    }
+}
+
+/// Escape block-level Markdown triggers at the start of every line in a
+/// paragraph or text block (`#`, `>`, ordered list `1.`, bullet `- `/`+ `, `---`).
+pub(crate) fn escape_markdown_line_starts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        escape_single_line_start(line, &mut out);
+    }
+    out
+}
+
+fn escape_single_line_start(line: &str, out: &mut String) {
+    let indent_len = line.bytes().take_while(|&b| b == b' ').count();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+
+    out.push_str(indent);
+
+    if rest.starts_with('#') || rest.starts_with('>') {
+        out.push('\\');
+        out.push_str(rest);
+        return;
+    }
+
+    if let Some(delim_offset) = ordered_list_marker_delim(rest) {
+        out.push_str(&rest[..delim_offset]);
+        out.push('\\');
+        out.push_str(&rest[delim_offset..]);
+        return;
+    }
+
+    if starts_with_bullet_or_rule(rest) {
+        out.push('\\');
+        out.push_str(rest);
+        return;
+    }
+
+    out.push_str(rest);
+}
+
+/// If `s` starts with a CommonMark ordered-list marker (`1.` or `1)` followed by
+/// whitespace or end-of-line, up to 9 digits), return the byte offset of `.`/`)`.
+fn ordered_list_marker_delim(s: &str) -> Option<usize> {
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let after_digits = &s[digits..];
+    let delim = after_digits.as_bytes().first().copied()?;
+    if delim != b'.' && delim != b')' {
+        return None;
+    }
+    let after_delim = after_digits.as_bytes().get(1).copied();
+    if matches!(after_delim, None | Some(b' ' | b'\t')) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+fn starts_with_bullet_or_rule(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    match bytes.first().copied() {
+        Some(b'-') => {
+            if matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')) {
+                return true;
+            }
+            // Thematic break (`---`, `- - -`, etc.).
+            let mut dashes = 0usize;
+            for &b in bytes {
+                if b == b'-' {
+                    dashes += 1;
+                } else if b != b' ' && b != b'\t' {
+                    return false;
+                }
+            }
+            dashes >= 3
+        }
+        Some(b'+') => matches!(bytes.get(1).copied(), None | Some(b' ' | b'\t')),
+        _ => false,
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_escaped_html(&mut out, text);
+    out
+}
+
+fn push_escaped_html(out: &mut String, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str("<br>");
+            }
+            '\n' => out.push_str("<br>"),
+            _ => out.push(ch),
+        }
+    }
+}
