@@ -43,6 +43,7 @@ import {
   type BatchTracker,
 } from "./batch";
 import { batchMessage, copy } from "./copy";
+import { dropMessage, isNotePath, noteDropMessage } from "./drop";
 
 const CONVERTER_VIEW = toolView("pdf-to-markdown");
 
@@ -113,7 +114,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { config, update } = useConfig();
   const { preferences } = usePreferences();
-  const { view } = useNavigation();
+  const { view, navigate } = useNavigation();
   const { openNote: readerOpenNote } = useReader();
 
   const [rows, setRows] = useState<FileRow[]>([]);
@@ -251,6 +252,50 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [runBatch, say],
   );
 
+  /** PDFs the user asked to convert before there was a destination. */
+  const waiting = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (!config.vault || waiting.current.length === 0) return;
+    const paths = waiting.current;
+    waiting.current = [];
+    void submitPaths(paths);
+  }, [config.vault, submitPaths]);
+
+  /**
+   * Files dropped where the converter is not listening: another page, or its
+   * own page before there is a destination. Folio says what it got and offers
+   * the next step; nothing is converted without a click.
+   */
+  const offerDropped = useCallback(
+    async (paths: string[]) => {
+      const notes = paths.filter(isNotePath);
+      if (notes.length > 0) {
+        const { text, action } = noteDropMessage(notes.length);
+        say({ text, actions: [{ label: action, onSelect: () => readerOpenNote(notes[0]) }] });
+      }
+      const others = paths.filter((path) => !isNotePath(path));
+      if (others.length === 0) return;
+
+      let count: number;
+      try {
+        count = (await expandInputs(others)).pdfs.length;
+      } catch (err) {
+        say({ tone: "error", text: copy.expandError, detail: formatError(err) });
+        return;
+      }
+      const { text, action } = dropMessage(count, configRef.current.vault !== null);
+      const convert = () => {
+        navigate(CONVERTER_VIEW);
+        // The destination may have been chosen since the message appeared.
+        if (configRef.current.vault) void submitPaths(others);
+        else waiting.current = [...waiting.current, ...others];
+      };
+      say({ text, actions: action ? [{ label: action, onSelect: convert }] : undefined });
+    },
+    [navigate, readerOpenNote, say, submitPaths],
+  );
+
   const chooseFiles = useCallback(async () => {
     try {
       const paths = await pickPdfFiles();
@@ -380,7 +425,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Native drag and drop: the whole window is a drop target while on the converter page.
+  // Native drag and drop: on the converter page a drop converts, elsewhere it is offered.
   useEffect(() => {
     const prevent = (event: Event) => event.preventDefault();
     window.addEventListener("dragover", prevent);
@@ -394,9 +439,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
         setIsDragging(dragging);
       },
       onDrop(paths) {
-        if (viewRef.current !== CONVERTER_VIEW || !configRef.current.vault) return;
         playSound("drop");
-        void submitPaths(paths);
+        if (viewRef.current === CONVERTER_VIEW && configRef.current.vault) void submitPaths(paths);
+        else void offerDropped(paths);
       },
     })
       .then((fn) => (cancelled ? fn() : (unlisten = fn)))
@@ -408,7 +453,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("dragover", prevent);
       window.removeEventListener("drop", prevent);
     };
-  }, [playSound, submitPaths]);
+  }, [offerDropped, playSound, submitPaths]);
 
   const isExpanding = expandingCount > 0;
 

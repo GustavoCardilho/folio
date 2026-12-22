@@ -4,12 +4,11 @@ import { claimFileDrops, listNotes, pickMarkdownFile } from "@/api";
 import { useConfig } from "@/app/config";
 import { useFolio } from "@/folio/folio";
 import { copy } from "./copy";
+import { isNotePath } from "./links";
 import { Library, type LibraryState } from "./Library";
 import { NoteView } from "./NoteView";
 import { useReader } from "./reader";
 import type { NoteSummary } from "./types";
-
-const isNotePath = (path: string) => /\.(md|markdown)$/i.test(path);
 
 /** The reader: the notes in the destination folder, or the open note. */
 export function MarkdownReaderPage() {
@@ -47,12 +46,13 @@ export function MarkdownReaderPage() {
       claimFileDrops({
         accepts: isNotePath,
         onDragStateChange: setIsDragging,
-        onDrop: ([path]) => {
+        onDrop: (paths) => {
           playSound("drop");
-          openNote(path);
+          openNote(paths[0]);
+          if (paths.length > 1) say({ tone: "info", text: copy.droppedNotes(paths.length), sound: false });
         },
       }),
-    [openNote, playSound],
+    [openNote, playSound, say],
   );
 
   const openFile = useCallback(async () => {
