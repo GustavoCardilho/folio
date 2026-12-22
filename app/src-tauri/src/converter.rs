@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use folio_cli::{ConvertOptions, ConvertReport, ConvertStatus, Library};
+use folio_cli::{ConvertOptions, ConvertReport, ConvertStatus, Library, SkipReason};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell};
 
@@ -63,6 +63,7 @@ pub struct ConversionProgressEvent {
     pub id: String,
     pub source: String,
     pub status: FileProgressStatus,
+    pub skip_reason: Option<SkipReason>,
     pub note: Option<String>,
     pub title: Option<String>,
     pub figures: Option<usize>,
@@ -76,6 +77,7 @@ impl ConversionProgressEvent {
             id,
             source,
             status: FileProgressStatus::Queued,
+            skip_reason: None,
             note: None,
             title: None,
             figures: None,
@@ -89,6 +91,7 @@ impl ConversionProgressEvent {
             id,
             source,
             status: FileProgressStatus::Converting,
+            skip_reason: None,
             note: None,
             title: None,
             figures: None,
@@ -106,6 +109,7 @@ impl ConversionProgressEvent {
             id,
             source,
             status,
+            skip_reason: report.skip_reason,
             note: Some(report.note.to_string_lossy().into_owned()),
             title: report.title,
             figures: Some(report.figures),
@@ -119,6 +123,7 @@ impl ConversionProgressEvent {
             id,
             source,
             status: FileProgressStatus::Error,
+            skip_reason: None,
             note: None,
             title: None,
             figures: None,
@@ -132,6 +137,7 @@ impl ConversionProgressEvent {
             id,
             source,
             status: FileProgressStatus::Cancelled,
+            skip_reason: None,
             note: None,
             title: None,
             figures: None,
@@ -148,6 +154,13 @@ type EmitBatchFn = dyn Fn(Vec<ConversionProgressEvent>) + Send + Sync;
 struct LibrarySlot {
     dir: PathBuf,
     cell: OnceCell<Arc<Library>>,
+    /// One `Library::new_batch()` handle per submitted `batch_id` so overlapping
+    /// batches share index, in-flight serialization, and name reservations while
+    /// each batch has its own duplicate-in-batch settled set.
+    batch_handles: Mutex<HashMap<u64, Arc<Library>>>,
+    /// Remaining active/queued jobs per `batch_id` so finished batches release
+    /// their settled set promptly.
+    batch_remaining: Mutex<HashMap<u64, usize>>,
     /// Per-batch open errors so remaining jobs in a failed batch fail fast
     /// without poisoning retries or newly submitted batches.
     failed_batches: Mutex<HashMap<u64, String>>,
@@ -158,7 +171,35 @@ impl LibrarySlot {
         Self {
             dir,
             cell: OnceCell::new(),
+            batch_handles: Mutex::new(HashMap::new()),
+            batch_remaining: Mutex::new(HashMap::new()),
             failed_batches: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn register_batch(&self, batch_id: u64, count: usize) {
+        self.batch_remaining.lock().unwrap().insert(batch_id, count);
+    }
+
+    fn release_batch_job(&self, batch_id: u64) {
+        let done = {
+            let mut rem = self.batch_remaining.lock().unwrap();
+            match rem.get_mut(&batch_id) {
+                Some(n) => {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        rem.remove(&batch_id);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            }
+        };
+        if done {
+            self.batch_handles.lock().unwrap().remove(&batch_id);
+            self.failed_batches.lock().unwrap().remove(&batch_id);
         }
     }
 
@@ -167,6 +208,9 @@ impl LibrarySlot {
         batch_id: u64,
         open_library: &Arc<OpenLibraryFn>,
     ) -> Result<Arc<Library>, String> {
+        if let Some(handle) = self.batch_handles.lock().unwrap().get(&batch_id).cloned() {
+            return Ok(handle);
+        }
         if let Some(err) = self.failed_batches.lock().unwrap().get(&batch_id).cloned() {
             return Err(err);
         }
@@ -191,7 +235,13 @@ impl LibrarySlot {
             .await;
 
         match res {
-            Ok(lib) => Ok(Arc::clone(lib)),
+            Ok(root) => {
+                let mut handles = self.batch_handles.lock().unwrap();
+                let handle = handles
+                    .entry(batch_id)
+                    .or_insert_with(|| Arc::new(root.new_batch()));
+                Ok(Arc::clone(handle))
+            }
             Err(err) => {
                 self.failed_batches
                     .lock()
@@ -390,6 +440,7 @@ impl ConversionQueue {
                     slot
                 }
             };
+            slot.register_batch(batch_id, items.len());
 
             for item in items {
                 queued_events.push(ConversionProgressEvent::queued(
@@ -438,6 +489,7 @@ impl ConversionQueue {
                 }
             };
             for job in &removed {
+                job.library_slot.release_batch_job(job.batch_id);
                 release_library(&mut inner.libraries, &job.dest_key);
             }
             let count = removed.len();
@@ -625,6 +677,7 @@ async fn run_worker(shared: Arc<QueueShared>) {
             let mut inner = shared.inner.lock().unwrap();
             shared.batcher.push(event);
             inner.running -= 1;
+            job.library_slot.release_batch_job(job.batch_id);
             release_library(&mut inner.libraries, &job.dest_key);
             inner.pending.is_empty() && inner.running == 0
         };
@@ -667,6 +720,7 @@ mod tests {
             source: pdf.to_path_buf(),
             note: PathBuf::from(note),
             status: ConvertStatus::Written,
+            skip_reason: None,
             title: Some("Sample".to_string()),
             figures: 2,
             warnings: vec![],
@@ -934,7 +988,7 @@ mod tests {
             Library::open(p)
         });
 
-        let seen_ptrs = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let seen_ptrs = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let started_tx = Arc::new(Mutex::new(Some(started_tx)));
@@ -942,8 +996,9 @@ mod tests {
 
         let seen_c = Arc::clone(&seen_ptrs);
         let converter = Arc::new(move |pdf: &Path, _opts: &ConvertOptions, lib: &Library| {
+            let name = pdf.file_name().unwrap().to_string_lossy().into_owned();
             let ptr = (lib as *const Library) as usize;
-            seen_c.lock().unwrap().push(ptr);
+            seen_c.lock().unwrap().insert(name, ptr);
             if pdf.ends_with("paper-1.pdf") {
                 if let Some(tx) = started_tx.lock().unwrap().take() {
                     let _ = tx.send(());
@@ -976,9 +1031,14 @@ mod tests {
         queue.wait_idle().await;
 
         assert_eq!(open_count.load(Ordering::SeqCst), 1);
-        let first_round_ptrs = seen_ptrs.lock().unwrap().clone();
-        assert_eq!(first_round_ptrs.len(), 5);
-        assert!(first_round_ptrs.iter().all(|&p| p == first_round_ptrs[0]));
+        let first_round = seen_ptrs.lock().unwrap().clone();
+        assert_eq!(first_round.len(), 5);
+        // Jobs within the same batch share a `Library::new_batch()` handle;
+        // overlapping batches get distinct batch handles over the same open Library.
+        assert_eq!(first_round["paper-1.pdf"], first_round["paper-2.pdf"]);
+        assert_eq!(first_round["paper-3.pdf"], first_round["paper-4.pdf"]);
+        assert_eq!(first_round["paper-4.pdf"], first_round["paper-5.pdf"]);
+        assert_ne!(first_round["paper-1.pdf"], first_round["paper-3.pdf"]);
 
         // After draining, a fresh batch opens a new Library.
         queue.enqueue_with(
@@ -1017,6 +1077,7 @@ mod tests {
                     source: pdf.to_path_buf(),
                     note: PathBuf::from("/vault/Articles/Paper.md"),
                     status: ConvertStatus::Written,
+                    skip_reason: None,
                     title: Some("A Great Paper".to_string()),
                     figures: 3,
                     warnings: vec!["python engine slow".to_string()],
@@ -1025,6 +1086,7 @@ mod tests {
                     source: pdf.to_path_buf(),
                     note: PathBuf::from("/vault/Articles/Existing.md"),
                     status: ConvertStatus::Skipped,
+                    skip_reason: Some(SkipReason::AlreadyExists),
                     title: Some("Existing".to_string()),
                     figures: 0,
                     warnings: vec!["already exists".to_string()],
@@ -1074,6 +1136,9 @@ mod tests {
             skip_final.note.as_deref(),
             Some("/vault/Articles/Existing.md")
         );
+        assert_eq!(skip_final.skip_reason, Some(SkipReason::AlreadyExists));
+        let json = serde_json::to_value(skip_final).unwrap();
+        assert_eq!(json["skipReason"], "already_exists");
         assert_eq!(skip_final.warnings, vec!["already exists"]);
 
         let err_final = all
@@ -1247,5 +1312,163 @@ mod tests {
         assert_eq!(final_status("b1-1"), FileProgressStatus::Error);
         assert_eq!(final_status("b1-2"), FileProgressStatus::Error);
         assert_eq!(final_status("b2-1"), FileProgressStatus::Written);
+    }
+
+    fn write_test_pdf(path: &Path, title: &str, body: &str) {
+        let stream = format!("BT\n/F1 20 Tf\n72 720 Td\n({title}) Tj\n/F1 11 Tf\n0 -36 Td\n({body}) Tj\nET\n");
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n".to_string(),
+            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string(),
+            format!("5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n", stream.len(), stream),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for obj in &objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+        for off in offsets {
+            pdf.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+        std::fs::write(path, pdf.as_bytes()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn overlapping_batches_allow_overwrite_and_recreate_deleted_notes_with_real_library() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let slow_pdf = dir.path().join("slow.pdf");
+        let target_pdf = dir.path().join("target.pdf");
+        write_test_pdf(&slow_pdf, "Slow Unrelated", "Keeps library slot open.");
+        write_test_pdf(&target_pdf, "Target Paper", "Real PDF body.");
+
+        let events = Arc::new(Mutex::new(Vec::<ConversionProgressEvent>::new()));
+        let events_c = Arc::clone(&events);
+        let queue = ConversionQueue::new(
+            2,
+            Duration::from_millis(20),
+            Arc::new(move |batch: Vec<ConversionProgressEvent>| {
+                events_c.lock().unwrap().extend(batch);
+            }),
+        );
+
+        let (slow_started_tx, slow_started_rx) = std::sync::mpsc::channel();
+        let (slow_release_tx, slow_release_rx) = std::sync::mpsc::channel();
+        let slow_started_tx = Arc::new(Mutex::new(Some(slow_started_tx)));
+        let slow_release_rx = Arc::new(Mutex::new(slow_release_rx));
+
+        let (b1_done_tx, b1_done_rx) = std::sync::mpsc::channel();
+        let b1_done_tx = Arc::new(Mutex::new(Some(b1_done_tx)));
+
+        let converter = Arc::new(move |pdf: &Path, opts: &ConvertOptions, lib: &Library| {
+            if pdf.ends_with("slow.pdf") {
+                if let Some(tx) = slow_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = slow_release_rx.lock().unwrap().recv();
+                return folio_cli::convert_file_in(pdf, opts, lib);
+            }
+            let res = folio_cli::convert_file_in(pdf, opts, lib);
+            if let Some(tx) = b1_done_tx.lock().unwrap().take() {
+                let _ = tx.send(res.as_ref().ok().map(|r| r.note.clone()));
+            }
+            res
+        });
+
+        let opts_no_ow = ConvertOptions {
+            vault: vault.clone(),
+            folder: "Articles".into(),
+            keep_alignment: false,
+            no_images: true,
+            overwrite: false,
+            crossref: false,
+        };
+        let opts_ow = ConvertOptions {
+            overwrite: true,
+            ..opts_no_ow.clone()
+        };
+
+        // Batch 1: slow job keeps the destination LibrarySlot alive while target.pdf finishes.
+        queue.enqueue_with(
+            vec![
+                ConvertFileItem {
+                    id: "slow".into(),
+                    path: slow_pdf.to_string_lossy().into_owned(),
+                },
+                ConvertFileItem {
+                    id: "b1-target".into(),
+                    path: target_pdf.to_string_lossy().into_owned(),
+                },
+            ],
+            opts_no_ow.clone(),
+            Arc::new(Library::open),
+            Arc::clone(&converter),
+        );
+
+        tokio::task::spawn_blocking(move || slow_started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        let first_note = tokio::task::spawn_blocking(move || b1_done_rx.recv().unwrap())
+            .await
+            .unwrap()
+            .expect("b1-target must write a note");
+        assert!(first_note.is_file());
+
+        // Finding 3(a): While slow job is STILL running, user enables overwrite and re-submits target.pdf.
+        queue.enqueue_with(
+            vec![ConvertFileItem {
+                id: "b2-overwrite".into(),
+                path: target_pdf.to_string_lossy().into_owned(),
+            }],
+            opts_ow,
+            Arc::new(Library::open),
+            Arc::clone(&converter),
+        );
+        // Wait for b2-overwrite to finish before deleting the note for 3(b).
+        loop {
+            let done = events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "b2-overwrite" && e.status == FileProgressStatus::Written);
+            if done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        // Finding 3(b): User deletes the note on disk while slow job is STILL running,
+        // then submits Batch 3 with overwrite OFF -> must recreate the note!
+        std::fs::remove_file(&first_note).unwrap();
+        queue.enqueue_with(
+            vec![ConvertFileItem {
+                id: "b3-recreate".into(),
+                path: target_pdf.to_string_lossy().into_owned(),
+            }],
+            opts_no_ow,
+            Arc::new(Library::open),
+            Arc::clone(&converter),
+        );
+
+        slow_release_tx.send(()).unwrap();
+        queue.wait_idle().await;
+
+        let all = events.lock().unwrap();
+        let final_status = |id: &str| {
+            all.iter()
+                .rev()
+                .find(|e| e.id == id)
+                .map(|e| e.status)
+                .unwrap()
+        };
+        assert_eq!(final_status("b1-target"), FileProgressStatus::Written);
+        assert_eq!(final_status("b2-overwrite"), FileProgressStatus::Written);
+        assert_eq!(final_status("b3-recreate"), FileProgressStatus::Written);
+        assert!(first_note.is_file(), "deleted note must have been recreated");
     }
 }

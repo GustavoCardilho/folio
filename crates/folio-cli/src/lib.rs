@@ -11,14 +11,14 @@ mod engine;
 pub mod inputs;
 mod library;
 
-pub use library::Library;
+pub use library::{Library, SkipReason};
 
 use folio_core::layout::{self, LayoutOptions};
 use folio_core::markdown::{self, RenderOptions};
-use library::{AssetMarker, OwnedAssetFolder, ASSET_MARKER_FILE};
+use library::{AssetMarker, OwnedAssetFolder, ASSET_MARKER_FILE, RESTORE_TARGET_FILE};
 use std::collections::HashSet;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,8 +37,8 @@ pub struct ConvertOptions {
 #[serde(rename_all = "snake_case")]
 pub enum ConvertStatus {
     Written,
-    /// Note already existed and `overwrite` was false, or the same PDF was
-    /// already converted earlier in this batch.
+    /// Note already existed and `overwrite` was false, the same PDF was
+    /// already converted earlier in this batch, or multiple notes matched.
     Skipped,
 }
 
@@ -48,6 +48,7 @@ pub struct ConvertReport {
     /// Absolute path of the note (written or the existing one when skipped).
     pub note: PathBuf,
     pub status: ConvertStatus,
+    pub skip_reason: Option<SkipReason>,
     pub title: Option<String>,
     pub figures: usize,
     pub warnings: Vec<String>,
@@ -74,14 +75,19 @@ pub fn convert_file_in(
     let source_id = library::hash_file(pdf)?;
 
     let mut job = match library.begin_job(&source_id, &source_name, opts.overwrite) {
-        library::JobStart::Skip { note, reason } => {
+        library::JobStart::Skip {
+            note,
+            reason,
+            warning,
+        } => {
             return Ok(ConvertReport {
                 source: pdf.to_path_buf(),
                 note: absolute_note_path(note),
                 status: ConvertStatus::Skipped,
+                skip_reason: Some(reason),
                 title: None,
                 figures: 0,
-                warnings: vec![reason.into()],
+                warnings: vec![warning],
             });
         }
         library::JobStart::Proceed(guard) => guard,
@@ -91,6 +97,7 @@ pub fn convert_file_in(
     fs::create_dir_all(&note_dir)?;
 
     let mut warnings = Vec::new();
+    let mut engine_failure: Option<String> = None;
 
     // Keep temp assets in `note_dir` (same filesystem as `assets/`) so
     // `assets/` is never created until a conversion actually has figures.
@@ -99,7 +106,7 @@ pub fn convert_file_in(
         std::process::id(),
         next_id()
     ));
-    let mut tmp_assets_guard = TempPathGuard::dir(tmp_assets.clone());
+    let _tmp_assets_guard = TempPathGuard::dir(tmp_assets.clone());
 
     // Start the image engine first so it runs while Rust reads the text.
     let pending = if opts.no_images {
@@ -108,6 +115,7 @@ pub fn convert_file_in(
         let cfg = config::load();
         match engine::locate(cfg.python_engine.as_deref()) {
             None => {
+                engine_failure = Some("image engine not found; set FOLIO_PY_ENGINE".into());
                 warnings.push("image engine not found; set FOLIO_PY_ENGINE (images skipped)".into());
                 None
             }
@@ -116,9 +124,9 @@ pub fn convert_file_in(
                 match engine::spawn(&dir, pdf, &tmp_assets) {
                     Ok(p) => Some(p),
                     Err(e) => {
-                        warnings.push(format!(
-                            "could not start image engine via uv: {e} (images skipped)"
-                        ));
+                        let msg = format!("could not start image engine via uv: {e}");
+                        warnings.push(format!("{msg} (images skipped)"));
+                        engine_failure = Some(msg);
                         None
                     }
                 }
@@ -144,16 +152,10 @@ pub fn convert_file_in(
         }
         Some(Err(e)) => {
             warnings.push(format!("{e} (images skipped)"));
+            engine_failure = Some(e);
             Vec::new()
         }
     };
-
-    let mut doc = layout::analyze(&raw, &figures, &LayoutOptions { source: source_name.clone() });
-    if opts.crossref {
-        if let Err(e) = crossref::enrich(&mut doc.meta) {
-            warnings.push(e);
-        }
-    }
 
     // Proven asset-folder ownership for overwrite: marker-verified folders first
     // (O(1) via Library), plus at most one unambiguous legacy unmarked folder.
@@ -171,6 +173,27 @@ pub fn convert_file_in(
             {
                 owned_folders.push(legacy_owned);
             }
+        }
+    }
+
+    // Never replace a note that has figures with a figureless note when images
+    // were requested and the image engine failed or was unavailable.
+    if let (Some(reason), Some(existing_path)) = (&engine_failure, job.existing_note()) {
+        let existing_has_figures = !owned_folders.is_empty()
+            || fs::read_to_string(existing_path)
+                .map(|text| has_any_asset_embed(&text))
+                .unwrap_or(false);
+        if existing_has_figures {
+            anyhow::bail!(
+                "refusing to overwrite note with existing figures because image extraction failed: {reason}"
+            );
+        }
+    }
+
+    let mut doc = layout::analyze(&raw, &figures, &LayoutOptions { source: source_name.clone() });
+    if opts.crossref {
+        if let Err(e) = crossref::enrich(&mut doc.meta) {
+            warnings.push(e);
         }
     }
 
@@ -206,9 +229,76 @@ pub fn convert_file_in(
     // unique asset folder under the library lock.
     let base_name = markdown::note_file_name(doc.meta.title.as_deref(), &source_name);
     let reserved = job.reserve_output(&base_name, !figures.is_empty(), &reusable_owned_slugs);
-    let note_path = reserved.note_path;
-    let assets_rel = reserved
-        .asset_slug
+    let mut note_path = reserved.note_path;
+
+    let mut staged_in_place: Option<(StagedInPlaceAssets, Vec<String>)> = None;
+    let mut installed_new_folder: Option<PathBuf> = None;
+    let mut active_asset_slug: Option<String> = None;
+
+    // Claim and populate the asset folder before rendering the note so that if
+    // another process claimed the initial slug via `AlreadyExists`, the note's
+    // embeds point to the exact folder we atomically created.
+    if let Some(mut slug) = reserved.asset_slug {
+        let reused_owned = owned_folders
+            .iter()
+            .find(|f| f.slug.to_lowercase() == slug.to_lowercase());
+
+        if let Some(owned) = reused_owned.filter(|_| assets_root.join(&slug).is_dir()) {
+            let final_assets = assets_root.join(&slug);
+            let backup_dir = note_dir.join(format!(
+                ".folio-old-assets-{}-{}",
+                std::process::id(),
+                next_id()
+            ));
+            let staged = StagedInPlaceAssets::install(
+                &final_assets,
+                &slug,
+                &tmp_assets,
+                &backup_dir,
+                &new_asset_files,
+            )?;
+            staged_in_place = Some((staged, owned.generated_files.clone()));
+            active_asset_slug = Some(slug);
+        } else {
+            let base_slug = {
+                let stem = note_path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let raw = markdown::slug(&stem);
+                if raw.is_empty() {
+                    "note".to_string()
+                } else {
+                    raw
+                }
+            };
+            let final_assets = loop {
+                let candidate = assets_root.join(&slug);
+                let created = {
+                    let _assets_lock = library.lock_assets_dir();
+                    fs::create_dir_all(&assets_root)?;
+                    fs::create_dir(&candidate)
+                };
+                match created {
+                    Ok(()) => break candidate,
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        slug = job.advance_asset_slug(&base_slug, &slug);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            if let Err(e) = move_staged_asset_files(&tmp_assets, &final_assets, &new_asset_files) {
+                let _assets_lock = library.lock_assets_dir();
+                let _ = fs::remove_dir_all(&final_assets);
+                let _ = fs::remove_dir(&assets_root);
+                return Err(e.into());
+            }
+            installed_new_folder = Some(final_assets);
+            active_asset_slug = Some(slug);
+        }
+    }
+
+    let assets_rel = active_asset_slug
         .as_deref()
         .map(|slug| format!("assets/{slug}"))
         .unwrap_or_default();
@@ -231,36 +321,30 @@ pub fn convert_file_in(
         next_id()
     ));
     let mut tmp_note_guard = TempPathGuard::file(tmp_note.clone());
-    fs::write(&tmp_note, &text)?;
-
-    let mut staged_in_place: Option<(StagedInPlaceAssets, Vec<String>)> = None;
-    let mut installed_new_folder: Option<PathBuf> = None;
-
-    if let Some(ref slug) = reserved.asset_slug {
-        let final_assets = assets_root.join(slug);
-        let reused_owned = owned_folders
-            .iter()
-            .find(|f| f.slug.to_lowercase() == slug.to_lowercase());
-
-        if let Some(owned) = reused_owned.filter(|_| final_assets.is_dir()) {
-            let backup_dir = note_dir.join(format!(
-                ".folio-old-assets-{}-{}",
-                std::process::id(),
-                next_id()
-            ));
-            let staged =
-                StagedInPlaceAssets::install(&final_assets, &tmp_assets, &backup_dir, &new_asset_files)?;
-            staged_in_place = Some((staged, owned.generated_files.clone()));
+    let write_and_publish: io::Result<()> = (|| {
+        fs::write(&tmp_note, &text)?;
+        if job.existing_note().is_some() {
+            fs::rename(&tmp_note, &note_path)?;
+            tmp_note_guard.disarm();
         } else {
-            let _assets_lock = library.lock_assets_dir();
-            fs::create_dir_all(&assets_root)?;
-            fs::rename(&tmp_assets, &final_assets)?;
-            tmp_assets_guard.disarm();
-            installed_new_folder = Some(final_assets);
+            loop {
+                match publish_new_note_atomically(&tmp_note, &note_path, &text) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&tmp_note);
+                        tmp_note_guard.disarm();
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        note_path = job.advance_note_name(&base_name, &note_path);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
-    }
+        Ok(())
+    })();
 
-    if let Err(e) = fs::rename(&tmp_note, &note_path) {
+    if let Err(e) = write_and_publish {
         if let Some((staged, _)) = staged_in_place {
             staged.rollback();
         }
@@ -271,7 +355,6 @@ pub fn convert_file_in(
         }
         return Err(e.into());
     }
-    tmp_note_guard.disarm();
 
     // The new note and its new assets are safely in place; remove obsolete
     // Folio-generated files now while keeping any user-added files intact.
@@ -279,28 +362,31 @@ pub fn convert_file_in(
         staged.commit(&old_generated_files, &new_asset_files);
     }
 
+    // With `--no-images` and `--overwrite`, keep existing generated figures on
+    // disk so nothing is lost if the user skipped images temporarily.
     let mut retired_asset_folders = Vec::new();
     let mut unmarked_asset_folders = Vec::new();
-    for owned in &owned_folders {
-        let reused = reserved
-            .asset_slug
-            .as_deref()
-            .is_some_and(|s| s.to_lowercase() == owned.slug.to_lowercase());
-        if !reused {
-            match cleanup_unused_owned_folder(&assets_root, owned) {
-                FolderCleanup::Removed => retired_asset_folders.push(owned.slug.clone()),
-                FolderCleanup::KeptUserFiles => unmarked_asset_folders.push(owned.slug.clone()),
+    if !opts.no_images {
+        for owned in &owned_folders {
+            let reused = active_asset_slug
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase() == owned.slug.to_lowercase());
+            if !reused {
+                match cleanup_unused_owned_folder(&assets_root, owned) {
+                    FolderCleanup::Removed => retired_asset_folders.push(owned.slug.clone()),
+                    FolderCleanup::KeptUserFiles => unmarked_asset_folders.push(owned.slug.clone()),
+                }
             }
         }
-    }
-    if !retired_asset_folders.is_empty() {
-        let _assets_lock = library.lock_assets_dir();
-        let _ = fs::remove_dir(&assets_root);
+        if !retired_asset_folders.is_empty() {
+            let _assets_lock = library.lock_assets_dir();
+            let _ = fs::remove_dir(&assets_root);
+        }
     }
 
     job.commit(
         note_path.clone(),
-        reserved.asset_slug.as_deref(),
+        active_asset_slug.as_deref(),
         &retired_asset_folders,
         &unmarked_asset_folders,
     );
@@ -309,10 +395,53 @@ pub fn convert_file_in(
         source: pdf.to_path_buf(),
         note: absolute_note_path(note_path),
         status: ConvertStatus::Written,
+        skip_reason: None,
         title: doc.meta.title.clone(),
         figures: figures.len(),
         warnings,
     })
+}
+
+/// Publish a brand-new note without replacing any existing file, even one
+/// created concurrently by another process.
+///
+/// Prefers `hard_link` from the already-written temporary file (zero empty-file
+/// window, atomic on POSIX and Windows NTFS) and falls back to `create_new` on
+/// filesystems without hard-link support (removing the file if writing fails).
+fn publish_new_note_atomically(tmp_note: &Path, note_path: &Path, content: &str) -> io::Result<()> {
+    match fs::hard_link(tmp_note, note_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => write_new_note_create_new(note_path, content),
+    }
+}
+
+fn write_new_note_create_new(note_path: &Path, content: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(note_path)?;
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(note_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn move_staged_asset_files(
+    tmp_assets: &Path,
+    final_assets: &Path,
+    new_files: &[String],
+) -> io::Result<()> {
+    for name in new_files {
+        fs::rename(tmp_assets.join(name), final_assets.join(name))?;
+    }
+    fs::rename(
+        tmp_assets.join(ASSET_MARKER_FILE),
+        final_assets.join(ASSET_MARKER_FILE),
+    )?;
+    Ok(())
 }
 
 fn list_generated_asset_files(dir: &Path) -> io::Result<Vec<String>> {
@@ -359,11 +488,15 @@ struct StagedInPlaceAssets {
 impl StagedInPlaceAssets {
     fn install(
         final_dir: &Path,
+        target_slug: &str,
         tmp_assets: &Path,
         backup_dir: &Path,
         new_files: &[String],
     ) -> io::Result<Self> {
         fs::create_dir_all(backup_dir)?;
+        // Record the target folder slug first so a killed run can restore
+        // missing files on the next `Library::open`.
+        fs::write(backup_dir.join(RESTORE_TARGET_FILE), target_slug)?;
         let mut staged = Self {
             final_dir: final_dir.to_path_buf(),
             backup_dir: backup_dir.to_path_buf(),
@@ -577,6 +710,12 @@ fn visit_asset_embeds(note_text: &str, mut f: impl FnMut(&str, &str)) {
     }
 }
 
+fn has_any_asset_embed(note_text: &str) -> bool {
+    let mut found = false;
+    visit_asset_embeds(note_text, |_, _| found = true);
+    found
+}
+
 fn embeds_asset_folder(note_text: &str, slug: &str) -> bool {
     let target = slug.to_lowercase();
     let mut found = false;
@@ -650,6 +789,25 @@ title: Demo
         );
         assert!(embeds_asset_folder(note, "other-slug"));
         assert!(!embeds_asset_folder(note, "escape"));
+        assert!(has_any_asset_embed(note));
+    }
+
+    #[test]
+    fn create_new_fallback_never_overwrites_existing_file() {
+        let root = std::env::temp_dir().join(format!(
+            "folio-create-new-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("Paper.md");
+
+        write_new_note_create_new(&target, "first").unwrap();
+        let err = write_new_note_create_new(&target, "second").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -690,11 +848,16 @@ title: Demo
 
         let staged = StagedInPlaceAssets::install(
             &final_dir,
+            "final",
             &tmp_dir,
             &backup_dir,
             &["fig-1.png".to_string(), "fig-2.png".to_string()],
         )
         .unwrap();
+        assert_eq!(
+            fs::read_to_string(backup_dir.join(RESTORE_TARGET_FILE)).unwrap(),
+            "final"
+        );
         staged.rollback();
 
         assert_eq!(fs::read(final_dir.join("fig-1.png")).unwrap(), b"old fig 1");
