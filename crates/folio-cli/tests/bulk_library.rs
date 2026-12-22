@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn temp_dir(label: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -15,6 +16,16 @@ fn temp_dir(label: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// On Windows, an image engine started by a test running in parallel can
+/// inherit files that MuPDF had open, and holds them until it ends.
+fn remove_dir(dir: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Err(err) = fs::remove_dir_all(dir) {
+        assert!(cfg!(windows) && Instant::now() < deadline, "cannot remove {}: {err}", dir.display());
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -141,7 +152,7 @@ fn same_filename_in_two_folders_produces_two_notes_with_overwrite_off_and_on() {
         assert!(first_text.contains("Content from folder A."));
         assert!(first_text.contains("source_id:"));
 
-        fs::remove_dir_all(&root).unwrap();
+        remove_dir(&root);
     }
 }
 
@@ -179,7 +190,7 @@ fn renamed_user_note_still_matches_by_source_id() {
     assert_eq!(note_files(&note_dir).len(), 1);
     assert!(!fs::read_to_string(&renamed).unwrap().contains("My personal annotation."));
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -225,7 +236,7 @@ fn duplicate_content_in_one_batch_writes_once_and_skips_copies_even_with_overwri
         assert_eq!(skipped[0].note, written[0].note);
         assert_eq!(note_files(&note_dir).len(), 1);
 
-        fs::remove_dir_all(&root).unwrap();
+        remove_dir(&root);
     }
 }
 
@@ -275,7 +286,7 @@ fn legacy_note_without_source_id_matches_by_name_and_is_claimed_at_most_once() {
         assert_ne!(r2.note, r1.note);
         assert_eq!(note_files(&note_dir).len(), 2);
 
-        fs::remove_dir_all(&root).unwrap();
+        remove_dir(&root);
     }
 }
 
@@ -340,7 +351,7 @@ fn same_title_converted_in_parallel_produces_distinct_notes_and_asset_folders() 
     assert_eq!(unique_notes.len(), 3);
     assert_eq!(unique_asset_dirs.len(), 3);
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -426,7 +437,7 @@ fn failed_overwrite_preserves_old_note_and_old_assets_and_successful_overwrite_c
     assert_eq!(r_no_img.figures, 0);
     assert!(!clean_dir.join("assets").exists());
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[cfg(unix)]
@@ -462,7 +473,7 @@ fn failed_conversion_after_reservation_releases_note_name() {
         );
     }
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -506,7 +517,7 @@ fn five_thousand_note_library_opens_and_converts_efficiently() {
         Some("Brand New Paper.md")
     );
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -564,7 +575,7 @@ fn overwriting_note_that_embeds_another_notes_figure_preserves_foreign_assets() 
         "overwriting Note C with figures must never delete Note A's figure"
     );
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -615,7 +626,7 @@ fn user_file_inside_owned_asset_folder_survives_overwrite() {
         b"precious user file"
     );
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -713,7 +724,7 @@ fn legacy_asset_folder_without_marker_ownership_rules() {
         b"do not touch"
     );
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -753,7 +764,7 @@ fn repeated_overwrite_reuses_owned_folder_without_piling_up() {
         .collect();
     assert_eq!(asset_dirs.len(), 1, "repeated overwrites must not pile up asset folders");
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -795,7 +806,7 @@ fn cli_reports_missing_path_and_accepts_explicit_file_without_pdf_extension() {
         .unwrap()
         .contains("Converted without .pdf extension."));
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -838,7 +849,7 @@ fn finding_1_ambiguous_notes_with_same_source_id_never_overwrite() {
     assert_eq!(r3.status, ConvertStatus::Skipped);
     assert_eq!(r3.skip_reason, Some(folio_cli::SkipReason::AlreadyExists));
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -910,7 +921,7 @@ fn finding_2_overwrite_fails_instead_of_deleting_figures_when_engine_fails() {
     );
     assert_eq!(note_files(&new_vault.join("Articles")).len(), 1);
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -945,7 +956,7 @@ fn finding_3_new_batch_separates_settled_set_and_forgets_deleted_notes() {
     assert_eq!(r3.status, ConvertStatus::Written);
     assert!(r3.note.is_file());
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -991,7 +1002,7 @@ fn finding_4_concurrent_separate_libraries_never_overwrite_each_others_new_notes
         assert_eq!(note_files(&round_dir).len(), 2, "round {round}: lost a note");
     }
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
 
 #[test]
@@ -1069,5 +1080,5 @@ fn finding_11_open_cleans_stale_tmp_and_restores_missing_old_assets_without_dele
         );
     }
 
-    fs::remove_dir_all(&root).unwrap();
+    remove_dir(&root);
 }
