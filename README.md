@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.
 
 ## Use it, step by step
 
-### 1. Tell Folio where your vault is (once)
+### 1. Tell Folio where to keep your notes (once)
 
 The installer offers to do this for you. To do it by hand, create the config
 file:
@@ -106,16 +106,17 @@ file:
 
 ```toml
 vault = "/home/you/Documents/Folio"  # any folder, or an Obsidian vault
-folder = "Articles"              # folder inside the vault for converted notes
+folder = "Articles"                  # subfolder for converted notes
 ```
 
 You can also skip this and pass `--vault` on every command. The desktop app
-asks for the vault the first time you open it and saves it in the same file.
+asks for the folder the first time (one click picks `Documents/Folio`) and saves
+it in the same file.
 
 ### 2a. Convert with the desktop app
 
 1. Open **Folio** from the app menu / Start Menu (or run `folio-app`).
-2. Pick your vault the first time.
+2. Pick where to keep your notes the first time.
 3. Drag PDFs onto the window (or click **Escolher arquivos**).
 4. Click **Ler** next to a finished file to read the note in Folio, or
    **Abrir no Obsidian** if that integration is on.
