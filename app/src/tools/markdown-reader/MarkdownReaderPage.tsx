@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useIsPresent } from "motion/react";
 
 import { claimFileDrops, listNotes, pickMarkdownFile } from "@/api";
 import { useConfig } from "@/app/config";
@@ -41,9 +42,11 @@ export function MarkdownReaderPage() {
     };
   }, [loading, showLibrary, destination, attempt, libraryVersion]);
 
+  const isPresent = useIsPresent();
   useEffect(
-    () =>
-      claimFileDrops({
+    () => {
+      if (!isPresent) return;
+      return claimFileDrops({
         accepts: isNotePath,
         onDragStateChange: setIsDragging,
         onDrop: (paths) => {
@@ -51,8 +54,9 @@ export function MarkdownReaderPage() {
           openNote(paths[0]);
           if (paths.length > 1) say({ tone: "info", text: copy.droppedNotes(paths.length), sound: false });
         },
-      }),
-    [openNote, playSound, say],
+      });
+    },
+    [isPresent, openNote, playSound, say],
   );
 
   const openFile = useCallback(async () => {

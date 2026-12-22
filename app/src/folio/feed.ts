@@ -87,3 +87,40 @@ export function expressionForTone(tone: FolioTone): MascotExpression {
 export function unreadMessages(messages: FolioMessage[], seen: ReadonlySet<string>): FolioMessage[] {
   return messages.filter((m) => !seen.has(m.id));
 }
+
+/** What is left to say once the user goes to another page. */
+export function withoutPageOffers(messages: FolioMessage[]): FolioMessage[] {
+  return messages.some((m) => m.pageOffer) ? messages.filter((m) => !m.pageOffer) : messages;
+}
+
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * - `open`: the whole stack of bubbles.
+ * - `line`: one line beside the mascot.
+ * - `badge`: a count on the mascot.
+ */
+export type FeedPlacement = "open" | "line" | "badge";
+
+/** Air kept between the feed and a page's main action. */
+const CLEARANCE_PX = 8;
+
+function touches(a: Box, b: Box): boolean {
+  return (
+    a.left - CLEARANCE_PX < b.right &&
+    b.left < a.right + CLEARANCE_PX &&
+    a.top - CLEARANCE_PX < b.bottom &&
+    b.top < a.bottom + CLEARANCE_PX
+  );
+}
+
+/** The most the feed can show without sitting over a page's main action. */
+export function placeFeed(stack: Box | null, line: Box, mainActions: readonly Box[]): FeedPlacement {
+  if (stack && !mainActions.some((action) => touches(stack, action))) return "open";
+  return mainActions.some((action) => touches(line, action)) ? "badge" : "line";
+}

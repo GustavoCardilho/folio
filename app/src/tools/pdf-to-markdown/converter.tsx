@@ -48,7 +48,14 @@ import {
 } from "./batch";
 import { buildBatchSummary } from "./batch-summary";
 import { batchMessage, copy } from "./copy";
-import { dropMessage, isNotePath, mergeDropAction, noteDropMessage } from "./drop";
+import {
+  dropMessage,
+  isNotePath,
+  mergeDropAction,
+  noteDropMessage,
+  notesAlongside,
+  routeDrop,
+} from "./drop";
 
 const CONVERTER_VIEW = toolView("pdf-to-markdown");
 const MERGE_VIEW = toolView(MERGE_TOOL_ID);
@@ -130,7 +137,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { config, update } = useConfig();
   const { preferences } = usePreferences();
-  const { view, navigate } = useNavigation();
+  const { view, navigate, openTool } = useNavigation();
   const { openDocument } = usePanel();
   const { openNote: readerOpenNote } = useReader();
   const { addExpandedPdfs: mergerAddExpandedPdfs } = useMerger();
@@ -356,13 +363,18 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
    */
   const offerDropped = useCallback(
     async (paths: string[]) => {
+      const droppedOn = viewRef.current;
       const notes = paths.filter(isNotePath);
+      const readNotes: FolioAction[] = [];
       if (notes.length > 0) {
         const { text, action } = noteDropMessage(notes.length);
-        say({ text, actions: [{ label: action, onSelect: () => readerOpenNote(notes[0]) }] });
+        readNotes.push({ label: action, onSelect: () => readerOpenNote(notes[0]) });
+        if (notes.length === paths.length) {
+          say({ text, actions: readNotes, pageOffer: true });
+          return;
+        }
       }
       const others = paths.filter((path) => !isNotePath(path));
-      if (others.length === 0) return;
 
       let expanded: { pdfs: string[]; ignored: number };
       try {
@@ -387,7 +399,14 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       const actions: FolioAction[] = [];
       if (action) actions.push({ label: action, onSelect: convert });
       if (mergeAction) actions.push({ label: mergeAction, onSelect: merge });
-      say({ text, actions: actions.length > 0 ? actions : undefined });
+      actions.push(...readNotes);
+      // Counting a big folder takes a while; the user may have moved on.
+      if (viewRef.current !== droppedOn) return;
+      say({
+        text: notes.length > 0 ? `${text} ${notesAlongside(notes.length)}` : text,
+        actions: actions.length > 0 ? actions : undefined,
+        pageOffer: true,
+      });
     },
     [mergerAddExpandedPdfs, navigate, readerOpenNote, say, submitPaths],
   );
@@ -564,7 +583,17 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       onDrop(paths) {
         playSound("drop");
         if (viewRef.current === CONVERTER_VIEW && configRef.current.vault) void submitPaths(paths);
-        else void offerDropped(paths);
+        else {
+          const view = viewRef.current;
+          const toolId = view.startsWith("tool:") ? view.slice("tool:".length) : null;
+          const { files, rest, onlyFirst } = routeDrop(toolId, paths);
+          if (files.length > 0 && isNotePath(files[0])) readerOpenNote(files[0]);
+          else if (toolId !== null && files.length > 0) openTool(toolId, files);
+          if (onlyFirst) {
+            say({ text: "Abri só o primeiro: aqui eu trabalho com um arquivo por vez.", sound: false });
+          }
+          if (rest.length > 0) void offerDropped(rest);
+        }
       },
     })
       .then((fn) => (cancelled ? fn() : (unlisten = fn)))
@@ -576,7 +605,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("dragover", prevent);
       window.removeEventListener("drop", prevent);
     };
-  }, [offerDropped, playSound, submitPaths]);
+  }, [offerDropped, openTool, playSound, readerOpenNote, say, submitPaths]);
 
   const isExpanding = expandingCount > 0;
   const syncExternalConvert = useCallback((event: LiveJobEvent) => {

@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { usePreferences } from "@/settings/preferences";
+import { withoutPageOffers } from "./feed";
 import { playNamedSound, type SoundName } from "./sounds";
 
 /**
@@ -31,6 +32,8 @@ export interface FolioMessage {
   /** Optional technical detail (an error message, a path). */
   detail?: string;
   actions?: FolioAction[];
+  /** Only makes sense on the page where it was said: gone once the user leaves it. */
+  pageOffer?: boolean;
   createdAt: number;
 }
 
@@ -39,6 +42,8 @@ export interface SayInput {
   text: string;
   detail?: string;
   actions?: FolioAction[];
+  /** Take the message away when the user goes to another page. */
+  pageOffer?: boolean;
   /** Override the tone's default sound, or `false` for silence. */
   sound?: SoundName | false;
 }
@@ -59,6 +64,7 @@ interface FolioContextValue {
   say: (input: SayInput) => string;
   dismiss: (id: string) => void;
   clear: () => void;
+  dismissPageOffers: () => void;
   /** Play a UI sound, honoring the user's sound preferences. */
   playSound: (name: SoundName) => void;
 }
@@ -90,6 +96,7 @@ export function FolioProvider({ children }: { children: ReactNode }) {
         text: input.text,
         detail: input.detail,
         actions: input.actions,
+        pageOffer: input.pageOffer,
         createdAt: Date.now(),
       };
       setMessages((prev) => [...prev, message].slice(-MAX_MESSAGES));
@@ -104,10 +111,11 @@ export function FolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clear = useCallback(() => setMessages([]), []);
+  const dismissPageOffers = useCallback(() => setMessages(withoutPageOffers), []);
 
   const value = useMemo(
-    () => ({ messages, say, dismiss, clear, playSound }),
-    [messages, say, dismiss, clear, playSound],
+    () => ({ messages, say, dismiss, clear, dismissPageOffers, playSound }),
+    [messages, say, dismiss, clear, dismissPageOffers, playSound],
   );
 
   return <FolioContext.Provider value={value}>{children}</FolioContext.Provider>;

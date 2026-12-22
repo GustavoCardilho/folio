@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
-import { AnimatePresence, LayoutGroup, motion, useAnimate } from "motion/react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+  type RefObject,
+} from "react";
+import { AnimatePresence, LayoutGroup, motion, useAnimate, useIsPresent } from "motion/react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 import {
@@ -21,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Message, MessageAvatar, MessageContent, MessageGroup } from "@/components/ui/message";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useNavigation } from "@/app/navigation";
 import { cn } from "@/lib/utils";
 import { usePanel } from "@/panel/panel";
 import { useAskFolio } from "./chat";
@@ -29,8 +39,11 @@ import {
   expressionForTone,
   groupMessages,
   MAX_VISIBLE,
+  placeFeed,
   TYPING_MS,
   unreadMessages,
+  type Box,
+  type FeedPlacement,
 } from "./feed";
 import { useFolio, type FolioMessage, type FolioTone } from "./folio";
 import { useLiveEvents } from "./live";
@@ -59,6 +72,11 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
   const [seenWhenCollapsed, setSeenWhenCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState(false);
   const revealed = useRevealed(messages);
+  const { view } = useNavigation();
+  const sectionRef = useRef<HTMLElement>(null);
+  /** The user opened it over whatever is there; leaving the page forgets that. */
+  const [forcedOn, setForcedOn] = useState<string | null>(null);
+  const forced = forcedOn === view;
 
   const visible = messages.filter((m) => revealed.has(m.id));
   const pending = messages.filter((m) => !revealed.has(m.id));
@@ -72,19 +90,30 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
   const hiddenByPlacement =
     (variant === "floating" && chatOpen) || (variant === "inline" && !chatOpen);
 
-  useAutoDismiss(shown, hovered || collapsed || hiddenByPlacement, dismiss);
+  const fits = usePlacement(sectionRef, variant === "floating" && !hiddenByPlacement && hasAnything);
+  const placement: FeedPlacement = forced && !collapsed ? "open" : fits.stack;
+  const tucked = collapsed || placement !== "open";
+  const seenInLine = !collapsed && placement === "line";
+
+  useAutoDismiss(
+    seenInLine ? shown.slice(-1) : shown,
+    hovered || (tucked && !seenInLine) || hiddenByPlacement,
+    dismiss,
+  );
 
   const collapse = useCallback(() => {
     setSeenWhenCollapsed(new Set(messages.map((m) => m.id)));
     setCollapsed(true);
+    setForcedOn(null);
     setHovered(false);
     playSound("toggle");
   }, [messages, playSound]);
 
   const expand = useCallback(() => {
     setCollapsed(false);
+    setForcedOn(view);
     playSound("toggle");
-  }, [playSound]);
+  }, [playSound, view]);
 
   const dismissOne = useCallback(
     (id: string) => {
@@ -151,11 +180,20 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
     );
   }
 
+  const latest = shown.at(-1);
+  const lineText = collapsed
+    ? "Avisos do Folio"
+    : (latest?.text ?? (liveJobs.length > 0 ? describeLiveJob(liveJobs.at(-1)!).title : ""));
+  const count = collapsed ? unread.length + activeLiveJobs.length : visible.length + liveJobs.length;
+  const hasError = (collapsed ? unread : shown).some((m) => m.tone === "error");
+
   return (
     <ReducedMotionConfig>
       <section
+        ref={sectionRef}
         aria-label="Mensagens do Folio"
         data-testid="folio-feed-floating"
+        data-placement={open ? placement : "closed"}
         className="pointer-events-none absolute right-4 bottom-[4.75rem] z-30 flex w-[min(23rem,calc(100%-2rem))] flex-col items-end"
         onKeyDown={onKeyDown}
       >
@@ -163,6 +201,8 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
           {open ? (
             <Stack
               key="stack"
+              // Kept in place, unseen, so its size is known when there is room again.
+              hidden={tucked}
               shown={shown}
               typing={pending[0]}
               liveJobs={liveJobs}
@@ -175,18 +215,106 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
               onAskFolio={askFolioWithFile}
               onDismissLiveJob={dismissLiveJob}
             />
-          ) : collapsed && (unread.length > 0 || activeLiveJobs.length > 0 || messages.length > 0 || liveJobs.length > 0) ? (
-            <CollapsedPill
-              key="pill"
-              unreadCount={unread.length + activeLiveJobs.length}
-              hasError={unread.some((m) => m.tone === "error")}
-              onExpand={expand}
-            />
           ) : null}
         </AnimatePresence>
       </section>
+      <AnimatePresence initial={false}>
+        {tucked && hasAnything && (lineText || count > 0) ? (
+          <TuckedFeed
+            key="tucked"
+            badge={(collapsed ? fits.line : placement) === "badge"}
+            text={lineText}
+            announce={!collapsed}
+            count={count}
+            hasError={hasError}
+            onExpand={expand}
+          />
+        ) : null}
+      </AnimatePresence>
     </ReducedMotionConfig>
   );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Placement                                                                 */
+/* ------------------------------------------------------------------------ */
+
+/** Where the line beside the mascot sits, from the column's bottom right. */
+const LINE = { right: 72, bottom: 22, width: 256, height: 36 };
+
+/** A page's main actions: its filled buttons. */
+const MAIN_ACTIONS = '[data-slot="button"][data-variant="default"]';
+
+/**
+ * How much of the feed fits without sitting over a main action of the page.
+ * Follows scrolling, resizing and whatever the page shows next.
+ */
+function usePlacement(
+  sectionRef: RefObject<HTMLElement | null>,
+  active: boolean,
+): { stack: FeedPlacement; line: FeedPlacement } {
+  const [placement, setPlacement] = useState<{ stack: FeedPlacement; line: FeedPlacement }>({
+    stack: "open",
+    line: "line",
+  });
+
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    const column = section?.parentElement;
+    if (!active || !section || !column) return;
+
+    const measure = () => {
+      const area = column.getBoundingClientRect();
+      const anchor = section.getBoundingClientRect();
+      const stack = section.querySelector<HTMLElement>("[data-feed-stack]");
+      const actions: Box[] = [];
+      for (const el of column.querySelectorAll<HTMLElement>(MAIN_ACTIONS)) {
+        if (section.contains(el)) continue;
+        const box = el.getBoundingClientRect();
+        if (box.width > 0 && box.bottom > area.top && box.top < area.bottom) actions.push(box);
+      }
+      // Laid-out size, not the one mid-animation.
+      const stackBox: Box | null = stack && {
+        left: anchor.right - stack.offsetWidth,
+        top: anchor.bottom - stack.offsetHeight,
+        right: anchor.right,
+        bottom: anchor.bottom,
+      };
+      const lineBox: Box = {
+        left: Math.max(area.left, area.right - LINE.right - LINE.width),
+        top: area.bottom - LINE.bottom - LINE.height,
+        right: area.right - LINE.right,
+        bottom: area.bottom - LINE.bottom,
+      };
+      const line = placeFeed(null, lineBox, actions);
+      const next = stackBox ? placeFeed(stackBox, lineBox, actions) : line;
+      setPlacement((prev) => (prev.stack === next && prev.line === line ? prev : { stack: next, line }));
+    };
+
+    let frame = 0;
+    const schedule = () => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    measure();
+    const resize = new ResizeObserver(schedule);
+    resize.observe(column);
+    resize.observe(section);
+    const mutation = new MutationObserver(schedule);
+    mutation.observe(column, { childList: true, subtree: true });
+    column.addEventListener("scroll", schedule, { capture: true, passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutation.disconnect();
+      column.removeEventListener("scroll", schedule, { capture: true });
+    };
+  }, [active, sectionRef]);
+
+  return placement;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -263,6 +391,7 @@ type Row =
   | { kind: "typing"; id: string; createdAt: number };
 
 function Stack({
+  hidden,
   shown,
   typing,
   liveJobs,
@@ -276,6 +405,7 @@ function Stack({
   onDismissLiveJob,
   ref,
 }: {
+  hidden: boolean;
   shown: FolioMessage[];
   typing: FolioMessage | undefined;
   liveJobs: LiveJobState[];
@@ -301,7 +431,11 @@ function Stack({
   return (
     <motion.div
       ref={ref}
-      className="pointer-events-auto flex w-full flex-col items-end gap-1.5"
+      data-feed-stack=""
+      className={cn(
+        "flex w-full flex-col items-end gap-1.5",
+        hidden ? "invisible" : "pointer-events-auto",
+      )}
       style={{ originX: 1, originY: 1 }}
       initial={{ opacity: 0, scale: scale.toast, filter: blur.surface }}
       animate={{ opacity: 1, scale: 1, filter: "blur(0px)", transition: enter }}
@@ -748,43 +882,67 @@ function Detail({ text }: { text: string }) {
 /* Collapsed                                                                 */
 /* ------------------------------------------------------------------------ */
 
-function CollapsedPill({
-  unreadCount,
+/** The feed out of the way: one line beside the mascot, or only a count on it. */
+function TuckedFeed({
+  badge,
+  text,
+  announce,
+  count,
   hasError,
   onExpand,
   ref,
 }: {
-  unreadCount: number;
+  badge: boolean;
+  text: string;
+  announce: boolean;
+  count: number;
   hasError: boolean;
   onExpand: () => void;
-  ref?: Ref<HTMLButtonElement>;
+  ref?: Ref<HTMLDivElement>;
 }) {
   const pop = useTempoTransition(spring.pop);
   const leave = useTempoTransition(motionTransition.dismiss);
-  const press = useTempoTransition(spring.press);
-  const label =
-    unreadCount === 0
-      ? "Mostrar mensagens do Folio"
-      : `Mostrar mensagens do Folio, ${unreadCount} ${unreadCount === 1 ? "nova" : "novas"}`;
+  const isPresent = useIsPresent();
+  const label = `Mostrar mensagens do Folio${count > 0 ? ` (${count})` : ""}`;
 
   return (
-    <motion.button
+    <motion.div
       ref={ref}
-      type="button"
-      aria-label={label}
-      onClick={onExpand}
-      className="pointer-events-auto relative inline-flex items-center gap-2 rounded-full border bg-background/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      className={cn(
+        "pointer-events-none absolute z-40 flex justify-end",
+        badge ? "right-11 bottom-11" : "right-[4.5rem] bottom-[1.375rem] left-4",
+      )}
       style={{ originX: 1, originY: 1 }}
-      initial={{ opacity: 0, scale: scale.tooltip, filter: blur.surface }}
-      animate={{ opacity: 1, scale: 1, filter: "blur(0px)", transition: pop }}
-      exit={{ opacity: 0, scale: scale.tooltip, filter: blur.surface, transition: leave }}
-      whileTap={{ scale: scale.press, transition: press }}
+      initial={{ opacity: 0, scale: scale.tooltip }}
+      animate={{ opacity: 1, scale: 1, transition: pop }}
+      exit={{ opacity: 0, scale: scale.tooltip, transition: leave }}
     >
-      <span>Avisos do Folio</span>
-      <AnimatePresence>
-        {unreadCount > 0 ? <UnreadBadge count={unreadCount} alert={hasError} /> : null}
-      </AnimatePresence>
-    </motion.button>
+      {announce ? (
+        <span className="sr-only" role={hasError ? "alert" : "status"}>
+          {text}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-label={label}
+        title={badge ? text : undefined}
+        data-testid="folio-feed-tucked"
+        onClick={onExpand}
+        className={cn(
+          isPresent && "pointer-events-auto",
+          "inline-flex items-center gap-2 rounded-full border text-xs font-medium shadow-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          badge ? "border-transparent" : "h-9 max-w-64 bg-background px-3 text-foreground hover:bg-muted",
+          !badge && hasError && "border-destructive/50",
+        )}
+      >
+        {badge ? null : <span className="truncate">{text}</span>}
+        <AnimatePresence>
+          {count > 0 && (badge || count > 1 || !announce) ? (
+            <UnreadBadge count={count} alert={hasError} />
+          ) : null}
+        </AnimatePresence>
+      </button>
+    </motion.div>
   );
 }
 
