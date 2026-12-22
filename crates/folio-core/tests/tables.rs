@@ -1205,3 +1205,41 @@ fn names_off_the_center_of_the_columns_are_not_groups() {
     let found = tables(&stacked_header(&[("IMA", 100.0), ("Effect", 260.0)]));
     assert_ne!(found[0][0][0], "IMA Risk");
 }
+
+/// Rows between rules, below a header that has only a color of its own.
+fn banded_table(header: Vec<TextRun>, mut rules: Vec<Rect>) -> RawDocument {
+    let mut runs = header;
+    for (i, name) in ["Dry matter", "Protein", "Fiber", "In vitro digestibility of the dry matter"].iter().enumerate() {
+        let y = 140.0 + 15.0 * i as f32;
+        runs.push(run(name, 84.0, y, 10.0));
+        for (c, x) in [300.0, 360.0, 420.0].iter().enumerate() {
+            runs.push(centered(&format!("{}{},{}b", c + 2, i, c), *x, y));
+        }
+        if i < 3 {
+            rules.push(hline(80.0, 450.0, y + 4.0));
+        }
+    }
+    page(runs, rules)
+}
+
+#[test]
+fn a_header_with_only_a_rule_under_its_group_is_found() {
+    let mut header = vec![centered("Age of cut (days)", 360.0, 108.0), run("Parameter", 84.0, 115.0, 10.0)];
+    header.extend([("60", 300.0), ("90", 360.0), ("120", 420.0)].map(|(t, x)| centered(t, x, 124.0)));
+    let found = tables(&banded_table(header, vec![hline(270.0, 450.0, 111.5)]));
+    assert_eq!(
+        found[0][0],
+        ["Parameter", "Age of cut (days) 60", "Age of cut (days) 90", "Age of cut (days) 120"]
+    );
+    assert_eq!(found[0][1], ["Dry matter", "20,0b", "30,1b", "40,2b"]);
+    assert_eq!(found[0][4][0], "In vitro digestibility of the dry matter");
+}
+
+#[test]
+fn a_bold_header_does_not_take_the_first_row() {
+    let labels = [("Parameter", 104.0), ("Corn", 300.0), ("Soy", 360.0), ("Urea", 420.0)];
+    let header = labels.map(|(t, x)| TextRun { bold: true, ..centered(t, x, 124.0) }).to_vec();
+    let found = tables(&banded_table(header, vec![hline(80.0, 450.0, 112.0)]));
+    assert_eq!(found[0][0], ["Parameter", "Corn", "Soy", "Urea"]);
+    assert_eq!(found[0][1], ["Dry matter", "20,0b", "30,1b", "40,2b"]);
+}

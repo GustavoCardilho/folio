@@ -3,7 +3,7 @@
 use crate::model::Rect;
 
 use super::super::lines::is_finite_rect;
-use super::words::{build_lines, is_phrase, Segment, TableLine, Word};
+use super::words::{build_lines, is_number, is_phrase, Segment, TableLine, Word};
 
 /// Rules of one table start and end at the same place, give or take this.
 const SAME_EXTENT: f32 = 1.5;
@@ -565,6 +565,9 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
     if let Some(last) = up.last() {
         bbox.y0 = last.y - last.size;
     }
+    if let Some(top) = banded_header(page, rules, &bbox, start) {
+        bbox.y0 = top;
+    }
     let inside = if inner.is_empty() { &upper } else { &inner };
     let down = adjacent_rows(page, lower.iter(), inside, bbox.y1, x0, x1);
     if let Some(last) = down.last() {
@@ -576,6 +579,27 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
         return None;
     }
     Some(Region { bbox, weak })
+}
+
+/// The top of a header above `table` that is told apart by its color, with no
+/// rule around it: only one between a group name and the labels of its columns.
+fn banded_header(page: &PageWords, rules: &Rules, table: &Rect, inside: &[TableLine]) -> Option<f32> {
+    let size = inside.first()?.size;
+    let group = rules.horizontal.iter().rev().find(|r| {
+        let near = r.y1 < table.y0 && table.y0 - r.y1 <= size * 2.5;
+        near && r.x0 > table.x0 + size && r.x1 <= table.x1 + 3.0
+    })?;
+    let labels = lines_between(page, rules, group.x0, group.x1, group.y1, table.y0);
+    let [labels] = labels.as_slice() else { return None };
+    let names = lines_between(page, rules, group.x0, group.x1, group.y0 - size * 1.8, group.y0);
+    let [name] = names.as_slice() else { return None };
+    let center = (group.x0 + group.x1) * 0.5;
+    let centered = name.segments.len() == 1 && (name.segments[0].center() - center).abs() <= 3.0;
+    let top = name.y - name.size;
+    // Nothing else may be cut by the new top of the table.
+    let header = lines_between(page, rules, table.x0, table.x1, top, table.y0);
+    let fits = !header.iter().any(|l| leaves(page, l, table.x0, table.x1) || is_caption(page.words, l));
+    (centered && fits && labels.segments.len() >= 2 && shares_columns(labels, inside)).then_some(top)
 }
 
 /// Lines next to a rule that look like rows of its table, nearest first.
@@ -595,13 +619,16 @@ fn adjacent_rows<'l>(
         let reach = line.size * if rows.is_empty() { 2.2 } else { 1.7 };
         let close = (line.y - y).abs() <= reach.max(pitch);
         let wordy = |s: &Segment| s.words.len() >= 5 && s.width() > (x1 - x0) * 0.35;
+        // A long label is no sentence when all the rest are values.
+        let value = |s: &Segment| is_number(&s.text(page.words).replace(' ', ""));
+        let labelled = line.segments.len() >= 3 && line.segments[1..].iter().all(value);
         let is_row = line.segments.len() >= 2
             // A lone short label on top of a column whose label wraps.
             || (rows.first().is_some_and(|r| r.segments.len() >= 3)
                 && line.segments.iter().all(|s| s.width() <= (x1 - x0) * 0.25));
         if !close
             || !is_row
-            || line.segments.iter().any(wordy)
+            || (!labelled && line.segments.iter().any(wordy))
             || leaves(page, line, x0, x1)
             || is_caption(page.words, line)
         {

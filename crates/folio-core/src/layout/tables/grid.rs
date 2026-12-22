@@ -644,6 +644,11 @@ impl<'a> Grid<'a> {
                 && numbers * 2 >= segments.len()
                 && !self.counts_up(segments)
         };
+        if let Some(end) = self.banded_header(first).or_else(|| self.bold_header(first)) {
+            let mut body = vec![first[end..].to_vec()];
+            body.extend(bands[1..].iter().cloned());
+            return (first[..end].to_vec(), body);
+        }
         let numeric_rows = first.iter().filter(|&&l| is_data(l)).count();
         if bands.len() < 2 || numeric_rows >= 4 {
             // No rule under the header: it is the first line, or first row
@@ -681,6 +686,41 @@ impl<'a> Grid<'a> {
             next += 1;
         }
         (header, bands[next..].to_vec())
+    }
+
+    /// Lines of a header that only its color separates from the first row: the
+    /// labels under the rule of a group name, and then a row with its own label.
+    fn banded_header(&self, lines: &[usize]) -> Option<usize> {
+        let partial = |r: &&Rect| !self.is_full(r) && r.x0 > self.columns[0].x1;
+        let last = lines.last().map(|&l| self.lines[l].y)?;
+        let group = self.horizontal.iter().filter(partial).rfind(|r| r.y0 < last)?;
+        let named = lines.iter().any(|&l| {
+            let line = &self.lines[l];
+            let over = |s: &Segment| s.x0 >= group.x0 - 3.0 && s.x1 <= group.x1 + 3.0;
+            line.y < group.y0 && group.y0 - line.y <= line.size * 1.8 && line.segments.iter().any(over)
+        });
+        let below = |l: usize| self.lines[l].y > group.y1;
+        let labels = lines.iter().position(|&l| below(l) && self.lines[l].segments.len() >= 2)?;
+        let row = self.place(&self.lines[*lines.get(labels + 1)?]);
+        let own = self.place(&self.lines[lines[labels]]);
+        let value = |p: &Placed| is_number(&p.segment.text(self.words).replace(' ', ""));
+        let is_row = row.len() >= 3 && row[0].first == 0 && !value(&row[0]) && row[1..].iter().all(value);
+        (named && own[0].first > 0 && is_row).then_some(labels + 1)
+    }
+
+    /// Bold lines above rows of values that are not, with no rule between them.
+    fn bold_header(&self, lines: &[usize]) -> Option<usize> {
+        let bold = |l: usize| {
+            let mut words = self.lines[l].segments.iter().flat_map(|s| &s.words).map(|&w| &self.words[w].run);
+            words.all(|run| run.bold)
+        };
+        let end = lines.iter().position(|&l| !bold(l)).filter(|&end| end > 0)?;
+        let rows_have_values = lines[end..].iter().all(|&l| {
+            let row = self.place(&self.lines[l]);
+            let value = |p: &Placed| is_number(&p.segment.text(self.words).replace(' ', ""));
+            row.len() >= 3 && row[0].first == 0 && !value(&row[0]) && row[1..].iter().all(value)
+        });
+        rows_have_values.then_some(end)
     }
 
     /// Whether `top` is a line of group names with a rule under all of it, and
