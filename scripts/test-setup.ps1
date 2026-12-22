@@ -31,6 +31,7 @@ $EntryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B0020073
 $SetupFolder = Join-Path $env:LOCALAPPDATA 'Programs\FolioSetup'
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $InstallScript = Join-Path $RepoRoot 'install.ps1'
+$StoredScript = Join-Path $SetupFolder 'install.ps1'
 $Fixture = Join-Path $RepoRoot 'fixtures\en-figures.pdf'
 $WindowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $SilentArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
@@ -67,6 +68,11 @@ function Invoke-Program([string]$Path, [string]$LogName) {
     return $process.ExitCode
 }
 
+function Invoke-InstallScript([string]$Command) {
+    & $WindowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallScript $Command -Yes
+    Assert-Equal $LASTEXITCODE 0 "install.ps1 $Command exit code"
+}
+
 function Get-UninstallerPath {
     return (Get-ItemProperty -LiteralPath $EntryKey).UninstallString.Trim('"')
 }
@@ -88,6 +94,18 @@ function Assert-Uninstalled {
     Assert-True (-not (Test-Path -LiteralPath $EntryKey)) 'the uninstall entry is gone'
     Assert-True (-not (Test-Path -LiteralPath $SetupFolder)) "the setup program's own folder is gone"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefix 'current'))) 'current\ is gone'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefix 'versions'))) 'versions\ is gone'
+}
+
+# The uninstaller cannot remove Folio without its script: it must fail, keep the
+# entry and say how to recover.
+function Assert-UninstallNeedsRepair([string]$LogName) {
+    $code = Invoke-Program (Get-UninstallerPath) $LogName
+    Assert-True ($code -ne 0) "uninstalling without the script exits with a non-zero code ($code)"
+    Assert-True (Test-Path -LiteralPath $EntryKey) 'the entry is kept'
+    Assert-True (Test-Path -LiteralPath (Join-Path $prefix 'versions')) 'the files are kept'
+    $text = [IO.File]::ReadAllText((Join-Path $tempDir 'Folio-Uninstall.log'))
+    Assert-True ($text.Contains('Folio-Setup.exe')) 'the message says to run Folio-Setup.exe again'
 }
 
 function Assert-Installed {
@@ -115,7 +133,7 @@ if (@(Get-Process -Name 'folio-app' -ErrorAction SilentlyContinue).Count -gt 0) 
 $setupPath = (Resolve-Path -LiteralPath $Setup).ProviderPath
 
 $savedEnv = @{}
-foreach ($name in 'TEMP', 'TMP', 'FOLIO_PREFIX', 'FOLIO_ARCHIVE', 'FOLIO_SHA256SUMS', 'FOLIO_VERSION') {
+foreach ($name in 'TEMP', 'TMP', 'FOLIO_PREFIX', 'FOLIO_ARCHIVE', 'FOLIO_SHA256SUMS', 'FOLIO_VERSION', 'FOLIO_SKIP_DEPS') {
     $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -172,29 +190,64 @@ try {
     Assert-Equal (Invoke-Program $setupPath '3-reinstall.log') 0 'second install exit code'
     Assert-Installed
 
+    Write-Step 'Uninstall without the stored script'
+    $hiddenScript = "$StoredScript.hidden"
+    Move-Item -LiteralPath $StoredScript -Destination $hiddenScript
+    Assert-UninstallNeedsRepair '4-uninstall-no-script.log'
+    Assert-Installed
+    Move-Item -LiteralPath $hiddenScript -Destination $StoredScript
+
     Write-Step 'A failed uninstall'
     $lock = [IO.File]::Open((Join-Path $prefix 'current\LICENSE'), 'Open', 'Read', 'None')
     try {
-        $code = Invoke-Program (Get-UninstallerPath) '4-uninstall-fails.log'
+        $code = Invoke-Program (Get-UninstallerPath) '5-uninstall-fails.log'
     } finally {
         $lock.Dispose()
     }
     Assert-True ($code -ne 0) "a failed uninstall exits with a non-zero code ($code)"
     Assert-True (Test-Path -LiteralPath $EntryKey) 'a failed uninstall keeps the entry, to try again'
 
-    Write-Step 'Uninstall'
-    Assert-Equal (Invoke-Program $setupPath '5-install.log') 0 'install exit code'
-    Assert-Installed
+    Write-Step 'Try that uninstall again'
     Assert-Equal (Invoke-Program (Get-UninstallerPath) '6-uninstall.log') 0 'uninstall exit code'
     Assert-Uninstalled
 
-    Write-Step 'Uninstall after install.ps1 already removed Folio'
-    Assert-Equal (Invoke-Program $setupPath '7-install.log') 0 'install exit code'
+    # The engine was checked above; the rest is about files and the entry.
+    $env:FOLIO_SKIP_DEPS = '1'
+
+    Write-Step 'Upgrade an install made by install.ps1'
+    $oldVersion = $env:FOLIO_VERSION # install.ps1 does honour it
+    & (Join-Path $PSScriptRoot 'new-fake-archive.ps1') -Version $oldVersion -OutDir $workDir
+    $env:FOLIO_ARCHIVE = Join-Path $workDir "folio-$oldVersion-x86_64-pc-windows-msvc.zip"
+    Invoke-InstallScript 'install'
+    $env:FOLIO_ARCHIVE = $null
+    Assert-Equal ([IO.File]::ReadAllText((Join-Path $prefix 'current\VERSION')).Trim()) $oldVersion 'version installed by install.ps1'
+    Assert-True (-not (Test-Path -LiteralPath $EntryKey)) 'install.ps1 adds no uninstall entry'
+    Assert-Equal (Invoke-Program $setupPath '7-upgrade.log') 0 'upgrade exit code'
     Assert-Installed
-    & $WindowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallScript uninstall -Yes
-    Assert-Equal $LASTEXITCODE 0 'install.ps1 uninstall exit code'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefix "versions\$oldVersion"))) 'the old version is gone'
+
+    Write-Step 'Repair a half-removed install that lost the stored script'
+    # Not recursive: current\ is a junction, and versions\ has to stay.
+    [IO.Directory]::Delete((Join-Path $prefix 'current'), $false)
+    Remove-Item -LiteralPath $StoredScript
+    Assert-UninstallNeedsRepair '8-uninstall-no-script.log'
+    Assert-Equal (Invoke-Program $setupPath '9-repair.log') 0 'repair exit code'
+    Assert-Installed
+    Assert-True (Test-Path -LiteralPath $StoredScript) 'the stored script is back'
+
+    Write-Step 'Uninstall after install.ps1 already removed Folio'
+    Invoke-InstallScript 'uninstall'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefix 'current'))) 'install.ps1 removed current\'
-    Assert-Equal (Invoke-Program (Get-UninstallerPath) '8-uninstall.log') 0 'uninstall exit code'
+    Assert-True (Test-Path -LiteralPath $EntryKey) 'install.ps1 leaves the uninstall entry (docs/release.md)'
+    Assert-Equal (Invoke-Program (Get-UninstallerPath) '10-uninstall.log') 0 'uninstall exit code'
+    Assert-Uninstalled
+
+    Write-Step 'Uninstall when both Folio and the stored script are gone'
+    Assert-Equal (Invoke-Program $setupPath '11-install.log') 0 'install exit code'
+    Assert-Installed
+    Invoke-InstallScript 'uninstall'
+    Remove-Item -LiteralPath $StoredScript
+    Assert-Equal (Invoke-Program (Get-UninstallerPath) '12-uninstall.log') 0 'uninstall exit code'
     Assert-Uninstalled
 
     $succeeded = $true
@@ -202,13 +255,15 @@ try {
 } finally {
     if (-not $succeeded) {
         # Setup's own logs include the output of install.ps1.
-        foreach ($file in @(Get-ChildItem -LiteralPath $LogDir -Filter '*.log' | Sort-Object Name | Select-Object -Last 2)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $LogDir -Filter '*.log' | Sort-Object LastWriteTime | Select-Object -Last 2)) {
             Write-Host "`n===== $($file.Name) ====="
             Write-Host ([IO.File]::ReadAllText($file.FullName))
         }
         if (Test-Path -LiteralPath $EntryKey) {
             try {
-                $null = Invoke-Program (Get-UninstallerPath) '9-cleanup.log'
+                # A failed step may have taken the script the uninstaller needs.
+                Copy-Item -LiteralPath $InstallScript -Destination $StoredScript -Force
+                $null = Invoke-Program (Get-UninstallerPath) 'cleanup.log'
                 Wait-Uninstalled
             } catch {
                 Write-Host "Cleanup failed: $($_.Exception.Message)"
