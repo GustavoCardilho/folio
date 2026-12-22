@@ -90,6 +90,29 @@ impl Command {
             Command::Skill(a) => a.json,
         }
     }
+
+    /// Whether this invocation requests replacing an existing output file via
+    /// `--force` or `--overwrite`.
+    pub fn requests_replace(&self) -> bool {
+        match self {
+            Command::Convert(a) => a.overwrite,
+            Command::Merge(a) => a.force,
+            Command::Split(a) => a.force,
+            Command::Protect(a) => a.force,
+            Command::Unlock(a) => a.force,
+            Command::Rotate(a) => a.force,
+            Command::Organize(a) => a.force,
+            Command::Watermark(a) => a.force,
+            Command::Number(a) => a.force,
+            Command::Info(_)
+            | Command::Text(_)
+            | Command::Note(_)
+            | Command::Inspect(_)
+            | Command::App(_)
+            | Command::Automation(_)
+            | Command::Skill(_) => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -143,6 +166,12 @@ pub fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
 }
 
 pub fn run(command: Command) -> Result<(), CliError> {
+    if common::is_agent_session() && command.requests_replace() {
+        return Err(CliError::new(
+            "needs_user",
+            "agents cannot replace existing files with --force or --overwrite; choose another output name instead",
+        ));
+    }
     match command {
         Command::Convert(args) => convert::run(args),
         Command::Merge(args) => merge::run(args),
@@ -359,6 +388,10 @@ mod tests {
                 has_opt,
                 "option `--{long_opt}` documented for `folio-pdf {}` in SKILL.md does not exist in clap",
                 cmd_path.join(" ")
+            );
+            assert!(
+                long_opt != "force" && long_opt != "overwrite",
+                "SKILL.md must not instruct agents to pass --{long_opt} (refused under FOLIO_AGENT=1)"
             );
         }
     }

@@ -784,3 +784,267 @@ fn note_writes_safe_non_overwriting_markdown_with_frontmatter_and_paragraphs() {
     assert_eq!(path4.parent().unwrap(), vault.join("Notas"));
     assert_eq!(path4.file_name().unwrap(), "-resumo-diário.md");
 }
+
+#[test]
+fn agent_sessions_refuse_force_and_overwrite_and_all_commands_protect_existing_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let live_dir = dir.path().join("live");
+    let cfg_dir = dir.path().join("cfg");
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(&vault).unwrap();
+
+    let plain = dir.path().join("doc.pdf");
+    write_three_page_pdf(&plain);
+    let existing = dir.path().join("existing.pdf");
+    fs::write(&existing, b"original-user-bytes").unwrap();
+    let split_dir = dir.path().join("split_out");
+    fs::create_dir_all(&split_dir).unwrap();
+    let existing_split = split_dir.join("doc - página 1.pdf");
+    fs::write(&existing_split, b"original-split-bytes").unwrap();
+    let pw_file = dir.path().join("pw.txt");
+    fs::write(&pw_file, "senha1234\n").unwrap();
+
+    // 1. With FOLIO_AGENT=1, EVERY command with --force or --overwrite fails at once with
+    //    code `needs_user`, suggests choosing another output name, and touches nothing.
+    let agent_cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "convert",
+            vec![
+                "convert".into(),
+                plain.to_string_lossy().into(),
+                "--vault".into(),
+                vault.to_string_lossy().into(),
+                "--no-images".into(),
+                "--overwrite".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "merge",
+            vec![
+                "merge".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "split",
+            vec![
+                "split".into(),
+                plain.to_string_lossy().into(),
+                "--each-page".into(),
+                "--output".into(),
+                split_dir.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "protect",
+            vec![
+                "protect".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--password-file".into(),
+                pw_file.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "unlock",
+            vec![
+                "unlock".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--password-file".into(),
+                pw_file.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "rotate",
+            vec![
+                "rotate".into(),
+                plain.to_string_lossy().into(),
+                "--turn".into(),
+                "right".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "organize",
+            vec![
+                "organize".into(),
+                plain.to_string_lossy().into(),
+                "--pages".into(),
+                "1".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "watermark",
+            vec![
+                "watermark".into(),
+                plain.to_string_lossy().into(),
+                "--text".into(),
+                "TEST".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "number",
+            vec![
+                "number".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--force".into(),
+                "--json".into(),
+            ],
+        ),
+    ];
+
+    for (name, argv) in &agent_cases {
+        let out = folio_cmd(&live_dir, &cfg_dir)
+            .env("FOLIO_AGENT", "1")
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{name}: expected failure under FOLIO_AGENT=1");
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{name}: {j}");
+        assert_eq!(j["error"]["code"], "needs_user", "{name}: {j}");
+        assert!(
+            j["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("another output name"),
+            "{name}: unexpected message: {j}"
+        );
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"original-user-bytes");
+    assert_eq!(fs::read(&existing_split).unwrap(), b"original-split-bytes");
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+
+    // 2. Without --force, every PDF-writing command refuses an existing output with `already_exists`
+    //    and leaves the existing file untouched.
+    let no_force_cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "merge",
+            vec![
+                "merge".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "split",
+            vec![
+                "split".into(),
+                plain.to_string_lossy().into(),
+                "--each-page".into(),
+                "--output".into(),
+                split_dir.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "protect",
+            vec![
+                "protect".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--password-file".into(),
+                pw_file.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "unlock",
+            vec![
+                "unlock".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--password-file".into(),
+                pw_file.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "rotate",
+            vec![
+                "rotate".into(),
+                plain.to_string_lossy().into(),
+                "--turn".into(),
+                "right".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "organize",
+            vec![
+                "organize".into(),
+                plain.to_string_lossy().into(),
+                "--pages".into(),
+                "1".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "watermark",
+            vec![
+                "watermark".into(),
+                plain.to_string_lossy().into(),
+                "--text".into(),
+                "TEST".into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+        (
+            "number",
+            vec![
+                "number".into(),
+                plain.to_string_lossy().into(),
+                "--output".into(),
+                existing.to_string_lossy().into(),
+                "--json".into(),
+            ],
+        ),
+    ];
+
+    for (name, argv) in &no_force_cases {
+        let out = folio_cmd(&live_dir, &cfg_dir).args(argv).output().unwrap();
+        assert!(!out.status.success(), "{name}: expected failure when output exists");
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{name}: {j}");
+        assert_eq!(j["error"]["code"], "already_exists", "{name}: {j}");
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"original-user-bytes");
+    assert_eq!(fs::read(&existing_split).unwrap(), b"original-split-bytes");
+}

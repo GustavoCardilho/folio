@@ -167,6 +167,15 @@ pub fn map_tool_error(err: ToolError) -> CliError {
     CliError::new(code, err.to_string())
 }
 
+/// Whether the CLI is running inside an AI agent session (`FOLIO_AGENT` set to
+/// a truthy value, e.g. `1`).
+pub fn is_agent_session() -> bool {
+    std::env::var("FOLIO_AGENT").ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
+}
+
 /// Checks `!force && output.symlink_metadata().is_ok()` up front before doing work.
 pub fn check_not_exists(output: &Path, force: bool) -> Result<(), CliError> {
     if !force && output.symlink_metadata().is_ok() {
