@@ -71,61 +71,97 @@ export function sanitizePanelSizes(raw: Partial<PanelSizes> | undefined): PanelS
   };
 }
 
+/** Whether page, document and chat all fit side by side. */
+export function canCoexist(contentWidth: number): boolean {
+  if (!Number.isFinite(contentWidth) || contentWidth <= 0) return false;
+  return contentWidth >= MIN_PAGE_WIDTH + MIN_DOCUMENT_WIDTH + MIN_CHAT_WIDTH;
+}
+
+/** Below this, document and chat no longer fit next to each other either. */
+export const MIN_PAIR_WIDTH = 760;
+
+/** Sidebar widths and breakpoint of `components/ui/sidebar.tsx`, in pixels. */
+export const SIDEBAR_WIDTH = 256;
+export const SIDEBAR_ICON_WIDTH = 48;
+export const SIDEBAR_SHEET_BELOW = 768;
+
 /**
- * Whether both the document and chat columns can stay open at once without
- * pushing the main page column below `MIN_PAGE_WIDTH` (420px).
+ * - `columns`: everything that is open sits side by side.
+ * - `cover`: the document takes the page's place, next to the chat.
+ * - `single`: only the side column opened last shows; the other waits behind it.
  */
-export function canCoexist(containerWidth: number): boolean {
-  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return false;
-  return containerWidth >= MIN_PAGE_WIDTH + MIN_DOCUMENT_WIDTH + MIN_CHAT_WIDTH;
+export type WorkspaceMode = "columns" | "cover" | "single";
+
+export interface SidebarChoice {
+  /** What the user wants. */
+  open: boolean;
+  /** Changed by the user while Folio had it collapsed: leave it alone. */
+  pinned: boolean;
 }
 
-export function resolveOpenDocument(
-  state: PanelOpenState,
-  doc: PanelDocument,
-  containerWidth: number,
-): PanelOpenState {
-  const keepChat = state.chatOpen && canCoexist(containerWidth);
-  return {
-    document: doc,
-    chatOpen: keepChat,
-    lastOpened: "document",
-  };
-}
-
-export function resolveSetChatOpen(
-  state: PanelOpenState,
-  open: boolean,
-  containerWidth: number,
-): PanelOpenState {
-  if (!open) {
-    return {
-      document: state.document,
-      chatOpen: false,
-      lastOpened: state.document ? "document" : null,
-    };
-  }
-  const keepDocument = state.document !== null && canCoexist(containerWidth);
-  return {
-    document: keepDocument ? state.document : null,
-    chatOpen: true,
-    lastOpened: "chat",
-  };
+export interface Workspace {
+  mode: WorkspaceMode;
+  sidebarOpen: boolean;
+  /** Width right of the sidebar, once it settles. */
+  contentWidth: number;
 }
 
 /**
- * If the window shrinks while both side columns are open so the page can no
- * longer keep 420px, drop the older column and keep the most recently opened.
+ * Make room for document and chat together: first the sidebar shrinks to its
+ * icons, then the document covers the page, and only then one hides the other.
  */
-export function resolveWidthShrink(
+export function resolveWorkspace(
+  windowWidth: number,
+  sidebar: SidebarChoice,
+  hasDocument: boolean,
+  hasChat: boolean,
+): Workspace {
+  const widthWith = (open: boolean) =>
+    windowWidth < SIDEBAR_SHEET_BELOW
+      ? windowWidth
+      : windowWidth - (open ? SIDEBAR_WIDTH : SIDEBAR_ICON_WIDTH);
+  const wanted: Workspace = {
+    mode: "columns",
+    sidebarOpen: sidebar.open,
+    contentWidth: widthWith(sidebar.open),
+  };
+  if (!hasDocument || !hasChat || canCoexist(wanted.contentWidth)) return wanted;
+
+  const sidebarOpen = sidebar.open && sidebar.pinned;
+  const contentWidth = widthWith(sidebarOpen);
+  if (canCoexist(contentWidth)) return { mode: "columns", sidebarOpen, contentWidth };
+  if (contentWidth >= MIN_PAIR_WIDTH) return { mode: "cover", sidebarOpen, contentWidth };
+  return { ...wanted, mode: "single" };
+}
+
+/** The user toggled the sidebar. */
+export function resolveSidebarToggle(open: boolean, bothOpen: boolean): SidebarChoice {
+  return { open, pinned: bothOpen };
+}
+
+export function resolveOpenDocument(state: PanelOpenState, doc: PanelDocument): PanelOpenState {
+  return { ...state, document: doc, lastOpened: "document" };
+}
+
+export function resolveCloseDocument(state: PanelOpenState): PanelOpenState {
+  if (state.document === null) return state;
+  return { document: null, chatOpen: state.chatOpen, lastOpened: state.chatOpen ? "chat" : null };
+}
+
+export function resolveSetChatOpen(state: PanelOpenState, open: boolean): PanelOpenState {
+  if (open) return { ...state, chatOpen: true, lastOpened: "chat" };
+  return { ...state, chatOpen: false, lastOpened: state.document ? "document" : null };
+}
+
+/** What is on screen: in `single` mode the column opened last hides the other. */
+export function visiblePanels(
   state: PanelOpenState,
-  containerWidth: number,
-): PanelOpenState {
-  if (!state.document || !state.chatOpen || canCoexist(containerWidth)) return state;
-  if (state.lastOpened === "chat") {
-    return { document: null, chatOpen: true, lastOpened: "chat" };
-  }
-  return { document: state.document, chatOpen: false, lastOpened: "document" };
+  mode: WorkspaceMode,
+): { document: PanelDocument | null; chatOpen: boolean } {
+  if (mode !== "single") return { document: state.document, chatOpen: state.chatOpen };
+  return state.lastOpened === "chat"
+    ? { document: null, chatOpen: state.chatOpen }
+    : { document: state.document, chatOpen: false };
 }
 
 /**
@@ -137,6 +173,7 @@ export function computePanelLayout(
   hasDocument: boolean,
   hasChat: boolean,
   saved: PanelSizes,
+  mode: WorkspaceMode = "columns",
 ): ComputedPanelLayout {
   if (!hasDocument && !hasChat) {
     return {
@@ -146,6 +183,22 @@ export function computePanelLayout(
 
   const width = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 1024;
   const sizes = sanitizePanelSizes(saved);
+
+  // The page keeps its place in the group, without width, so it never unmounts.
+  if (mode === "cover" && hasDocument && hasChat) {
+    const minChat = roundPercent((MIN_CHAT_WIDTH / width) * 100);
+    const minDoc = roundPercent((MIN_DOCUMENT_WIDTH / width) * 100);
+    const chat = roundPercent(clamp(sizes.chat, minChat, 100 - minDoc));
+    return {
+      page: { defaultSize: 0, minSize: 0, maxSize: 0 },
+      document: {
+        defaultSize: roundPercent(100 - chat),
+        minSize: minDoc,
+        maxSize: roundPercent(100 - minChat),
+      },
+      chat: { defaultSize: chat, minSize: minChat, maxSize: roundPercent(100 - minDoc) },
+    };
+  }
 
   // Compute minimum percentages from pixel minimums, scaling down proportionally
   // if the container itself is narrower than the sum of minimums.

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   blur,
@@ -10,13 +11,13 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatProvider } from "@/folio/chat";
 import { FolioFeed } from "@/folio/FolioFeed";
-import { FolioProvider } from "@/folio/folio";
+import { FolioProvider, useFolio } from "@/folio/folio";
 import { LiveEventsProvider } from "@/folio/live";
 import { MascotButton } from "@/folio/MascotButton";
 import { HomePage } from "@/pages/HomePage";
 import { IntegrationsPage } from "@/pages/IntegrationsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
-import { PanelProvider } from "@/panel/panel";
+import { PanelProvider, usePanelHost } from "@/panel/panel";
 import { SidePanel } from "@/panel/SidePanel";
 import { PreferencesProvider } from "@/settings/preferences";
 import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
@@ -60,14 +61,27 @@ function AnimatedView() {
 }
 
 function Shell() {
+  const { view } = useNavigation();
+  const { sidebarOpen, setSidebarOpen } = usePanelHost();
+  const { dismissPageOffers } = useFolio();
+
+  // What Folio offered about one page means nothing on the next.
+  const lastView = useRef(view);
+  useEffect(() => {
+    if (lastView.current === view) return;
+    lastView.current = view;
+    dismissPageOffers();
+  }, [dismissPageOffers, view]);
+
   return (
-    <SidebarProvider>
+    <SidebarProvider open={sidebarOpen} onOpenChange={setSidebarOpen}>
       <AppSidebar />
       <SidebarInset className="relative h-svh overflow-hidden">
         <SidePanel>
           <div className="relative h-full overflow-hidden">
             <SidebarTrigger className="absolute top-3 left-3 z-20 text-muted-foreground" />
-            <div className="h-full overflow-y-auto">
+            {/* Scrolling to a control stops short of the mascot. */}
+            <div className="h-full scroll-pb-24 overflow-y-auto">
               <AnimatedView />
             </div>
             <FolioFeed variant="floating" />

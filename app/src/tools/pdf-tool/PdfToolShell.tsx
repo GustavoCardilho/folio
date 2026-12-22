@@ -68,9 +68,11 @@ export function PdfToolShell({
       {fileBar}
 
       {layout === "split-preview" && preview ? (
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-5">{children}</div>
-          <div className="flex min-w-0 flex-col gap-4">{preview}</div>
+        <div className="@container">
+          <div className="grid grid-cols-1 items-start gap-6 @2xl:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
+            <div className="flex min-w-0 flex-col gap-5">{children}</div>
+            <div className="flex min-w-0 flex-col gap-4">{preview}</div>
+          </div>
         </div>
       ) : (
         <div className="flex flex-col gap-5">{children}</div>

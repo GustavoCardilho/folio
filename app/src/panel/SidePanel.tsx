@@ -9,8 +9,16 @@ import {
 } from "react";
 import type { GroupImperativeHandle, Layout, LayoutChangedMeta } from "react-resizable-panels";
 
+import { ArrowLeft } from "lucide-react";
+
+import { registerDropZone } from "@/api";
+import { useNavigation } from "@/app/navigation";
+import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useAskFolio, useChatActions } from "@/folio/chat";
+import { documentKindForPath } from "@/folio/chat-logic";
+import { useFolio } from "@/folio/folio";
+import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
 import { NoteView } from "@/tools/markdown-reader/NoteView";
 import { useReader } from "@/tools/markdown-reader/reader";
@@ -23,7 +31,7 @@ import {
   popPanelNoteHistory,
   pushPanelNoteHistory,
 } from "./layout";
-import { usePanel, usePanelHost } from "./panel";
+import { usePanel, usePanelHost, type PanelDocument } from "./panel";
 
 /**
  * Renders a note inside the document side column with its own navigation
@@ -118,31 +126,56 @@ function PdfDocumentPanel({
  */
 export function SidePanel({ children }: { children: ReactNode }) {
   const { document, chatOpen, closeDocument, setChatOpen } = usePanel();
-  const { containerWidth, setContainerWidth } = usePanelHost();
+  const { mode, contentWidth } = usePanelHost();
+  const { view, pendingFiles } = useNavigation();
+  const { openDocument } = usePanel();
+  const { say, playSound } = useFolio();
   const { preferences, setPreference } = usePreferences();
 
-  const hostRef = useRef<HTMLDivElement>(null);
+  const documentRef = useRef<HTMLElement>(null);
   const groupRef = useRef<GroupImperativeHandle>(null);
 
   const hasDocument = document !== null;
   const hasChat = chatOpen;
 
-  // Measure the real SidebarInset width so layout rules account for sidebar state.
+  const covering = mode === "cover" && hasDocument && hasChat;
+
+  // Going somewhere shows it: a document over the page steps aside, unless it
+  // arrived together with the new page.
+  const place = `${view}#${pendingFiles?.seq ?? ""}`;
+  const lastRef = useRef<{ place: string; document: PanelDocument | null }>({ place, document });
   useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-    setContainerWidth(el.clientWidth);
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? el.clientWidth;
-      setContainerWidth(width);
+    const last = lastRef.current;
+    lastRef.current = { place, document };
+    // `pendingFiles` goes back to empty once the page took them.
+    const moved = last.place !== place && !last.place.startsWith(place);
+    if (covering && moved && last.document === document) closeDocument();
+  }, [closeDocument, covering, document, place]);
+
+  // The page under a document must not take what is dropped on the document.
+  useEffect(() => {
+    if (!covering) return;
+    return registerDropZone({
+      contains: (x, y) => {
+        const rect = documentRef.current?.getBoundingClientRect();
+        return !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      },
+      onDragStateChange: () => {},
+      onDrop: (paths) => {
+        const path = paths.find((p) => documentKindForPath(p) !== null);
+        if (!path) {
+          say({ tone: "info", text: "Aqui eu só abro PDFs e notas em Markdown." });
+          return;
+        }
+        playSound("drop");
+        openDocument({ kind: documentKindForPath(path)!, path });
+      },
     });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [setContainerWidth]);
+  }, [covering, openDocument, playSound, say]);
 
   const layout = useMemo(
-    () => computePanelLayout(containerWidth, hasDocument, hasChat, preferences.panelSizes),
-    [containerWidth, hasDocument, hasChat, preferences.panelSizes],
+    () => computePanelLayout(contentWidth, hasDocument, hasChat, preferences.panelSizes, mode),
+    [contentWidth, hasDocument, hasChat, mode, preferences.panelSizes],
   );
 
   // Apply persisted sizes once child panels have registered with the Group.
@@ -164,13 +197,19 @@ export function SidePanel({ children }: { children: ReactNode }) {
     ) {
       group.setLayout(target);
     }
-  }, [hasDocument, hasChat]);
+  }, [hasDocument, hasChat, mode, contentWidth]);
 
   const handleLayoutChanged = useCallback(
     (nextLayout: Layout, meta: LayoutChangedMeta) => {
       if (!meta.isUserInteraction) return;
       const source = meta.requestedLayout ?? nextLayout;
-      const updated = extractUpdatedSizes(preferences.panelSizes, source, hasDocument, hasChat);
+      const updated = extractUpdatedSizes(
+        preferences.panelSizes,
+        source,
+        // Covering the page is not a width the user picked for the document.
+        hasDocument && !covering,
+        hasChat,
+      );
       if (
         updated.document !== preferences.panelSizes.document ||
         updated.chat !== preferences.panelSizes.chat
@@ -178,7 +217,7 @@ export function SidePanel({ children }: { children: ReactNode }) {
         setPreference("panelSizes", updated);
       }
     },
-    [hasChat, hasDocument, preferences.panelSizes, setPreference],
+    [covering, hasChat, hasDocument, preferences.panelSizes, setPreference],
   );
 
   const handleDocumentKeyDown = useCallback(
@@ -202,7 +241,7 @@ export function SidePanel({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div ref={hostRef} className="h-full w-full overflow-hidden">
+    <div className="h-full w-full overflow-hidden">
       <ResizablePanelGroup
         id="folio-workspace"
         orientation="horizontal"
@@ -217,12 +256,24 @@ export function SidePanel({ children }: { children: ReactNode }) {
           maxSize={`${layout.page.maxSize}%`}
           className="min-w-0"
         >
-          {children}
+          {/* Hidden, not unmounted: the page keeps what the user was doing. */}
+          <div
+            inert={covering}
+            data-testid="page-column"
+            className={cn("h-full", covering && "invisible w-[420px]")}
+          >
+            {children}
+          </div>
         </ResizablePanel>
 
         {hasDocument && layout.document ? (
           <>
-            <ResizableHandle withHandle aria-label="Redimensionar painel do documento" />
+            <ResizableHandle
+              withHandle
+              disabled={covering}
+              className={cn(covering && "hidden")}
+              aria-label="Redimensionar painel do documento"
+            />
             <ResizablePanel
               id="document"
               defaultSize={`${layout.document.defaultSize}%`}
@@ -231,16 +282,36 @@ export function SidePanel({ children }: { children: ReactNode }) {
               className="min-w-0"
             >
               <aside
+                ref={documentRef}
                 aria-label="Painel do documento"
                 data-testid="document-panel-column"
                 onKeyDown={handleDocumentKeyDown}
-                className="h-full overflow-hidden bg-background"
+                className="flex h-full flex-col overflow-hidden bg-background"
               >
-                {document.kind === "note" ? (
-                  <NotePanel path={document.path} onClose={closeDocument} />
-                ) : (
-                  <PdfDocumentPanel path={document.path} page={document.page} onClose={closeDocument} />
-                )}
+                {covering ? (
+                  <div className="flex shrink-0 items-center border-b border-border/60 px-2 py-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid="back-to-page"
+                      onClick={() => {
+                        playSound("click");
+                        closeDocument();
+                      }}
+                    >
+                      <ArrowLeft className="size-4" aria-hidden="true" />
+                      Voltar para a página
+                    </Button>
+                  </div>
+                ) : null}
+                <div className="min-h-0 flex-1">
+                  {document.kind === "note" ? (
+                    <NotePanel path={document.path} onClose={closeDocument} />
+                  ) : (
+                    <PdfDocumentPanel path={document.path} page={document.page} onClose={closeDocument} />
+                  )}
+                </div>
               </aside>
             </ResizablePanel>
           </>

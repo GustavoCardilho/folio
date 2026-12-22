@@ -16,6 +16,7 @@ import { usePdfReader } from "@/tools/pdf-reader/reader";
 import { useConverter } from "@/tools/pdf-to-markdown/converter";
 import { findTool } from "@/tools/registry";
 import { useChatActions, useChatStatus } from "./chat";
+import { basenameOfPath } from "./chat-logic";
 import { useFolio } from "./folio";
 import {
   applyLiveJobEvent,
@@ -49,7 +50,7 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
  */
 export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
-  const { openDocument } = usePanel();
+  const { openDocument, chatAlone } = usePanel();
   const { openTool, hasUnsavedWork } = useNavigation();
   const { openNote, refreshLibrary } = useReader();
   const { openPdfInReader, refreshRecentFromPath } = usePdfReader();
@@ -107,6 +108,22 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const handleEvent = useCallback(
     (event: LiveEvent) => {
       if (event.type === "open") {
+        const kind = liveDocumentKind(event.path);
+        if (chatAlone && kind) {
+          // No room for both: the conversation stays and the document waits in a chip.
+          if (isRunning) {
+            recordChatJobOutputs([event.path]);
+          } else {
+            say({
+              tone: "info",
+              text: `${basenameOfPath(event.path)} está pronto para abrir.`,
+              actions: [
+                { label: kind === "pdf" ? "Ver PDF" : "Ler nota", onSelect: () => executeOpen(event) },
+              ],
+            });
+          }
+          return;
+        }
         executeOpen(event);
         return;
       }
@@ -120,6 +137,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
         } else {
           say({
             tone: "info",
+            pageOffer: true,
             text: `Quer ir para ${tool.name}? O que você começou nesta página vai se perder.`,
             actions: [
               {
@@ -159,8 +177,10 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
     },
     [
       executeOpen,
+      chatAlone,
       executeShow,
       hasUnsavedWork,
+      isRunning,
       playSound,
       recordChatJobOutputs,
       refreshLibrary,
