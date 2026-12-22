@@ -102,6 +102,11 @@ impl Triggers {
         self.batches.retain(|id, _| on.contains(id.as_str()));
     }
 
+    #[cfg(test)]
+    pub fn is_idle(&self) -> bool {
+        self.flows.is_empty()
+    }
+
     /// Notes one job event. Only the end of a job counts, and only once.
     pub fn on_job(&mut self, run: &str, job: &LivePayload, made: &MadeFiles, now_ms: u64) {
         let LivePayload::Job { origin, tool, phase, inputs, outputs, message, .. } = job else {
