@@ -33,8 +33,8 @@ impl From<Error> for Stop {
 
 pub(crate) type Step<T> = Result<T, Stop>;
 
-/// MuPDF may repair a damaged file in the middle of a read, which fails that
-/// read but not the next one.
+/// The read that runs into damage fails, but MuPDF keeps or repairs what it can,
+/// and the next one may succeed.
 fn retry<T>(read: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
     read().or_else(|_| read())
 }

@@ -91,7 +91,13 @@ pub(crate) fn open(path: &Path) -> Result<Source, PdfProblem> {
     if doc.needs_password().map_err(unreadable)? && !doc.authenticate("").map_err(unreadable)? {
         return Err(PdfProblem::Encrypted);
     }
-    match u32::try_from(doc.page_count().map_err(unreadable)?) {
+    // In a damaged file, the read that hits the damage fails and counts no pages,
+    // but keeps what could be saved: only the next read finds it.
+    let count = match doc.page_count() {
+        Ok(count) if count > 0 => count,
+        _ => doc.page_count().map_err(unreadable)?,
+    };
+    match u32::try_from(count) {
         Ok(pages) if pages > 0 => Ok(Source { doc, pages }),
         _ => Err(PdfProblem::Unreadable("the PDF has no pages".into())),
     }

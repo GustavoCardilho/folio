@@ -408,6 +408,56 @@ fn broken_references_become_null() {
 }
 
 #[test]
+fn reads_what_a_damaged_object_stream_still_holds() {
+    let case = Case::new();
+    let path = case.path("damaged.pdf");
+    // The page tree (2) is in a compressed stream that breaks right after it,
+    // where another object (6) should be.
+    let tree = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    let index = format!("2 0 6 {} ", tree.len() + 1);
+    let readable = format!("{index}{tree} ");
+    let size = readable.len() as u16;
+    // Deflate: one block stored as is, then a block of a type that does not exist.
+    let mut deflated = vec![0x78, 0x01, 0x00];
+    deflated.extend(size.to_le_bytes());
+    deflated.extend((!size).to_le_bytes());
+    deflated.extend(readable.bytes());
+    deflated.push(0x07);
+    let content: String = deflated.iter().map(|byte| format!("{byte:02X}")).chain([">".into()]).collect();
+    let objects = [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".to_string()),
+        (
+            4,
+            format!(
+                "<< /Type /ObjStm /N 2 /First {} /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\n\
+                 stream\n{content}\nendstream",
+                index.len(),
+                content.len()
+            ),
+        ),
+    ];
+    let mut data = "%PDF-1.7\n".to_string();
+    let mut rows = ["00 0000 00", "", "02 0004 00", "", "", "", "02 0004 01"].map(String::from);
+    for (num, object) in objects {
+        rows[num] = format!("01 {:04X} 00", data.len());
+        data += &format!("{num} 0 obj\n{object}\nendobj\n");
+    }
+    let xref = data.len();
+    rows[5] = format!("01 {xref:04X} 00");
+    let table = rows.join(" ") + ">";
+    data += &format!(
+        "5 0 obj\n<< /Type /XRef /Size 7 /W [1 2 1] /Root 1 0 R /Filter /ASCIIHexDecode /Length {} >>\n\
+         stream\n{table}\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n",
+        table.len()
+    );
+    fs::write(&path, data).unwrap();
+
+    assert_eq!(inspect(&path).pages, Some(1));
+    assert_eq!(case.merge(&[path]).0.pages, 1);
+}
+
+#[test]
 fn passwords_damage_and_missing_files_are_told_apart() {
     let case = Case::new();
     let good = case.simple("good.pdf");
