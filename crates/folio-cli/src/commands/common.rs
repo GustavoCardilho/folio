@@ -4,8 +4,10 @@
 use crate::commands::CliError;
 use clap::Args;
 use folio_pdf::{EditPhase, EditProgress, ToolError};
+use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Password input options shared by commands that open a PDF.
 ///
@@ -176,6 +178,162 @@ pub fn is_agent_session() -> bool {
     })
 }
 
+/// Under `FOLIO_AGENT=1`, refuses any output path that resolves (after following
+/// symlinks and `..` segments) into a hidden folder or file (any component
+/// starting with `.`) below the user's home directory, while still allowing
+/// temporary directories (including `%TEMP%` under `%USERPROFILE%` on Windows).
+pub fn check_agent_output_path(path: &Path) -> Result<(), CliError> {
+    if !is_agent_session() {
+        return Ok(());
+    }
+    let Some(home) = current_home_dir() else {
+        return Ok(());
+    };
+    let temp_dir = std::env::temp_dir();
+    if is_hidden_under_home(path, &home, Some(&temp_dir)) {
+        return Err(CliError::new(
+            "needs_user",
+            "agents cannot write into hidden folders under the home directory; choose a visible destination instead",
+        ));
+    }
+    Ok(())
+}
+
+fn current_home_dir() -> Option<PathBuf> {
+    let non_empty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        non_empty("USERPROFILE")
+            .or_else(|| {
+                let drive = non_empty("HOMEDRIVE")?;
+                let path = non_empty("HOMEPATH")?;
+                let mut combined = drive;
+                combined.push(path);
+                Some(combined)
+            })
+            .or_else(|| non_empty("HOME"))
+    } else {
+        non_empty("HOME")
+    }
+}
+
+fn is_hidden_under_home(target: &Path, home: &Path, temp_dir: Option<&Path>) -> bool {
+    let resolved_home = resolve_with_symlinks(home, 0);
+    let resolved_target = resolve_with_symlinks(target, 0);
+
+    let Some(rel_to_home) = strip_prefix_normalized(&resolved_target, &resolved_home) else {
+        return false;
+    };
+
+    // On Windows (or whenever TMPDIR lives inside $HOME), `tempfile::tempdir()`
+    // creates `.tmpXXXXXX` inside the OS temp directory under `$HOME`. Allow
+    // writes whose resolved target stays inside that temp directory, provided
+    // the temp directory itself does not live inside a hidden home folder.
+    if let Some(temp) = temp_dir {
+        let resolved_temp = resolve_with_symlinks(temp, 0);
+        if let Some(temp_rel_home) = strip_prefix_normalized(&resolved_temp, &resolved_home) {
+            if !temp_rel_home.is_empty()
+                && !temp_rel_home.iter().any(|c| component_is_hidden(c))
+                && strip_prefix_normalized(&resolved_target, &resolved_temp).is_some()
+            {
+                return false;
+            }
+        }
+    }
+
+    rel_to_home.iter().any(|c| component_is_hidden(c))
+}
+
+fn component_is_hidden(seg: &OsStr) -> bool {
+    seg.to_string_lossy().starts_with('.')
+}
+
+/// Resolves `path` to an absolute path following both live and dangling symlinks
+/// and `..` segments, without requiring leaf directories or files to exist yet.
+fn resolve_with_symlinks(path: &Path, depth: u8) -> PathBuf {
+    const MAX_SYMLINK_DEPTH: u8 = 16;
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => resolved.push(p.as_os_str()),
+            Component::RootDir => resolved.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if let Ok(canon) = fs::canonicalize(&resolved) {
+                    resolved = canon;
+                }
+                resolved.pop();
+            }
+            Component::Normal(seg) => {
+                resolved.push(seg);
+                if let Ok(canon) = fs::canonicalize(&resolved) {
+                    resolved = canon;
+                } else if depth < MAX_SYMLINK_DEPTH {
+                    if let Ok(link_target) = fs::read_link(&resolved) {
+                        let next = if link_target.is_absolute() {
+                            link_target
+                        } else {
+                            resolved
+                                .parent()
+                                .map(|p| p.join(&link_target))
+                                .unwrap_or(link_target)
+                        };
+                        resolved = resolve_with_symlinks(&next, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+    strip_windows_verbatim(resolved)
+}
+
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+fn strip_prefix_normalized<'a>(target: &'a Path, base: &Path) -> Option<Vec<&'a OsStr>> {
+    let target_comps: Vec<Component<'a>> = target.components().collect();
+    let base_comps: Vec<Component<'_>> = base.components().collect();
+    if target_comps.len() < base_comps.len() {
+        return None;
+    }
+    for (t, b) in target_comps.iter().zip(base_comps.iter()) {
+        if !components_equal(*t, *b) {
+            return None;
+        }
+    }
+    let mut rest = Vec::new();
+    for comp in &target_comps[base_comps.len()..] {
+        if let Component::Normal(seg) = comp {
+            rest.push(*seg);
+        }
+    }
+    Some(rest)
+}
+
+fn components_equal(a: Component<'_>, b: Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 /// Checks `!force && output.symlink_metadata().is_ok()` up front before doing work.
 pub fn check_not_exists(output: &Path, force: bool) -> Result<(), CliError> {
     if !force && output.symlink_metadata().is_ok() {
@@ -274,4 +432,90 @@ fn read_hidden_line() -> Result<String, CliError> {
         "io_error",
         "hidden password prompt is not supported on this platform; use --password-stdin or --password-file",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_under_home_blocks_dotdirs_and_allows_temp_and_visible_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let temp_inside_home = home.join("AppData/Local/Temp");
+        let hidden_claude = home.join(".claude");
+        let visible_docs = home.join("Documents");
+        fs::create_dir_all(&temp_inside_home).unwrap();
+        fs::create_dir_all(&hidden_claude).unwrap();
+        fs::create_dir_all(&visible_docs).unwrap();
+
+        // Hidden paths under home are blocked.
+        assert!(is_hidden_under_home(
+            &hidden_claude.join("out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+        assert!(is_hidden_under_home(
+            &home.join(".config/folio/out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+        assert!(is_hidden_under_home(
+            &visible_docs.join("../.claude/out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+        assert!(is_hidden_under_home(
+            &visible_docs.join(".git/out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+
+        // Visible paths under home and Windows-style temp dirs (`.tmpXXXXXX` inside
+        // `AppData/Local/Temp`) are allowed.
+        assert!(!is_hidden_under_home(
+            &visible_docs.join("report.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+        assert!(!is_hidden_under_home(
+            &temp_inside_home.join(".tmpAbCdEf/out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+        assert!(!is_hidden_under_home(
+            &dir.path().join("outside/.hidden/out.pdf"),
+            &home,
+            Some(&temp_inside_home)
+        ));
+
+        // Symlinks (including inside temp or visible dirs) pointing into hidden home dirs are blocked.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_in_docs = visible_docs.join("link");
+            symlink(&hidden_claude, &link_in_docs).unwrap();
+            assert!(is_hidden_under_home(
+                &link_in_docs.join("out.pdf"),
+                &home,
+                Some(&temp_inside_home)
+            ));
+
+            let link_in_temp = temp_inside_home.join("link_out");
+            symlink(&hidden_claude, &link_in_temp).unwrap();
+            assert!(is_hidden_under_home(
+                &link_in_temp.join("out.pdf"),
+                &home,
+                Some(&temp_inside_home)
+            ));
+
+            let dangling = visible_docs.join("dangling");
+            symlink(home.join(".ssh/newdir"), &dangling).unwrap();
+            assert!(is_hidden_under_home(
+                &dangling.join("out.pdf"),
+                &home,
+                Some(&temp_inside_home)
+            ));
+        }
+    }
 }

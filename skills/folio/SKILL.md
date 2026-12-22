@@ -27,8 +27,8 @@ Always pass `--json` when invoking `folio-pdf` so stdout contains one final JSON
 
 - `folio-pdf convert <input> [--vault <dir>] [--folder <name>] [--no-images] [--crossref] [--keep-alignment] [--jobs <n>] --json`
   Converts a single PDF or every PDF inside a directory into clean Markdown notes (using the configured destination unless `--vault`/`--folder` override it).
-- `folio-pdf note --title <title> --text <markdown> [--vault <dir>] [--folder <name>] --json`
-  Creates a new Markdown note in the destination folder without ever overwriting an existing note (repeat `--text` for multiple paragraphs). Use this whenever you need to save a summary or written result — it is the only way an agent writes text.
+- `folio-pdf note --title <title> --text <markdown> --json`
+  Creates a new Markdown note in the configured destination folder without ever overwriting an existing note (repeat `--text` for multiple paragraphs). Use this whenever you need to save a summary or written result — it is the only way an agent writes text.
 
 ### Organize and edit PDFs
 
@@ -94,4 +94,4 @@ When the Folio desktop app is open, `folio-pdf` automatically streams job progre
   - When the user wants to add a password to a PDF, send them to `folio-pdf app show protect-pdf <file> --json`.
 - **Never delete or replace files.** No Folio command deletes user files, and replacing existing files is refused inside agent sessions (`needs_user`). If an output file already exists, pick a new output name; the user can replace files directly in the Folio app.
 - **Triggers need human approval.** Always create triggers turned off via `folio-pdf automation add`, then let the user review and enable them in Folio. Never try to bypass the `FOLIO_AGENT=1` restriction on `automation enable` or `automation remove`.
-- **Stay within the user's request.** Only read or write files and folders involved in the current task.
+- **Stay within the user's request.** Only read or write files and folders involved in the current task. Agents write notes only to the configured destination and cannot write into hidden folders under the home directory (such as `~/.config` or `~/.claude`).

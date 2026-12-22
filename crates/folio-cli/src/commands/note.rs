@@ -1,7 +1,8 @@
-use crate::commands::{abs_path_string, print_json, CliError};
+use crate::commands::{abs_path_string, common, print_json, CliError};
 use clap::Args;
 use folio_cli::config;
 use folio_cli::live::LiveWriter;
+use folio_cli::note_safety;
 use folio_core::markdown::note_file_name;
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -39,10 +40,16 @@ struct NoteJsonOutput {
 }
 
 pub fn run(args: NoteArgs) -> Result<(), CliError> {
-    let title = args.title.trim();
-    if title.is_empty() {
+    if common::is_agent_session() && (args.vault.is_some() || args.folder.is_some()) {
+        return Err(CliError::new(
+            "needs_user",
+            "agents cannot override --vault or --folder on note; notes go to the configured destination",
+        ));
+    }
+    if args.title.trim().is_empty() {
         return Err(CliError::new("invalid_args", "--title cannot be empty"));
     }
+    let title = note_safety::clean_note_title(&args.title);
     let body = args.text.join("\n\n");
     if body.trim().is_empty() {
         return Err(CliError::new("invalid_args", "--text cannot be empty"));
@@ -61,6 +68,7 @@ pub fn run(args: NoteArgs) -> Result<(), CliError> {
         .unwrap_or_else(|| "Articles".into());
     validate_folder_segment(&folder)?;
     let note_dir = vault.join(&folder);
+    common::check_agent_output_path(&note_dir)?;
     fs::create_dir_all(&note_dir).map_err(|err| {
         CliError::new(
             "write_failed",
@@ -68,8 +76,8 @@ pub fn run(args: NoteArgs) -> Result<(), CliError> {
         )
     })?;
 
-    let stem = safe_note_stem(title);
-    let content = render_agent_note(title, &body);
+    let stem = safe_note_stem(&title);
+    let content = render_agent_note(&title, &body);
 
     let live = LiveWriter::new();
     live.job_started("note", Vec::new(), 1);
@@ -89,7 +97,7 @@ pub fn run(args: NoteArgs) -> Result<(), CliError> {
         print_json(&NoteJsonOutput {
             ok: true,
             path: path_abs,
-            title: title.to_string(),
+            title,
             bytes,
         })?;
     } else {
@@ -124,11 +132,12 @@ fn safe_note_stem(title: &str) -> String {
     } else {
         stem
     };
-    if is_windows_reserved(stem) {
+    let stem = if is_windows_reserved(stem) {
         format!("_{stem}")
     } else {
         stem.to_string()
-    }
+    };
+    note_safety::guard_note_stem(&stem)
 }
 
 fn is_windows_reserved(stem: &str) -> bool {
