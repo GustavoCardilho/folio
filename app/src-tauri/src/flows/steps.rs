@@ -715,13 +715,14 @@ impl StepRunner for RunSteps {
         meta.size_bytes = fs::metadata(path).ok().map(|m| m.len());
         match item.kind {
             ItemKind::Pdf => {
-                meta.pages = folio_pdf::inspect(path).pages;
+                // A condition cannot stop to ask for a password, and guessing
+                // would send the file the wrong way.
+                meta.pages = Some(pages_of(path, None).map_err(|err| match err {
+                    StepError::NeedsPassword { .. } => failed("encrypted", path.display()),
+                    err => err,
+                })?);
                 if self.reads_text {
-                    meta.text = Some(pdf_text(path, None, "").map_err(|err| match err {
-                        // A condition cannot stop to ask for a password.
-                        StepError::NeedsPassword { .. } => failed("encrypted", path.display()),
-                        err => err,
-                    })?);
+                    meta.text = Some(pdf_text(path, None, "")?);
                 }
             }
             ItemKind::Note if meta.text.is_none() => meta.text = fs::read_to_string(path).ok(),
