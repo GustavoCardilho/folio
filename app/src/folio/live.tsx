@@ -10,20 +10,20 @@ import {
 } from "react";
 
 import { useNavigation } from "@/app/navigation";
-import { useHasUnsavedWork } from "@/app/unsaved";
 import { usePanel } from "@/panel/panel";
 import { useReader } from "@/tools/markdown-reader/reader";
 import { usePdfReader } from "@/tools/pdf-reader/reader";
 import { useConverter } from "@/tools/pdf-to-markdown/converter";
 import { findTool } from "@/tools/registry";
-import { useChat } from "./chat";
-import { basenameOfPath } from "./chat-logic";
+import { useChatActions, useChatStatus } from "./chat";
 import { useFolio } from "./folio";
 import {
   applyLiveJobEvent,
+  isLiveJobRunning,
   liveDocumentKind,
   onLiveEvents,
   resolveLiveAction,
+  settleChatJobs,
   shouldRefreshFromLiveEvent,
   type LiveEvent,
   type LiveJobState,
@@ -41,8 +41,8 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 
 /**
  * Listens to backend `live-events` (design section 5):
- * - `open` and `show` act immediately unless the current page has unsaved work
- *   (in which case Folio offers them as an action bubble).
+ * - `open` acts at once in the side panel; `show` too, unless the page has work
+ *   that would be lost: then Folio offers it.
  * - `job` events from CLI/chat/automation appear as one updating card per run
  *   in Folio's feed; `origin: "app"` jobs are never announced twice.
  * - Completed jobs refresh the notes library, converter queue, and PDF recents.
@@ -50,22 +50,26 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { openDocument } = usePanel();
-  const { openTool } = useNavigation();
-  const hasUnsavedWork = useHasUnsavedWork();
+  const { openTool, hasUnsavedWork } = useNavigation();
   const { openNote, refreshLibrary } = useReader();
   const { openPdfInReader, refreshRecentFromPath } = usePdfReader();
   const { syncExternalConvert } = useConverter();
-  const { recordChatJobOutputs, setHasActiveLiveJob } = useChat();
+  const { recordChatJobOutputs, setHasActiveLiveJob } = useChatActions();
+  const { isRunning } = useChatStatus();
 
   const [liveJobs, setLiveJobs] = useState<LiveJobState[]>([]);
-  const hasUnsavedRef = useRef(hasUnsavedWork);
-  hasUnsavedRef.current = hasUnsavedWork;
 
   // Keep the mascot's "working" indicator in sync with external live jobs.
   useEffect(() => {
-    const active = liveJobs.some((j) => j.phase === "started" || j.phase === "progress");
-    setHasActiveLiveJob(active);
+    setHasActiveLiveJob(liveJobs.some(isLiveJobRunning));
   }, [liveJobs, setHasActiveLiveJob]);
+
+  // The agent's commands end with its turn; give their last events time to arrive.
+  useEffect(() => {
+    if (isRunning) return;
+    const timer = window.setTimeout(() => setLiveJobs((prev) => settleChatJobs(prev)), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [isRunning]);
 
   const executeOpen = useCallback(
     (event: LiveOpenEvent) => {
@@ -97,40 +101,26 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
     [openNote, openPdfInReader, openTool],
   );
 
+  /** Running jobs whose card was put away: only their result shows again. */
+  const dismissedRef = useRef(new Set<string>());
+
   const handleEvent = useCallback(
     (event: LiveEvent) => {
       if (event.type === "open") {
-        const kind = liveDocumentKind(event.path);
-        if (!kind) return;
-        const mode = resolveLiveAction(event, hasUnsavedRef.current);
-        if (mode === "execute") {
-          executeOpen(event);
-        } else {
-          const name = basenameOfPath(event.path);
-          say({
-            tone: "info",
-            text: `Pronto para abrir ${name} no painel.`,
-            actions: [
-              {
-                label: kind === "pdf" ? "Ver PDF" : "Ler nota",
-                onSelect: () => executeOpen(event),
-              },
-            ],
-          });
-        }
+        executeOpen(event);
         return;
       }
 
       if (event.type === "show") {
         const tool = findTool(event.tool);
         if (!tool) return;
-        const mode = resolveLiveAction(event, hasUnsavedRef.current);
+        const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
           executeShow(event);
         } else {
           say({
             tone: "info",
-            text: `Você tem alterações em andamento aqui. Quer ir para ${tool.name}?`,
+            text: `Quer ir para ${tool.name}? O que você começou nesta página vai se perder.`,
             actions: [
               {
                 label: `Abrir ${tool.name}`,
@@ -145,6 +135,9 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       if (event.type === "job") {
         // Update feed card (app-origin jobs are ignored inside applyLiveJobEvent).
         if (event.origin !== "app") {
+          const running = isLiveJobRunning(event);
+          if (running && dismissedRef.current.has(event.run)) return;
+          dismissedRef.current.delete(event.run);
           setLiveJobs((prev) => applyLiveJobEvent(prev, event));
           if (event.phase === "done") playSound("success");
           else if (event.phase === "failed") playSound("error");
@@ -167,6 +160,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
     [
       executeOpen,
       executeShow,
+      hasUnsavedWork,
       playSound,
       recordChatJobOutputs,
       refreshLibrary,
@@ -196,12 +190,14 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const dismissLiveJob = useCallback((run: string) => {
+    dismissedRef.current.add(run);
     setLiveJobs((prev) => prev.filter((j) => j.run !== run));
   }, []);
 
   const clearLiveJobs = useCallback(() => {
+    for (const job of liveJobs) dismissedRef.current.add(job.run);
     setLiveJobs([]);
-  }, []);
+  }, [liveJobs]);
 
   const value = useMemo<LiveEventsContextValue>(
     () => ({ liveJobs, dismissLiveJob, clearLiveJobs }),

@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { AnimateIcon } from "@animate-ui/react/icons";
-import { Lock, MessageCircle } from "lucide-react";
+import { Lock } from "lucide-react";
 
 import { claimFileDrops } from "@/api";
 import { useIncomingFiles, useNavigation } from "@/app/navigation";
-import { useUnsavedWork } from "@/app/unsaved";
 import { FileText } from "@/components/animate-ui/icons/file-text";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Layers } from "@/components/animate-ui/icons/layers";
 import { SuccessCard, type SuccessCardAction, type SuccessCardFact } from "@/components/SuccessCard";
-import { useChat } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { usePanel } from "@/panel/panel";
 import { isNotePath } from "@/tools/markdown-reader/links";
@@ -32,13 +30,10 @@ export function MergePdfPage() {
     revealOutput,
   } = useMerger();
   const { playSound } = useFolio();
-  const { askFolioWithFile } = useChat();
   const { openDocument } = usePanel();
   const { openTool } = useNavigation();
   const [isDragging, setIsDragging] = useState(false);
   const [focusEmptySeq, setFocusEmptySeq] = useState(0);
-
-  useUnsavedWork((rows.length > 0 && !lastResult) || isMerging);
 
   useIncomingFiles(MERGE_TOOL_ID, (files) => {
     void addPaths(files);
@@ -84,13 +79,6 @@ export function MergePdfPage() {
         onClick: () => {
           playSound("click");
           void revealOutput(lastResult.output);
-        },
-      },
-      {
-        label: "Perguntar ao Folio",
-        icon: MessageCircle,
-        onClick: () => {
-          askFolioWithFile(lastResult.output);
         },
       },
     ];

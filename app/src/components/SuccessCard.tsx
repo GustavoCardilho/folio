@@ -173,7 +173,7 @@ export function SuccessCard({
     .map((item) => (typeof item === "string" ? { value: item } : item))
     .filter((item) => item.value.trim().length > 0);
 
-  const extraActions = (secondaryActions ?? []).slice(0, 4);
+  const extraActions = (secondaryActions ?? []).slice(0, 3);
   const hasActions = Boolean(primaryAction || extraActions.length > 0);
 
   return (

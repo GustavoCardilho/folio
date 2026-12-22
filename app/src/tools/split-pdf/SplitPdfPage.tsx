@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { AnimateIcon } from "@animate-ui/react/icons";
-import { CircleAlert, FileText, Lock, MessageCircle } from "lucide-react";
+import { CircleAlert, FileText, MessageCircle } from "lucide-react";
 
 import {
   cancelPdfTool,
@@ -12,8 +12,7 @@ import {
   revealFile,
   splitPdf,
 } from "@/api";
-import { useIncomingFiles, useNavigation } from "@/app/navigation";
-import { useUnsavedWork } from "@/app/unsaved";
+import { useIncomingFiles, useNavigation, useWorkInProgress } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Layers } from "@/components/animate-ui/icons/layers";
 import { Scissors } from "@/components/animate-ui/icons/scissors";
@@ -24,7 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
-import { useChat } from "@/folio/chat";
+import { useAskFolio } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
 import { usePanel } from "@/panel/panel";
@@ -49,7 +48,6 @@ import type {
   SplitProgress,
   SplitReport,
 } from "@/tools/pdf-tool/types";
-import { findTool } from "@/tools/registry";
 import { addSpanToRangeText, buildThumbnailHighlights, togglePageInRangeText } from "./logic";
 
 export const SPLIT_TOOL_ID = "split-pdf";
@@ -75,7 +73,7 @@ type LoadState =
 /** Dividir PDF: live `plan_split` preview, plain Portuguese range errors and clickable thumbnails. */
 export function SplitPdfPage() {
   const { say, playSound } = useFolio();
-  const { askFolioWithFile } = useChat();
+  const askFolioWithFile = useAskFolio();
   const { openDocument } = usePanel();
   const { openTool } = useNavigation();
 
@@ -196,7 +194,7 @@ export function SplitPdfPage() {
     if (files[0]) void openFile(files[0]);
   });
 
-  useUnsavedWork((loadState.status !== "empty" && !result) || running);
+  useWorkInProgress((loadState.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void openFile(path), setIsDragging, running);
 
@@ -369,7 +367,6 @@ export function SplitPdfPage() {
     }
   };
 
-  const protectReady = findTool("protect-pdf")?.status === "ready";
 
   const renderSuccess = () => {
     if (!result) return null;
@@ -402,21 +399,13 @@ export function SplitPdfPage() {
           );
         },
       });
+    }
+    if (count === 1 && first) {
       secondaryActions.push({
         label: "Perguntar ao Folio",
         icon: MessageCircle,
         onClick: () => {
           askFolioWithFile(first.output);
-        },
-      });
-    }
-    if (count === 1 && first && protectReady) {
-      secondaryActions.push({
-        label: "Proteger com senha",
-        icon: Lock,
-        onClick: () => {
-          playSound("click");
-          openTool("protect-pdf", [first.output]);
         },
       });
     } else if (count > 1) {

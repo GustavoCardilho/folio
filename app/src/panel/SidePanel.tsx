@@ -10,7 +10,7 @@ import {
 import type { GroupImperativeHandle, Layout, LayoutChangedMeta } from "react-resizable-panels";
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { useChat } from "@/folio/chat";
+import { useAskFolio, useChatActions } from "@/folio/chat";
 import { usePreferences } from "@/settings/preferences";
 import { NoteView } from "@/tools/markdown-reader/NoteView";
 import { useReader } from "@/tools/markdown-reader/reader";
@@ -32,7 +32,7 @@ import { usePanel, usePanelHost } from "./panel";
  */
 function NotePanel({ path, onClose }: { path: string; onClose: () => void }) {
   const { openNote } = useReader();
-  const { askFolioWithFile } = useChat();
+  const askFolioWithFile = useAskFolio();
   const [history, setHistory] = useState<string[]>([path]);
 
   // Opening a new note from outside resets the panel's history stack.
@@ -84,7 +84,8 @@ function PdfDocumentPanel({
   onClose: () => void;
 }) {
   const { openPdfInReader } = usePdfReader();
-  const { askFolioWithFile } = useChat();
+  const { reportVisiblePage } = useChatActions();
+  const askFolioWithFile = useAskFolio();
 
   const expandFullScreen = useCallback(
     (currentPage: number) => {
@@ -104,6 +105,7 @@ function PdfDocumentPanel({
       initialPage={page}
       variant="panel"
       onAskFolio={askFolio}
+      onPageChange={reportVisiblePage}
       onExpandFullScreen={expandFullScreen}
       onClose={onClose}
     />

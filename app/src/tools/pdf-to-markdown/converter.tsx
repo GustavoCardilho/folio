@@ -23,9 +23,8 @@ import {
 } from "@/api";
 import { useConfig } from "@/app/config";
 import { toolView, useNavigation } from "@/app/navigation";
-import { useUnsavedWork } from "@/app/unsaved";
 import { useFolio, type FolioAction } from "@/folio/folio";
-import type { LiveJobEvent } from "@/folio/live-events";
+import { externalConvertRows, type LiveJobEvent } from "@/folio/live-events";
 import { usePanel } from "@/panel/panel";
 import { usePreferences } from "@/settings/preferences";
 import {
@@ -91,7 +90,7 @@ interface ConverterValue {
   /** Save a known destination path (such as `<Documents>/Folio`). */
   setDestinationPath: (vaultPath: string, folder?: string) => Promise<boolean>;
   saveFolder: (folder: string) => Promise<boolean>;
-  /** Mirror a CLI/chat live convert job into the visible converter queue. */
+  /** List what a conversion made outside the app produced, once it ends. */
   syncExternalConvert: (event: LiveJobEvent) => void;
 }
 
@@ -580,52 +579,11 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   }, [offerDropped, playSound, submitPaths]);
 
   const isExpanding = expandingCount > 0;
-  const hasActiveConversions = useMemo(
-    () => rows.some((r) => r.status === "queued" || r.status === "converting"),
-    [rows],
-  );
-  useUnsavedWork(view === CONVERTER_VIEW && (hasActiveConversions || isExpanding));
-
   const syncExternalConvert = useCallback((event: LiveJobEvent) => {
-    if (event.origin === "app" || event.tool !== "convert") return;
-    const sources = event.inputs.length > 0 ? event.inputs : event.outputs;
-    if (sources.length === 0) return;
-
-    setRows((prev) => {
-      const next = [...prev];
-      for (let i = 0; i < sources.length; i += 1) {
-        const source = sources[i];
-        const id = `live-${event.run}-${i}`;
-        const output = event.outputs[i] ?? (sources.length === 1 ? event.outputs[0] : null) ?? null;
-        const status: FileRow["status"] =
-          event.phase === "done"
-            ? "written"
-            : event.phase === "failed"
-              ? "error"
-              : i < event.done
-                ? "written"
-                : i === event.done
-                  ? "converting"
-                  : "queued";
-        const fileName = source.split(/[\\/]/).at(-1) || source;
-        const row: FileRow = {
-          id,
-          source,
-          fileName,
-          status,
-          note: status === "written" ? output : null,
-          title: null,
-          figures: null,
-          warnings: [],
-          error: status === "error" ? event.message : null,
-          skipReason: null,
-        };
-        const existing = next.findIndex((r) => r.id === id);
-        if (existing >= 0) next[existing] = { ...next[existing], ...row };
-        else next.unshift(row);
-      }
-      return next;
-    });
+    const finished = externalConvertRows(event);
+    if (finished.length === 0) return;
+    const ids = new Set(finished.map((row) => row.id));
+    setRows((prev) => [...finished, ...prev.filter((row) => !ids.has(row.id))]);
   }, []);
 
   const value = useMemo<ConverterValue>(

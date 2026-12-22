@@ -90,6 +90,8 @@ export interface PdfViewerProps {
   onOpenOther?: () => void;
   /** Panel mode: attach this PDF and open the Folio chat. */
   onAskFolio?: () => void;
+  /** The page in view, each time it changes. */
+  onPageChange?: (path: string, page: number) => void;
   /** Panel mode: promote the PDF to the full-page PDF reader at the current page. */
   onExpandFullScreen?: (currentPage: number) => void;
   /** Panel mode: close the side panel. */
@@ -258,6 +260,7 @@ export function PdfViewer({
   onBack,
   onOpenOther,
   onAskFolio,
+  onPageChange,
   onExpandFullScreen,
   onClose,
 }: PdfViewerProps) {
@@ -461,6 +464,11 @@ export function PdfViewer({
   }, [openState.status, outlineOpen]);
 
   const pages: readonly PageSize[] = openState.status === "ready" ? openState.info.pages : [];
+  const isReady = openState.status === "ready";
+  useEffect(() => {
+    if (isReady) onPageChange?.(path, currentPage);
+  }, [currentPage, isReady, onPageChange, path]);
+
   const outline: readonly OutlineItem[] = openState.status === "ready" ? openState.info.outline : [];
 
   const scaleForPage = useCallback(

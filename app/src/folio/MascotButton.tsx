@@ -10,7 +10,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { usePanel } from "@/panel/panel";
-import { useChat } from "./chat";
+import { useChatStatus } from "./chat";
 import { useFolio } from "./folio";
 import { Mascot } from "./Mascot";
 
@@ -29,7 +29,7 @@ const STATE_HINT: Record<string, string> = {
  */
 export function MascotButton() {
   const { chatOpen, setChatOpen } = usePanel();
-  const { mascotState, unreadReplies } = useChat();
+  const { mascotState, unreadReplies } = useChatStatus();
   const { playSound } = useFolio();
   const reduce = useShouldReduceMotion();
   const press = useTempoTransition(spring.press);

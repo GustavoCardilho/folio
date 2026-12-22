@@ -23,7 +23,7 @@ import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { usePanel } from "@/panel/panel";
-import { useChat } from "./chat";
+import { useAskFolio } from "./chat";
 import {
   autoDismissDelay,
   expressionForTone,
@@ -54,7 +54,7 @@ export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
   const { messages, dismiss, clear, playSound } = useFolio();
   const { liveJobs, dismissLiveJob, clearLiveJobs } = useLiveEvents();
   const { chatOpen, openDocument } = usePanel();
-  const { askFolioWithFile } = useChat();
+  const askFolioWithFile = useAskFolio();
   const [collapsed, setCollapsed] = useState(false);
   const [seenWhenCollapsed, setSeenWhenCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState(false);
@@ -402,7 +402,8 @@ function LiveJobCard({
 
   return (
     <div
-      role={isError ? "alert" : "status"}
+      role={isError ? "alert" : isProgress ? "group" : "status"}
+      aria-label={isProgress ? info.title : undefined}
       data-testid="live-job-card"
       data-run={job.run}
       data-phase={job.phase}
@@ -496,21 +497,22 @@ function LiveJobCard({
         </div>
       ) : null}
 
-      {!isProgress ? (
-        <button
-          type="button"
-          aria-label="Dispensar cartão"
-          onClick={() => onDismiss(job.run)}
-          className={cn(
-            "absolute top-2 right-2 grid size-5 place-items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-            isError
-              ? "text-destructive/75 hover:bg-destructive/10 hover:text-destructive"
+      {/* A command closed by force never says it ended, so any card can go. */}
+      <button
+        type="button"
+        aria-label="Dispensar cartão"
+        onClick={() => onDismiss(job.run)}
+        className={cn(
+          "absolute top-2 right-2 grid size-5 place-items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          isError
+            ? "text-destructive/75 hover:bg-destructive/10 hover:text-destructive"
+            : isProgress
+              ? "text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
               : "text-success-foreground/75 hover:bg-success-foreground/10 hover:text-success-foreground",
-          )}
-        >
-          <X className="size-3" />
-        </button>
-      ) : null}
+        )}
+      >
+        <X className="size-3" />
+      </button>
     </div>
   );
 }

@@ -35,14 +35,8 @@ import { openExternal, pickChatFiles, registerDropZone } from "@/api";
 import { useNavigation } from "@/app/navigation";
 import { X } from "@/components/animate-ui/icons/x";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentInfo, AgentState } from "@/folio/agent-api";
 import { useChat } from "@/folio/chat";
@@ -120,10 +114,7 @@ function CopyCommandButton({ command }: { command: string }) {
       size="xs"
       variant="outline"
       className="h-6 gap-1 rounded-md px-2 text-[11px]"
-      onClick={(e) => {
-        e.stopPropagation();
-        copy();
-      }}
+      onClick={copy}
     >
       {copied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
       {copied ? "Copiado" : "Copiar"}
@@ -147,6 +138,7 @@ function AgentPicker({
   disabled: boolean;
 }) {
   const { say } = useFolio();
+  const [open, setOpen] = useState(false);
   const current = agents.find((a) => a.id === selectedAgentId);
   const label =
     current?.name ??
@@ -165,8 +157,8 @@ function AgentPicker({
   };
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
@@ -180,12 +172,12 @@ function AgentPicker({
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72 p-1.5">
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label="Agente de IA">
         <div className="flex items-center justify-between px-2 py-1">
-          <DropdownMenuLabel className="p-0 text-xs text-muted-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             Agente de IA
-          </DropdownMenuLabel>
+          </span>
           <Button
             type="button"
             variant="ghost"
@@ -193,16 +185,13 @@ function AgentPicker({
             disabled={loading}
             data-testid="chat-agent-refresh"
             className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground"
-            onClick={(e) => {
-              e.preventDefault();
-              onRefresh();
-            }}
+            onClick={onRefresh}
           >
             <RefreshCw className={cn("size-3", loading && "animate-spin motion-reduce:animate-none")} />
             Atualizar
           </Button>
         </div>
-        <DropdownMenuSeparator />
+        <Separator className="my-1" />
 
         {agents.length === 0 ? (
           <div className="px-2 py-3 text-xs text-muted-foreground">
@@ -221,12 +210,15 @@ function AgentPicker({
                 data-agent-state={agent.state}
                 className="rounded-md"
               >
-                <DropdownMenuItem
+                <button
+                  type="button"
                   disabled={!selectable}
-                  onSelect={() => {
-                    if (selectable) onSelect(agent.id);
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setOpen(false);
+                    onSelect(agent.id);
                   }}
-                  className="flex items-center justify-between gap-2 py-1.5"
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none enabled:hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 disabled:text-muted-foreground"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -246,7 +238,7 @@ function AgentPicker({
                     </span>
                     {isSelected ? <Check className="size-3.5 text-primary" /> : null}
                   </div>
-                </DropdownMenuItem>
+                </button>
 
                 {agent.state === "signed_out" ? (
                   <div className="mx-1.5 mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-[11px]">
@@ -262,7 +254,7 @@ function AgentPicker({
                   <div className="mx-1.5 mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-[11px]">
                     <div className="min-w-0">
                       <span className="block text-muted-foreground">Como instalar:</span>
-                      <span className="block truncate font-mono text-foreground" title={agent.installHint}>
+                      <span className="block font-mono break-words text-foreground">
                         {agent.installHint}
                       </span>
                     </div>
@@ -272,10 +264,7 @@ function AgentPicker({
                         size="xs"
                         variant="outline"
                         className="h-6 gap-1 px-2 text-[11px]"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openInstallUrl(agent.installHint);
-                        }}
+                        onClick={() => openInstallUrl(agent.installHint)}
                       >
                         <ExternalLink className="size-3" />
                         Site
@@ -295,8 +284,8 @@ function AgentPicker({
             );
           })
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -313,13 +302,19 @@ function HistoryMenu({
   onDelete: (id: string) => void;
   onClearAll: () => void;
 }) {
-  const nonEmptyCount = chats.filter((c) => c.messages.length > 0).length;
+  const [open, setOpenState] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const saved = chats.filter((c) => c.messages.length > 0);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    setConfirming(false);
+  };
 
   return (
-    <DropdownMenu>
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
+          <PopoverTrigger asChild>
             <Button
               type="button"
               variant="ghost"
@@ -330,36 +325,45 @@ function HistoryMenu({
             >
               <History className="size-4" />
             </Button>
-          </DropdownMenuTrigger>
+          </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">Conversas recentes ({chats.length})</TooltipContent>
+        <TooltipContent side="bottom">Conversas recentes ({saved.length})</TooltipContent>
       </Tooltip>
 
-      <DropdownMenuContent align="end" className="w-72 p-1.5">
+      <PopoverContent align="end" aria-label="Últimas conversas">
         <div className="flex items-center justify-between px-2 py-1">
-          <DropdownMenuLabel className="p-0 text-xs text-muted-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             Últimas conversas
-          </DropdownMenuLabel>
-          {nonEmptyCount > 0 || chats.length > 1 ? (
+          </span>
+          {saved.length > 0 ? (
             <Button
               type="button"
               variant="ghost"
               size="xs"
               data-testid="chat-clear-all"
               className="h-6 px-1.5 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-              onClick={(e) => {
-                e.preventDefault();
+              onClick={() => {
+                if (!confirming) {
+                  setConfirming(true);
+                  return;
+                }
+                setOpen(false);
                 onClearAll();
               }}
             >
-              Limpar tudo
+              {confirming ? "Apagar todas mesmo?" : "Limpar tudo"}
             </Button>
           ) : null}
         </div>
-        <DropdownMenuSeparator />
+        <Separator className="my-1" />
 
         <div className="max-h-72 overflow-y-auto">
-          {chats.map((chat) => {
+          {saved.length === 0 ? (
+            <p className="px-2 py-3 text-xs text-muted-foreground">
+              Suas conversas vão aparecer aqui.
+            </p>
+          ) : null}
+          {saved.map((chat) => {
             const active = chat.id === activeChatId;
             return (
               <div
@@ -369,15 +373,20 @@ function HistoryMenu({
                   active && "bg-accent/70",
                 )}
               >
-                <DropdownMenuItem
-                  onSelect={() => onSwitch(chat.id)}
-                  className="min-w-0 flex-1 flex-col items-start gap-0.5 py-1.5"
+                <button
+                  type="button"
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => {
+                    setOpen(false);
+                    onSwitch(chat.id);
+                  }}
+                  className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <span className="w-full truncate text-xs font-medium">{chat.title}</span>
                   <span className="text-[11px] text-muted-foreground">
                     {AGENT_DISPLAY_NAMES[chat.agent]} · {formatRelativeTime(chat.updatedAt)}
                   </span>
-                </DropdownMenuItem>
+                </button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -385,10 +394,7 @@ function HistoryMenu({
                   aria-label={`Apagar conversa ${chat.title}`}
                   data-testid={`delete-chat-${chat.id}`}
                   className="shrink-0 text-muted-foreground opacity-60 hover:text-destructive group-hover:opacity-100"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(chat.id);
-                  }}
+                  onClick={() => onDelete(chat.id)}
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -396,8 +402,8 @@ function HistoryMenu({
             );
           })}
         </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -464,7 +470,7 @@ function DocumentChips({
 const MessageRow = memo(function MessageRow({
   message,
   agents,
-  currentAgent,
+  canRetry,
   onOpenDocument,
   onSwitchAgent,
   onRefreshAgents,
@@ -472,11 +478,12 @@ const MessageRow = memo(function MessageRow({
 }: {
   message: ChatMessage;
   agents: AgentInfo[];
-  currentAgent: AgentInfo | undefined;
+  /** Only the last answer can be asked again. */
+  canRetry: boolean;
   onOpenDocument: (doc: { kind: "pdf" | "note"; path: string }) => void;
   onSwitchAgent: (id: AgentInfo["id"]) => void;
   onRefreshAgents: () => void;
-  onRetry?: () => void;
+  onRetry: (messageId: string) => void;
 }) {
   const { say } = useFolio();
   const [showDetail, setShowDetail] = useState(false);
@@ -538,9 +545,15 @@ const MessageRow = memo(function MessageRow({
   }
 
   // Assistant message
+  const answeredBy = message.agent
+    ? (agents.find((a) => a.id === message.agent) ?? {
+        id: message.agent,
+        name: AGENT_DISPLAY_NAMES[message.agent],
+      })
+    : undefined;
   const readyAlternatives = useMemo(
-    () => agents.filter((a) => a.state === "ready" && a.id !== currentAgent?.id),
-    [agents, currentAgent?.id],
+    () => agents.filter((a) => a.state === "ready" && a.id !== message.agent),
+    [agents, message.agent],
   );
 
   const docChips = useMemo(() => {
@@ -552,16 +565,17 @@ const MessageRow = memo(function MessageRow({
       seen.add(output);
       combined.push({ path: output, kind, name: basenameOfPath(output) });
     }
-    for (const extracted of extractDocumentPaths(message.text)) {
+    // Paths in an answer still being written are read once, when it ends.
+    for (const extracted of message.streaming ? [] : extractDocumentPaths(message.text)) {
       if (seen.has(extracted.path)) continue;
       seen.add(extracted.path);
       combined.push(extracted);
     }
     return combined;
-  }, [message.outputs, message.text]);
+  }, [message.outputs, message.streaming, message.text]);
 
   const errorCopy = message.error
-    ? formatAgentError(message.error.code, message.error.detail, currentAgent, readyAlternatives)
+    ? formatAgentError(message.error.code, message.error.detail, answeredBy, readyAlternatives)
     : null;
 
   return (
@@ -591,10 +605,26 @@ const MessageRow = memo(function MessageRow({
           >
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             <p className="text-pretty">
-              O Folio barrou uma ação que não é permitida por segurança. Se quiser mexer em outro
-              arquivo ou usar senhas, me diga que eu abro a ferramenta certa para você.
+              Parei aqui: o agente tentou fazer algo que eu não permito. Peça de outro jeito ou
+              faça direto na ferramenta.
             </p>
           </div>
+        ) : null}
+
+        {!message.streaming &&
+        !message.error &&
+        !message.denied &&
+        (message.stopped || !message.text.trim()) ? (
+          <p
+            data-testid="chat-stopped-notice"
+            className={cn("text-xs text-muted-foreground", message.text.trim() && "mt-2")}
+          >
+            {message.stopped
+              ? "Você parou esta resposta."
+              : docChips.length > 0
+                ? "Pronto!"
+                : "O agente terminou sem escrever uma resposta."}
+          </p>
         ) : null}
 
         {errorCopy ? (
@@ -642,7 +672,7 @@ const MessageRow = memo(function MessageRow({
             ) : null}
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {readyAlternatives.map((alt) => (
+              {(canRetry ? readyAlternatives : []).map((alt) => (
                 <Button
                   key={alt.id}
                   type="button"
@@ -666,13 +696,13 @@ const MessageRow = memo(function MessageRow({
                   Atualizar
                 </Button>
               ) : null}
-              {onRetry ? (
+              {canRetry ? (
                 <Button
                   type="button"
                   size="xs"
                   variant="ghost"
                   className="h-6 px-2 text-[11px]"
-                  onClick={onRetry}
+                  onClick={() => onRetry(message.id)}
                 >
                   Tentar de novo
                 </Button>
@@ -716,7 +746,6 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     loadingAgents,
     refreshAgents,
     selectedAgentId,
-    selectedAgent,
     selectAgent,
     chats,
     activeChat,
@@ -739,6 +768,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     focusComposerSeq,
     sendMessage,
     stopTurn,
+    retryMessage,
   } = useChat();
   const { openDocument: openInPanel } = usePanel();
   const { view } = useNavigation();
@@ -833,9 +863,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      if (!isRunning && draft.trim() && selectedAgentId) {
-        void handleSend();
-      }
+      if (canSend) void handleSend();
     }
   };
 
@@ -873,7 +901,8 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     setIsDragging(false);
     const paths: string[] = [];
     for (const file of Array.from(e.dataTransfer.files)) {
-      const maybePath = (file as File & { path?: string }).path || file.name;
+      // A browser hides the real path: a bare name would point nowhere.
+      const maybePath = (file as File & { path?: string }).path;
       if (maybePath) paths.push(maybePath);
     }
     if (paths.length === 0) {
@@ -894,11 +923,40 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     [attachments, openDocument, openDocumentIncluded],
   );
 
-  const canSend =
-    !isRunning &&
-    draft.trim().length > 0 &&
-    Boolean(selectedAgentId) &&
-    (selectedAgent ? selectedAgent.state === "ready" || selectedAgent.state === "unknown" : true);
+  // An agent that is not ready still answers: with what is missing and how to fix it.
+  const canSend = !isRunning && draft.trim().length > 0 && Boolean(selectedAgentId);
+
+  // Stable, so a streamed word redraws its own message and nothing else.
+  const retryRef = useRef(retryMessage);
+  retryRef.current = retryMessage;
+  const handleOpenDocument = useCallback(
+    (doc: { kind: "pdf" | "note"; path: string }) => {
+      playSound("click");
+      openInPanel(doc);
+    },
+    [openInPanel, playSound],
+  );
+  const handleSwitchAgent = useCallback(
+    (id: AgentInfo["id"]) => {
+      playSound("click");
+      selectAgent(id);
+      textareaRef.current?.focus({ preventScroll: true });
+    },
+    [playSound, selectAgent],
+  );
+  const handleRefreshAgents = useCallback(() => {
+    playSound("click");
+    void refreshAgents();
+  }, [playSound, refreshAgents]);
+  const handleRetry = useCallback(
+    (messageId: string) => {
+      playSound("click");
+      isAtBottomRef.current = true;
+      retryRef.current(messageId);
+    },
+    [playSound],
+  );
+  const lastAnswerId = activeChat.messages.filter((m) => m.role === "assistant").at(-1)?.id;
 
   const isEmpty = activeChat.messages.length === 0;
 
@@ -922,14 +980,8 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
           agents={agents}
           loading={loadingAgents}
           selectedAgentId={selectedAgentId}
-          onSelect={(id) => {
-            playSound("click");
-            selectAgent(id);
-          }}
-          onRefresh={() => {
-            playSound("click");
-            void refreshAgents();
-          }}
+          onSelect={handleSwitchAgent}
+          onRefresh={handleRefreshAgents}
           disabled={isRunning}
         />
 
@@ -1082,41 +1134,19 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
               ) : null}
             </div>
           ) : (
-            <div className="flex flex-col gap-3" role="log" aria-live="polite" aria-relevant="additions">
-              {activeChat.messages.map((msg, idx) => {
-                const prevUser =
-                  msg.role === "assistant" && idx > 0 && activeChat.messages[idx - 1]?.role === "user"
-                    ? activeChat.messages[idx - 1]
-                    : null;
-                return (
-                  <MessageRow
-                    key={msg.id}
-                    message={msg}
-                    agents={agents}
-                    currentAgent={selectedAgent}
-                    onOpenDocument={(doc) => {
-                      playSound("click");
-                      openInPanel(doc);
-                    }}
-                    onSwitchAgent={(id) => {
-                      playSound("click");
-                      selectAgent(id);
-                    }}
-                    onRefreshAgents={() => {
-                      playSound("click");
-                      void refreshAgents();
-                    }}
-                    onRetry={
-                      prevUser && !isRunning
-                        ? () => {
-                            playSound("click");
-                            void handleSend(prevUser.text);
-                          }
-                        : undefined
-                    }
-                  />
-                );
-              })}
+            <div className="flex flex-col gap-3" role="log" aria-label="Conversa" aria-busy={isRunning}>
+              {activeChat.messages.map((msg) => (
+                <MessageRow
+                  key={msg.id}
+                  message={msg}
+                  agents={agents}
+                  canRetry={!isRunning && msg.id === lastAnswerId}
+                  onOpenDocument={handleOpenDocument}
+                  onSwitchAgent={handleSwitchAgent}
+                  onRefreshAgents={handleRefreshAgents}
+                  onRetry={handleRetry}
+                />
+              ))}
             </div>
           )}
         </div>

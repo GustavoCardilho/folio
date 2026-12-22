@@ -30,7 +30,7 @@ import { X } from "@/components/animate-ui/icons/x";
 import { SuccessCard, type SuccessCardAction } from "@/components/SuccessCard";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { useChat } from "@/folio/chat";
+import { useAskFolio } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
@@ -367,7 +367,7 @@ export function Queue() {
   const { config } = useConfig();
   const { preferences } = usePreferences();
   const { playSound } = useFolio();
-  const { askFolioWithFile } = useChat();
+  const askFolioWithFile = useAskFolio();
 
   const fade = useTempoTransition(transition.fade);
   const enter = useTempoTransition(spring.entrance);

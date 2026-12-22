@@ -3,14 +3,12 @@ import { AnimateIcon } from "@animate-ui/react/icons";
 import { CheckCircle2, CircleAlert, FileText, MessageCircle } from "lucide-react";
 
 import { inspectPdf, pickSavePdfPath, revealFile, unlockPdf } from "@/api";
-import { useIncomingFiles, useNavigation } from "@/app/navigation";
-import { useUnsavedWork } from "@/app/unsaved";
+import { useIncomingFiles, useWorkInProgress } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
-import { Layers } from "@/components/animate-ui/icons/layers";
 import { LockOpen } from "@/components/animate-ui/icons/lock-open";
 import { SuccessCard, type SuccessCardAction, type SuccessCardFact } from "@/components/SuccessCard";
 import { Button } from "@/components/ui/button";
-import { useChat } from "@/folio/chat";
+import { useAskFolio } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { usePanel } from "@/panel/panel";
 import { copy as mergeCopy, formatBytes } from "@/tools/merge-pdf/copy";
@@ -48,9 +46,8 @@ type UnlockState =
  */
 export function UnlockPdfPage() {
   const { say, playSound } = useFolio();
-  const { askFolioWithFile } = useChat();
+  const askFolioWithFile = useAskFolio();
   const { openDocument } = usePanel();
-  const { openTool } = useNavigation();
 
   const [state, setState] = useState<UnlockState>({ status: "empty" });
   const [isDragging, setIsDragging] = useState(false);
@@ -101,7 +98,7 @@ export function UnlockPdfPage() {
     if (files[0]) void loadFile(files[0]);
   });
 
-  useUnsavedWork((state.status !== "empty" && !result) || running);
+  useWorkInProgress((state.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void loadFile(path), setIsDragging, running);
 
@@ -239,14 +236,6 @@ export function UnlockPdfPage() {
         icon: MessageCircle,
         onClick: () => {
           askFolioWithFile(result.output);
-        },
-      },
-      {
-        label: "Mesclar PDFs",
-        icon: Layers,
-        onClick: () => {
-          playSound("click");
-          openTool("merge-pdf", [result.output]);
         },
       },
       {

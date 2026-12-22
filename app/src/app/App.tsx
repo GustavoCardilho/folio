@@ -28,7 +28,6 @@ import { findTool } from "@/tools/registry";
 import { AppSidebar } from "./AppSidebar";
 import { ConfigProvider } from "./config";
 import { NavigationProvider, useNavigation, type ViewId } from "./navigation";
-import { UnsavedWorkProvider } from "./unsaved";
 
 function ViewContent({ view }: { view: ViewId }) {
   if (view === "home") return <HomePage />;
@@ -86,27 +85,25 @@ export function App() {
       <PreferencesProvider>
         <FolioProvider>
           <ConfigProvider>
-            <UnsavedWorkProvider>
-              <NavigationProvider>
-                <PanelProvider>
-                  <ReaderProvider>
-                    <PdfReaderProvider>
-                      <MergerProvider>
-                        <ConverterProvider>
-                          <ChatProvider>
-                            <LiveEventsProvider>
-                              <TooltipProvider delayDuration={300}>
-                                <Shell />
-                              </TooltipProvider>
-                            </LiveEventsProvider>
-                          </ChatProvider>
-                        </ConverterProvider>
-                      </MergerProvider>
-                    </PdfReaderProvider>
-                  </ReaderProvider>
-                </PanelProvider>
-              </NavigationProvider>
-            </UnsavedWorkProvider>
+            <NavigationProvider>
+              <PanelProvider>
+                <ReaderProvider>
+                  <PdfReaderProvider>
+                    <MergerProvider>
+                      <ConverterProvider>
+                        <ChatProvider>
+                          <LiveEventsProvider>
+                            <TooltipProvider delayDuration={300}>
+                              <Shell />
+                            </TooltipProvider>
+                          </LiveEventsProvider>
+                        </ChatProvider>
+                      </ConverterProvider>
+                    </MergerProvider>
+                  </PdfReaderProvider>
+                </ReaderProvider>
+              </PanelProvider>
+            </NavigationProvider>
           </ConfigProvider>
         </FolioProvider>
       </PreferencesProvider>

@@ -7,6 +7,7 @@ import { useIncomingFiles } from "@/app/navigation";
 import { BookOpen } from "@/components/animate-ui/icons/book-open";
 import { X } from "@/components/animate-ui/icons/x";
 import { Button } from "@/components/ui/button";
+import { useChatActions } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { copy as mergeCopy } from "@/tools/merge-pdf/copy";
 import { PdfDropZone, usePdfFileDrop } from "@/tools/pdf-tool/PdfFilePicker";
@@ -16,6 +17,7 @@ import { PDF_READER_TOOL_ID, usePdfReader } from "./reader";
 /** Full-page Leitor de PDF: recents/open/drop screen or the active `PdfViewer`. */
 export function PdfReaderPage() {
   const { active, recents, setActivePdf, closePdf, removeRecent, clearRecents } = usePdfReader();
+  const { reportVisiblePage } = useChatActions();
   const { say, playSound } = useFolio();
   const [isDragging, setIsDragging] = useState(false);
 
@@ -51,6 +53,7 @@ export function PdfReaderPage() {
           path={active.path}
           initialPage={active.page}
           variant="page"
+          onPageChange={reportVisiblePage}
           onBack={closePdf}
           onOpenOther={() => void handleOpenOther()}
         />

@@ -20,7 +20,7 @@ import {
   agentSend,
   agentStop,
   onAgentEvent,
-  type AgentContext,
+  type AgentEvent,
   type AgentId,
   type AgentInfo,
   type OpenDocumentContext,
@@ -29,15 +29,19 @@ import {
   AGENT_DISPLAY_NAMES,
   CHAT_HISTORY_STORAGE_KEY,
   CHAT_PRIVACY_SEEN_KEY,
+  basenameOfPath,
   applyAgentEvent,
   attachChatOutputs,
   buildConversationRecap,
+  confirmTurn,
   createChatSession,
   createInitialChatState,
   deleteChatFromState,
   deserializeChats,
+  documentKindForPath,
   markRunningTurnStopped,
-  pruneHistory,
+  openNewChat,
+  recapForNextTurn,
   resolveMascotState,
   selectDefaultAgent,
   serializeChats,
@@ -45,6 +49,7 @@ import {
   switchChatAgent,
   type ChatSession,
   type ChatState,
+  type StartTurnInput,
 } from "./chat-logic";
 import type { MascotExpression } from "./feed";
 import { useFolio } from "./folio";
@@ -80,20 +85,54 @@ export interface ChatContextValue {
 
   isRunning: boolean;
   mascotState: MascotExpression;
-  unreadReplies: number;
   focusComposerSeq: number;
 
   sendMessage: (overrideText?: string) => Promise<void>;
   stopTurn: () => Promise<void>;
+  /** Send again the question a failed answer belongs to, with the same files. */
+  retryMessage: (assistantMessageId: string) => void;
+}
+
+/** What changes a few times per turn, never per streamed word. */
+export interface ChatStatusValue {
+  isRunning: boolean;
+  mascotState: MascotExpression;
+  unreadReplies: number;
+}
+
+/** Callbacks that never change, so pages using them do not follow the stream. */
+export interface ChatActionsValue {
   /** Open the chat panel with `path` attached and ready for a question. */
   askFolioWithFile: (path: string, initialPrompt?: string) => void;
   /** Called by live events when a chat-origin CLI job finishes with output files. */
   recordChatJobOutputs: (paths: readonly string[]) => void;
+  /** Called by the PDF viewers, so questions go with the page the user sees. */
+  reportVisiblePage: (path: string, page: number) => void;
   /** Called by live events to indicate an active external CLI/chat job. */
   setHasActiveLiveJob: (active: boolean) => void;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
+const ChatStatusContext = createContext<ChatStatusValue | null>(null);
+const ChatActionsContext = createContext<ChatActionsValue | null>(null);
+
+/** Streamed text reaches the screen at most this often. */
+const STREAM_FRAME_MS = 40;
+/** While an answer streams, chats are saved at most this often. */
+const SAVE_WHILE_RUNNING_MS = 3_000;
+const HAPPY_MS = 4_500;
+
+const LOST_SESSION_NOTICE =
+  "O agente não achou mais a nossa conversa anterior. Continuei em uma nova, com um resumo do que já falamos.";
+
+interface TurnInput extends Omit<StartTurnInput, "turn" | "now"> {
+  /** What the agent receives; `text` is what the chat shows. */
+  prompt: string;
+}
+
+function errorDetail(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 function loadStoredChats(): ChatSession[] {
   try {
@@ -128,7 +167,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const { document: panelDoc, chatOpen, setChatOpen } = usePanel();
   const { notePath: fullPageNote } = useReader();
   const { active: fullPagePdf } = usePdfReader();
-  const { playSound } = useFolio();
+  const { say, playSound } = useFolio();
 
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [loadingAgents, setLoadingAgents] = useState(true);
@@ -141,11 +180,28 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [privacyNoticeSeen, setPrivacyNoticeSeen] = useState<boolean>(loadPrivacySeen);
   const [hasActiveLiveJob, setHasActiveLiveJob] = useState(false);
   const [justFinishedOk, setJustFinishedOk] = useState(false);
+  /** An answer failed and the user has not moved on from it yet. */
+  const [hasProblem, setHasProblem] = useState(false);
   const [unreadReplies, setUnreadReplies] = useState(0);
   const [focusComposerSeq, setFocusComposerSeq] = useState(0);
 
+  // The store. Agent events arrive faster than React renders, and each one
+  // builds on the one before, so the ref is the truth and `state` its picture.
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const frameRef = useRef<number | null>(null);
+  const commit = useCallback((next: ChatState, nextFrame = false) => {
+    stateRef.current = next;
+    if (nextFrame) {
+      frameRef.current ??= window.setTimeout(() => {
+        frameRef.current = null;
+        setState(stateRef.current);
+      }, STREAM_FRAME_MS);
+      return;
+    }
+    if (frameRef.current !== null) window.clearTimeout(frameRef.current);
+    frameRef.current = null;
+    setState(next);
+  }, []);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const chatOpenRef = useRef(chatOpen);
@@ -159,18 +215,32 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [state.activeChatId, state.chats],
   );
 
-  // Persist up to 20 latest chats locally.
+  // Persist up to 20 latest chats locally. Writing them all is slow, so a
+  // streaming answer is only saved now and then, and once it ends.
+  const saveTimerRef = useRef<number | null>(null);
   useEffect(() => {
-    try {
-      localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, serializeChats(state.chats));
-    } catch {
-      // Storage quota or private browsing; keep in-memory state working.
+    const save = () => {
+      saveTimerRef.current = null;
+      try {
+        localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, serializeChats(stateRef.current.chats));
+      } catch {
+        // Storage quota or private browsing; keep in-memory state working.
+      }
+    };
+    if (state.runningTurn) {
+      saveTimerRef.current ??= window.setTimeout(save, SAVE_WHILE_RUNNING_MS);
+      return;
     }
-  }, [state.chats]);
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    save();
+  }, [state.chats, state.runningTurn]);
 
   // Clear unread indicator whenever the user opens the chat.
   useEffect(() => {
-    if (chatOpen) setUnreadReplies(0);
+    if (!chatOpen) return;
+    setUnreadReplies(0);
+    // Closing the chat again means the problem was seen.
+    return () => setHasProblem(false);
   }, [chatOpen]);
 
   // Global Ctrl+J / Cmd+J shortcut to open or close the Folio chat column.
@@ -194,23 +264,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const chosen = selectDefaultAgent(list, preferredAgentRef.current);
       if (chosen) {
         // Align an empty initial chat with the default ready agent.
-        setState((prev) => {
-          const active = prev.chats.find((c) => c.id === prev.activeChatId);
-          if (!active || active.messages.length > 0 || active.agent === chosen) return prev;
-          return {
-            ...prev,
-            chats: prev.chats.map((c) =>
-              c.id === active.id ? { ...c, agent: chosen } : c,
-            ),
-          };
-        });
+        const now = stateRef.current;
+        const active = now.chats.find((c) => c.id === now.activeChatId);
+        if (active && active.messages.length === 0 && active.agent !== chosen) {
+          commit({
+            ...now,
+            chats: now.chats.map((c) => (c.id === active.id ? { ...c, agent: chosen } : c)),
+          });
+        }
       }
     } catch {
       // Outside Tauri or backend unavailable; keep current list.
     } finally {
       setLoadingAgents(false);
     }
-  }, []);
+  }, [commit]);
 
   const loadedAgentsRef = useRef(false);
   useEffect(() => {
@@ -223,21 +291,28 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     await loadAgents(true);
   }, [loadAgents]);
 
+  const [visiblePage, setVisiblePage] = useState<{ path: string; page: number } | null>(null);
+  const reportVisiblePage = useCallback((path: string, page: number) => {
+    setVisiblePage({ path, page });
+  }, []);
+
   // Open document visible to the user (side panel takes priority over full-page reader).
   const openDocument = useMemo<OpenDocumentContext | null>(() => {
+    const pageOf = (path: string, opened?: number) =>
+      visiblePage?.path === path ? visiblePage.page : opened;
     if (panelDoc) {
       return panelDoc.kind === "pdf"
-        ? { kind: "pdf", path: panelDoc.path, page: panelDoc.page }
+        ? { kind: "pdf", path: panelDoc.path, page: pageOf(panelDoc.path, panelDoc.page) }
         : { kind: "note", path: panelDoc.path };
     }
     if (view === "tool:pdf-reader" && fullPagePdf) {
-      return { kind: "pdf", path: fullPagePdf.path, page: fullPagePdf.page };
+      return { kind: "pdf", path: fullPagePdf.path, page: pageOf(fullPagePdf.path, fullPagePdf.page) };
     }
     if (view === "tool:markdown-reader" && fullPageNote) {
       return { kind: "note", path: fullPageNote };
     }
     return null;
-  }, [fullPageNote, fullPagePdf, panelDoc, view]);
+  }, [fullPageNote, fullPagePdf, panelDoc, view, visiblePage]);
 
   const openDocumentKey = openDocument
     ? `${openDocument.kind}:${openDocument.path}`
@@ -279,17 +354,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const selectAgent = useCallback(
     (agentId: AgentId) => {
+      const now = stateRef.current;
+      // The running answer belongs to the agent that started it.
+      if (now.runningTurn?.chatId === now.activeChatId) return;
       setPreference("preferredAgent", agentId);
       const info = agentsRef.current.find((a) => a.id === agentId);
       const name = info?.name ?? AGENT_DISPLAY_NAMES[agentId];
-      setState((prev) => ({
-        ...prev,
-        chats: prev.chats.map((chat) =>
-          chat.id === prev.activeChatId ? switchChatAgent(chat, agentId, name) : chat,
+      setHasProblem(false);
+      commit({
+        ...now,
+        chats: now.chats.map((chat) =>
+          chat.id === now.activeChatId ? switchChatAgent(chat, agentId, name) : chat,
         ),
-      }));
+      });
     },
-    [setPreference],
+    [commit, setPreference],
   );
 
   const newChat = useCallback(() => {
@@ -297,22 +376,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       selectDefaultAgent(agentsRef.current, preferredAgentRef.current) ??
       stateRef.current.chats[0]?.agent ??
       "claude";
-    const fresh = createChatSession(defaultAgent);
-    setState((prev) => ({
-      ...prev,
-      chats: pruneHistory([fresh, ...prev.chats]),
-      activeChatId: fresh.id,
-    }));
+    commit(openNewChat(stateRef.current, defaultAgent));
+    setHasProblem(false);
     setAttachments([]);
     setDraft("");
     setFocusComposerSeq((n) => n + 1);
-  }, []);
+  }, [commit]);
 
   const switchChat = useCallback((chatId: string) => {
-    setState((prev) =>
-      prev.chats.some((c) => c.id === chatId) ? { ...prev, activeChatId: chatId } : prev,
-    );
-  }, []);
+    const now = stateRef.current;
+    if (!now.chats.some((c) => c.id === chatId)) return;
+    setHasProblem(false);
+    commit({ ...now, activeChatId: chatId });
+  }, [commit]);
 
   const deleteChat = useCallback((chatId: string) => {
     const running = stateRef.current.runningTurn;
@@ -321,8 +397,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
     const fallbackAgent =
       selectDefaultAgent(agentsRef.current, preferredAgentRef.current) ?? "claude";
-    setState((prev) => deleteChatFromState(prev, chatId, fallbackAgent));
-  }, []);
+    commit(deleteChatFromState(stateRef.current, chatId, fallbackAgent));
+    setHasProblem(false);
+  }, [commit]);
 
   const clearAllChats = useCallback(() => {
     const running = stateRef.current.runningTurn;
@@ -332,19 +409,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const fallbackAgent =
       selectDefaultAgent(agentsRef.current, preferredAgentRef.current) ?? "claude";
     const fresh = createChatSession(fallbackAgent);
-    setState({
-      chats: [fresh],
-      activeChatId: fresh.id,
-      runningTurn: null,
-    });
+    commit({ chats: [fresh], activeChatId: fresh.id, runningTurn: null });
+    setHasProblem(false);
     setAttachments([]);
-  }, []);
+  }, [commit]);
 
   const addAttachments = useCallback((paths: string[]) => {
-    const clean = paths.map((p) => p.trim()).filter(Boolean);
-    if (clean.length === 0) return;
-    setAttachments((prev) => Array.from(new Set([...prev, ...clean])));
-  }, []);
+    const documents = paths.filter((path) => documentKindForPath(path) !== null);
+    if (documents.length < paths.length) {
+      const ignored = paths.filter((path) => documentKindForPath(path) === null);
+      say({
+        tone: "warning",
+        text: "Aqui eu só consigo anexar PDFs e notas em Markdown.",
+        detail: ignored.map(basenameOfPath).join(", "),
+      });
+    }
+    if (documents.length === 0) return;
+    setAttachments((prev) => Array.from(new Set([...prev, ...documents])));
+  }, [say]);
 
   const removeAttachment = useCallback((path: string) => {
     setAttachments((prev) => prev.filter((p) => p !== path));
@@ -365,66 +447,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   );
 
   const recordChatJobOutputs = useCallback((paths: readonly string[]) => {
-    setState((prev) => attachChatOutputs(prev, paths));
-  }, []);
+    commit(attachChatOutputs(stateRef.current, paths));
+  }, [commit]);
 
   const stopTurn = useCallback(async () => {
     const running = stateRef.current.runningTurn;
     if (!running) return;
-    try {
-      await agentStop(running.chatId);
-    } catch {
-      // Still clear local streaming state so the composer unlocks.
-    }
-    setState((prev) => markRunningTurnStopped(prev));
-  }, []);
-
-  const retryLostSession = useCallback(async () => {
-    const running = stateRef.current.runningTurn;
-    if (!running) return;
-    const chat = stateRef.current.chats.find((c) => c.id === running.chatId);
-    if (!chat) return;
-    const priorMessages = chat.messages.filter(
-      (m) => m.id !== running.assistantMessageId,
-    );
-    const recap = buildConversationRecap(priorMessages.slice(0, -1));
-    const promptText = recap ? `${recap}\n\n${running.originalText}` : running.originalText;
-    try {
-      const turn = await agentSend({
-        chatId: chat.id,
-        agent: chat.agent,
-        text: promptText,
-        context: running.originalContext,
-        attachments: running.originalAttachments,
-        sessionId: null,
-      });
-      setState((prev) =>
-        startChatTurn(prev, {
-          chatId: chat.id,
-          turn,
-          text: running.originalText,
-          context: running.originalContext,
-          attachments: running.originalAttachments,
-          usedSessionId: null,
-          retriedLostSession: true,
-          reuseAssistantMessageId: running.assistantMessageId,
-          noticeText:
-            "A sessão anterior não estava mais disponível; continuei em uma conversa nova com um resumo do que falamos.",
-        }),
-      );
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      setState((prev) =>
-        applyAgentEvent(prev, {
-          chatId: running.chatId,
-          turn: running.turn,
-          type: "error",
-          code: "failed",
-          detail,
-        }).state,
-      );
-    }
-  }, []);
+    commit(markRunningTurnStopped(stateRef.current));
+    // Fails only when the turn already ended by itself.
+    await agentStop(running.chatId).catch(() => {});
+  }, [commit]);
 
   const triggerHappyMoment = useCallback(() => {
     setJustFinishedOk(true);
@@ -432,7 +464,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     happyTimerRef.current = window.setTimeout(() => {
       setJustFinishedOk(false);
       happyTimerRef.current = null;
-    }, 4500);
+    }, HAPPY_MS);
   }, []);
 
   useEffect(() => {
@@ -441,134 +473,173 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  /** Events that came before `agentSend` told the number of their turn. */
+  const earlyEventsRef = useRef<AgentEvent[]>([]);
+  const handleEventRef = useRef<(event: AgentEvent) => void>(() => {});
+
+  const runTurn = useCallback(
+    async ({ prompt, ...input }: TurnInput) => {
+      earlyEventsRef.current = [];
+      const started = startChatTurn(stateRef.current, { ...input, turn: null });
+      commit(started);
+      const answerId = started.runningTurn?.assistantMessageId;
+      const chat = started.chats.find((c) => c.id === input.chatId);
+      if (!answerId || !chat) return;
+      const stillWaiting = () =>
+        stateRef.current.runningTurn?.assistantMessageId === answerId;
+
+      let turn: number;
+      let failure: string | null = null;
+      try {
+        turn = await agentSend({
+          chatId: chat.id,
+          agent: chat.agent,
+          text: prompt,
+          context: input.context,
+          attachments: input.attachments,
+          sessionId: input.usedSessionId ?? null,
+        });
+      } catch (err) {
+        turn = -1;
+        failure = errorDetail(err);
+      }
+
+      if (!stillWaiting()) {
+        // Stopped or deleted meanwhile. A newer turn of the same chat already replaced it.
+        if (failure === null && stateRef.current.runningTurn?.chatId !== chat.id) {
+          await agentStop(chat.id).catch(() => {});
+        }
+        return;
+      }
+
+      commit(confirmTurn(stateRef.current, answerId, turn));
+      const early = earlyEventsRef.current;
+      earlyEventsRef.current = [];
+      if (failure !== null) {
+        handleEventRef.current({
+          chatId: chat.id,
+          turn,
+          type: "error",
+          code: "failed",
+          detail: failure,
+        });
+        return;
+      }
+      for (const event of early) handleEventRef.current(event);
+    },
+    [commit],
+  );
+
+  const handleAgentEvent = useCallback(
+    (event: AgentEvent) => {
+      const running = stateRef.current.runningTurn;
+      if (!running || running.chatId !== event.chatId) return;
+      if (running.turn === null) {
+        earlyEventsRef.current.push(event);
+        return;
+      }
+      const result = applyAgentEvent(stateRef.current, event);
+      if (result.state === stateRef.current) return;
+
+      if (result.sessionLost) {
+        const chat = result.state.chats.find((c) => c.id === running.chatId);
+        const answer =
+          chat?.messages.findIndex((m) => m.id === running.assistantMessageId) ?? -1;
+        const recap = buildConversationRecap(
+          chat?.messages.slice(0, Math.max(0, answer - 1)) ?? [],
+        );
+        commit(result.state);
+        void runTurn({
+          chatId: running.chatId,
+          prompt: recap ? `${recap}\n\n${running.originalText}` : running.originalText,
+          text: running.originalText,
+          context: running.originalContext,
+          attachments: running.originalAttachments,
+          usedSessionId: null,
+          retriedLostSession: true,
+          reuseAssistantMessageId: running.assistantMessageId,
+          noticeText: LOST_SESSION_NOTICE,
+        });
+        return;
+      }
+
+      commit(result.state, event.type === "text");
+      if (!result.finished) return;
+      const { denied, hadError, hadText } = result.finished;
+      if (!chatOpenRef.current) setUnreadReplies((n) => n + 1);
+      if (hadError || denied) {
+        setHasProblem(true);
+        playSound("error");
+      } else {
+        if (hadText) triggerHappyMoment();
+        playSound("message");
+      }
+    },
+    [commit, playSound, runTurn, triggerHappyMoment],
+  );
+  handleEventRef.current = handleAgentEvent;
+
   // Subscribe to streaming agent-event payloads from Tauri.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    onAgentEvent((event) => {
-      let shouldRetryLost = false;
-      let finishedInfo: { denied: boolean; hadError: boolean; hadText: boolean } | undefined;
-
-      setState((prev) => {
-        const result = applyAgentEvent(prev, event);
-        if (result.sessionLost) shouldRetryLost = true;
-        if (result.finished) finishedInfo = result.finished;
-        return result.state;
-      });
-
-      if (shouldRetryLost) {
-        void retryLostSession();
-        return;
-      }
-
-      if (finishedInfo) {
-        const { denied, hadError, hadText } = finishedInfo;
-        if (hadError || denied) {
-          playSound("error");
-        } else if (hadText) {
-          triggerHappyMoment();
-          playSound("message");
-          if (!chatOpenRef.current) {
-            setUnreadReplies((n) => n + 1);
-          }
-        }
-      }
-    })
+    onAgentEvent((event) => handleEventRef.current(event))
       .then((fn) => (cancelled ? fn() : (unlisten = fn)))
       .catch(() => {});
-
     return () => {
       cancelled = true;
       unlisten?.();
     };
-  }, [playSound, retryLostSession, triggerHappyMoment]);
+  }, []);
+
+  const currentTool = view.startsWith("tool:") ? view.slice("tool:".length) : view;
+  const destination = destinationPath(config.vault, config.folder);
+
+  const ask = useCallback(
+    async (text: string, files: string[], document: OpenDocumentContext | null) => {
+      const now = stateRef.current;
+      const chat = now.chats.find((c) => c.id === now.activeChatId);
+      if (!chat || now.runningTurn) return;
+      dismissPrivacyNotice();
+      setHasProblem(false);
+      const recap = recapForNextTurn(chat);
+      await runTurn({
+        chatId: chat.id,
+        prompt: recap ? `${recap}\n\n${text}` : text,
+        text,
+        context: { currentTool, destination, openDocument: document },
+        // The open document is already shared through the context.
+        attachments: files.filter((path) => path !== document?.path),
+        usedSessionId: chat.sessionId,
+      });
+    },
+    [currentTool, destination, dismissPrivacyNotice, runTurn],
+  );
 
   const sendMessage = useCallback(
     async (overrideText?: string) => {
-      const rawText = (overrideText ?? draft).trim();
-      if (!rawText) return;
-      if (stateRef.current.runningTurn) return;
-
-      const chat =
-        stateRef.current.chats.find((c) => c.id === stateRef.current.activeChatId) ??
-        stateRef.current.chats[0];
-      if (!chat) return;
-
-      if (!privacyNoticeSeen) {
-        dismissPrivacyNotice();
-      }
-
-      const currentTool = view.startsWith("tool:") ? view.slice("tool:".length) : view;
-      const context: AgentContext = {
-        currentTool,
-        destination: destinationPath(config.vault, config.folder),
-        openDocument: openDocumentIncluded ? openDocument : null,
-      };
-      // Deduplicate attachments against the open document if already shared in context.
-      const dedupedAttachments = attachments.filter(
-        (path) => !(context.openDocument && context.openDocument.path === path),
-      );
-
-      const textToSend = chat.pendingRecap
-        ? `${chat.pendingRecap}\n\n${rawText}`
-        : rawText;
-
+      const text = (overrideText ?? draft).trim();
+      if (!text || stateRef.current.runningTurn) return;
       if (overrideText === undefined) setDraft("");
       setAttachments([]);
-
-      try {
-        const turn = await agentSend({
-          chatId: chat.id,
-          agent: chat.agent,
-          text: textToSend,
-          context,
-          attachments: dedupedAttachments,
-          sessionId: chat.sessionId,
-        });
-        setState((prev) =>
-          startChatTurn(prev, {
-            chatId: chat.id,
-            turn,
-            text: rawText,
-            context,
-            attachments: dedupedAttachments,
-            usedSessionId: chat.sessionId,
-          }),
-        );
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        const turn = Date.now();
-        setState((prev) => {
-          const started = startChatTurn(prev, {
-            chatId: chat.id,
-            turn,
-            text: rawText,
-            context,
-            attachments: dedupedAttachments,
-          });
-          return applyAgentEvent(started, {
-            chatId: chat.id,
-            turn,
-            type: "error",
-            code: "failed",
-            detail,
-          }).state;
-        });
-        playSound("error");
-      }
+      await ask(text, attachments, openDocumentIncluded ? openDocument : null);
     },
-    [
-      attachments,
-      config.folder,
-      config.vault,
-      dismissPrivacyNotice,
-      draft,
-      openDocument,
-      openDocumentIncluded,
-      playSound,
-      privacyNoticeSeen,
-      view,
-    ],
+    [ask, attachments, draft, openDocument, openDocumentIncluded],
+  );
+
+  const retryMessage = useCallback(
+    (assistantMessageId: string) => {
+      const now = stateRef.current;
+      const messages = now.chats.find((c) => c.id === now.activeChatId)?.messages ?? [];
+      const index = messages.findIndex((m) => m.id === assistantMessageId);
+      const question = messages
+        .slice(0, Math.max(0, index))
+        .reverse()
+        .find((m) => m.role === "user");
+      if (!question) return;
+      void ask(question.text, question.attachments ?? [], question.openDocument ?? null);
+    },
+    [ask],
   );
 
   const isRunning = state.runningTurn !== null;
@@ -581,22 +652,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return Boolean(msg?.tools?.some((t) => t.status === "running"));
   }, [state.chats, state.runningTurn]);
 
-  const latestHasError = useMemo(() => {
-    const last = activeChat?.messages.at(-1);
-    return Boolean(last && (last.error || last.denied));
-  }, [activeChat]);
-
   const mascotState = useMemo<MascotExpression>(
     () =>
       resolveMascotState({
         chatOpen,
         running: isRunning,
         activeToolRunning,
-        hasError: latestHasError,
+        hasError: hasProblem,
         hasActiveLiveJob,
         justFinishedOk,
       }),
-    [activeToolRunning, chatOpen, hasActiveLiveJob, isRunning, justFinishedOk, latestHasError],
+    [activeToolRunning, chatOpen, hasActiveLiveJob, isRunning, justFinishedOk, hasProblem],
   );
 
   const value = useMemo<ChatContextValue>(
@@ -626,13 +692,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       dismissPrivacyNotice,
       isRunning,
       mascotState,
-      unreadReplies,
       focusComposerSeq,
       sendMessage,
       stopTurn,
-      askFolioWithFile,
-      recordChatJobOutputs,
-      setHasActiveLiveJob,
+      retryMessage,
     }),
     [
       agents,
@@ -659,19 +722,49 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       dismissPrivacyNotice,
       isRunning,
       mascotState,
-      unreadReplies,
       focusComposerSeq,
       sendMessage,
       stopTurn,
-      askFolioWithFile,
-      recordChatJobOutputs,
-      setHasActiveLiveJob,
+      retryMessage,
     ],
   );
 
-  return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
+  const status = useMemo<ChatStatusValue>(
+    () => ({ isRunning, mascotState, unreadReplies }),
+    [isRunning, mascotState, unreadReplies],
+  );
+  const actions = useMemo<ChatActionsValue>(
+    () => ({ askFolioWithFile, recordChatJobOutputs, reportVisiblePage, setHasActiveLiveJob }),
+    [askFolioWithFile, recordChatJobOutputs, reportVisiblePage],
+  );
+
+  return (
+    <ChatActionsContext.Provider value={actions}>
+      <ChatStatusContext.Provider value={status}>
+        <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
+      </ChatStatusContext.Provider>
+    </ChatActionsContext.Provider>
+  );
 }
 
+export function useChatStatus(): ChatStatusValue {
+  const ctx = useContext(ChatStatusContext);
+  if (!ctx) throw new Error("useChatStatus must be used inside ChatProvider");
+  return ctx;
+}
+
+export function useChatActions(): ChatActionsValue {
+  const ctx = useContext(ChatActionsContext);
+  if (!ctx) throw new Error("useChatActions must be used inside ChatProvider");
+  return ctx;
+}
+
+/** Open the chat with a file attached, ready for a question about it. */
+export function useAskFolio(): ChatActionsValue["askFolioWithFile"] {
+  return useChatActions().askFolioWithFile;
+}
+
+/** The whole chat, streaming included: only for the chat panel. */
 export function useChat(): ChatContextValue {
   const ctx = useContext(ChatContext);
   if (!ctx) throw new Error("useChat must be used inside ChatProvider");
