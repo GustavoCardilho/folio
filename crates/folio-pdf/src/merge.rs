@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mupdf::pdf::PdfDocument;
 use mupdf::Error;
@@ -137,8 +138,7 @@ fn run(
     save(&doc, &temporary).map_err(|err| MergeError::write_failed(output, err))?;
     let bytes = settle(&temporary, &target).map_err(|err| MergeError::write_failed(output, err))?;
     stop_if(cancel)?;
-    let persisted = if replace { temporary.persist(&target) } else { temporary.persist_noclobber(&target) };
-    persisted.map_err(|err| MergeError::write_failed(output, err.error))?;
+    persist(temporary, &target, replace).map_err(|err| MergeError::write_failed(output, err))?;
     on_progress(saving(1));
 
     Ok(MergeReport { output: output.to_path_buf(), files: total, pages, bytes, signed_inputs })
@@ -204,6 +204,26 @@ fn save(doc: &PdfDocument, path: &Path) -> Result<(), Error> {
     fs::remove_file(path)?;
     fs::File::create(path)?.write_all(&data)?;
     Ok(())
+}
+
+/// Gives the finished file its name.
+///
+/// On Windows, MuPDF opens files so that processes started meanwhile (the image
+/// engine of a running conversion) inherit them. Such a process keeps the file
+/// from being renamed until it ends, so a file in use is worth waiting for.
+fn persist(mut temporary: TempPath, target: &Path, replace: bool) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = if replace { temporary.persist(target) } else { temporary.persist_noclobber(target) };
+        let Err(err) = result else { return Ok(()) };
+        let in_use = cfg!(windows) && err.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION);
+        if !in_use || Instant::now() >= deadline {
+            return Err(err.error);
+        }
+        temporary = err.path;
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Makes sure the written file is on disk and as private as the one it replaces.
