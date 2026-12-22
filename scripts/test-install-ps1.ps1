@@ -106,6 +106,8 @@ function Invoke-InstallerFile([string[]]$Arguments) {
     if (-not $OnWindows) {
         $argList = @('-NoProfile', '-File', $InstallerPath) + $Arguments
     }
+    # Windows PowerShell 5.1 turns expected stderr output into a terminating error.
+    $ErrorActionPreference = 'Continue'
     $output = & $shellExe @argList 2>&1
     $code = $LASTEXITCODE
     return [PSCustomObject]@{
