@@ -1,5 +1,6 @@
 pub mod config;
 pub mod converter;
+pub mod notes;
 pub mod obsidian;
 
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::config::AppConfig;
 use crate::converter::{
     ConversionProgressEvent, ConversionQueue, ConvertBatchRequest, PROGRESS_EVENT,
 };
+use crate::notes::{NoteDocument, NoteError, NoteSummary};
 
 struct AppState {
     queue: ConversionQueue,
@@ -73,6 +75,58 @@ fn open_in_obsidian(app: AppHandle, note_path: String) -> Result<(), String> {
         .map_err(|err| format!("failed to open Obsidian URI: {err}"))
 }
 
+/// Where the notes live, once a destination is configured.
+fn destination() -> Result<Option<PathBuf>, String> {
+    let cfg = config::load().map_err(|err| format!("{err:#}"))?;
+    Ok(cfg.vault.map(|vault| PathBuf::from(vault).join(cfg.folder)))
+}
+
+/// Runs file work away from the UI thread.
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn list_notes() -> Result<Vec<NoteSummary>, String> {
+    off_thread(|| Ok(destination()?.map_or_else(Vec::new, |dir| notes::list(&dir)))).await?
+}
+
+#[tauri::command]
+async fn read_note(path: PathBuf) -> Result<NoteDocument, NoteError> {
+    off_thread(move || notes::read(&path)).await.map_err(NoteError::Io)?
+}
+
+#[tauri::command]
+async fn read_note_image(note_path: PathBuf, target: String) -> Result<tauri::ipc::Response, NoteError> {
+    off_thread(move || {
+        // Without a readable config, only the note's own folder is allowed.
+        let destination = destination().unwrap_or_default();
+        notes::read_image(&note_path, &target, destination.as_deref())
+    })
+    .await
+    .map_err(NoteError::Io)?
+    .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn resolve_note_link(note_path: PathBuf, target: String) -> Result<Option<String>, String> {
+    off_thread(move || {
+        let destination = destination().unwrap_or_default();
+        notes::resolve_link(&note_path, &target, destination.as_deref()).map(|path| notes::display_path(&path))
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) -> Result<(), String> {
+    let url = notes::external_url(&url).ok_or_else(|| "only web and mail links can be opened".to_string())?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|err| format!("failed to open the link: {err}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -85,7 +139,12 @@ pub fn run() {
             get_config,
             save_config,
             convert_files,
-            open_in_obsidian
+            open_in_obsidian,
+            list_notes,
+            read_note,
+            read_note_image,
+            resolve_note_link,
+            open_external
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio desktop app");
