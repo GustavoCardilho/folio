@@ -17,6 +17,7 @@ mod ranges;
 mod security;
 mod source;
 mod split;
+mod view;
 
 pub use error::ToolError;
 pub use merge::{merge, MergeError, MergePhase, MergeProgress, MergeReport};
@@ -26,4 +27,7 @@ pub use source::{inspect, inspect_all, inspect_with, PdfProblem, PdfSummary};
 pub use split::{
     plan_split, split, PlannedPart, SplitPartReport, SplitPhase, SplitPlan, SplitProgress,
     SplitReport, MAX_SPLIT_PARTS,
+};
+pub use view::{
+    OutlineItem, PageSearchHits, PageSize, PdfView, Rect, SearchHit, TextLine, MAX_RENDER_PIXELS,
 };
