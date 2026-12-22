@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub(crate) use folio_cli::live::MAX_EVENT_PATHS;
 use folio_cli::live::{
     LiveEvent, LiveFile, LivePayload, LIVE_EVENT_VERSION, VALID_JOB_TOOLS, VALID_SHOW_TOOLS,
 };
@@ -20,7 +21,6 @@ pub const LIVE_EVENTS_EVENT: &str = "live-events";
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 const MAX_RUN_ID_LEN: usize = 128;
-pub(crate) const MAX_EVENT_PATHS: usize = 2000;
 const MAX_MESSAGE_CHARS: usize = 2000;
 
 /// Validate one parsed live event before forwarding it to the UI.

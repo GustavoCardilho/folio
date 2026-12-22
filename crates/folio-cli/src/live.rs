@@ -49,6 +49,10 @@ pub const VALID_JOB_TOOLS: &[&str] = &[
     "note",
 ];
 
+/// Most files named by each list of an event. The app drops events with more,
+/// and a longer line might not fit in one poll.
+pub const MAX_EVENT_PATHS: usize = 2000;
+
 /// Maximum bytes read per poll to bound memory if a file is corrupted externally.
 const MAX_POLL_READ_BYTES: usize = 1024 * 1024;
 /// Maximum length of a single line without a trailing newline before skipping.
@@ -466,13 +470,17 @@ impl LiveWriter {
 
     /// Append one event line to every active live file. Returns the number of
     /// live files successfully written to (0 when no app is open).
-    pub fn emit(&self, payload: LivePayload) -> usize {
+    pub fn emit(&self, mut payload: LivePayload) -> usize {
         let Some(dir) = self.dir.as_deref() else {
             return 0;
         };
         let targets = live_files(dir);
         if targets.is_empty() {
             return 0;
+        }
+        if let LivePayload::Job { inputs, outputs, .. } = &mut payload {
+            inputs.truncate(MAX_EVENT_PATHS);
+            outputs.truncate(MAX_EVENT_PATHS);
         }
         let event = LiveEvent::new(self.run.clone(), payload);
         let Ok(mut line) = serde_json::to_string(&event) else {

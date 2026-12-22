@@ -539,3 +539,19 @@ fn the_flow_in_the_skill_is_valid() {
     let flow = folio_cli::flows::parse_flow(example).unwrap();
     assert_eq!(folio_flow::validate(&flow), []);
 }
+
+#[test]
+fn a_batch_too_big_for_one_event_is_still_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut live = LiveFile::create_in(dir.path()).unwrap();
+    let paths = |what: &str| -> Vec<String> {
+        (0..6_000).map(|n| format!("/home/ana/Documentos/artigos/{what}/{n:0100}.pdf")).collect()
+    };
+    folio_cli::live::LiveWriter::in_dir(dir.path().to_path_buf())
+        .job_done("convert", paths("in"), paths("out"), 6_000, 6_000, None);
+    let events: Vec<_> = (0..5).flat_map(|_| live.poll_events()).collect();
+    let [event] = &events[..] else { panic!("{} events", events.len()) };
+    let LivePayload::Job { inputs, outputs, total, .. } = &event.payload else { panic!() };
+    // The open app takes no more than this from one event.
+    assert_eq!((inputs.len(), outputs.len(), *total), (2_000, 2_000, 6_000));
+}
