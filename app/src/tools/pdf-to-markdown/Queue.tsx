@@ -29,8 +29,8 @@ import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
 import { countByStatus, filterRows } from "@/state";
-import type { FileProgressStatus, FileRow, QueueFilter } from "@/types";
-import { copy } from "./copy";
+import type { FileProgressStatus, FileRow, QueueFilter, SkipReason } from "@/types";
+import { copy, formatErrorMessage, formatWarnings } from "./copy";
 import { useConverter } from "./converter";
 
 const STATUS_ORDER: readonly FileProgressStatus[] = [
@@ -60,7 +60,13 @@ const DOT_STYLE: Record<FileProgressStatus, string> = {
   cancelled: "bg-muted-foreground/45",
 };
 
-function StatusPill({ status }: { status: FileProgressStatus }) {
+function StatusPill({
+  status,
+  skipReason,
+}: {
+  status: FileProgressStatus;
+  skipReason?: SkipReason | null;
+}) {
   return (
     <span
       className={cn(
@@ -74,7 +80,7 @@ function StatusPill({ status }: { status: FileProgressStatus }) {
       {status === "written" && <Check className="size-3.5" aria-hidden />}
       {status === "error" && <CircleAlert className="size-3.5" aria-hidden />}
       {status === "cancelled" && <Ban className="size-3" aria-hidden />}
-      {copy.status[status]}
+      {copy.statusLabel(status, skipReason)}
     </span>
   );
 }
@@ -116,8 +122,11 @@ const QueueRow = memo(function QueueRow({
   const sub: string[] = [];
   if (row.title && row.title.trim() !== row.fileName) sub.push(row.fileName);
   if (row.figures !== null) sub.push(copy.figureCount(row.figures));
-  if (row.status === "skipped") sub.push(copy.skippedHint);
+  if (row.status === "skipped") sub.push(copy.skippedHint(row.skipReason));
   if (row.status === "cancelled") sub.push(copy.cancelledHint);
+
+  const visibleWarnings = formatWarnings(row.warnings, row.skipReason);
+  const visibleError = row.status === "error" && row.error ? formatErrorMessage(row.error) : null;
 
   const hasNote = Boolean(row.note && (row.status === "written" || row.status === "skipped"));
   const canRetry = row.status === "error" || row.status === "cancelled";
@@ -218,28 +227,28 @@ const QueueRow = memo(function QueueRow({
             </AnimateIcon>
           )}
 
-          <StatusPill status={row.status} />
+          <StatusPill status={row.status} skipReason={row.skipReason} />
         </div>
       </div>
 
-      {(row.warnings.length > 0 || (row.status === "error" && row.error)) && (
+      {(visibleWarnings.length > 0 || visibleError) && (
         <div className="flex flex-col gap-2 px-3 pb-3 pl-13 sm:pl-14">
-          {row.warnings.length > 0 && (
+          {visibleWarnings.length > 0 && (
             <div className="rounded-lg bg-warning/12 px-3 py-2 text-xs">
               <div className="mb-1 flex items-center gap-1.5 font-medium">
                 <TriangleAlert className="size-3.5 shrink-0 text-warning" />
                 {copy.warningsLabel}
               </div>
               <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
-                {row.warnings.map((warning, index) => (
+                {visibleWarnings.map((warning, index) => (
                   <li key={index}>{warning}</li>
                 ))}
               </ul>
             </div>
           )}
-          {row.status === "error" && row.error && (
+          {visibleError && (
             <div className="rounded-lg bg-destructive/8 px-3 py-2 font-mono text-xs break-words text-destructive">
-              {row.error}
+              {visibleError}
             </div>
           )}
         </div>

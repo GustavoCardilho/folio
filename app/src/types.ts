@@ -17,6 +17,11 @@ export type FileProgressStatus =
   | "error"
   | "cancelled";
 
+export type SkipReason =
+  | "already_exists"
+  | "duplicate_in_batch"
+  | "ambiguous_note";
+
 export type QueueFilter = "all" | FileProgressStatus;
 
 export interface InputExpansion {
@@ -40,6 +45,7 @@ export interface ConversionProgressEvent {
   id: string;
   source: string;
   status: FileProgressStatus;
+  skipReason?: SkipReason | null;
   note: string | null;
   title: string | null;
   figures: number | null;
@@ -52,6 +58,7 @@ export interface FileRow {
   source: string;
   fileName: string;
   status: FileProgressStatus;
+  skipReason?: SkipReason | null;
   note: string | null;
   title: string | null;
   figures: number | null;

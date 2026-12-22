@@ -94,6 +94,7 @@ export function enqueueRows(
       source: path,
       fileName: basename(path),
       status: "queued",
+      skipReason: null,
       note: null,
       title: null,
       figures: null,
@@ -157,6 +158,12 @@ export function applyProgressBatch(
       source,
       fileName: source === row.source ? row.fileName : basename(source),
       status: event.status,
+      skipReason:
+        event.skipReason !== undefined
+          ? event.skipReason
+          : resetting
+            ? null
+            : (row.skipReason ?? null),
       note: event.note ?? (resetting ? null : row.note),
       title: event.title ?? (resetting ? null : row.title),
       figures:
@@ -181,6 +188,7 @@ export function applyProgressBatch(
       source: event.source,
       fileName: basename(event.source),
       status: event.status,
+      skipReason: event.skipReason ?? null,
       note: event.note,
       title: event.title,
       figures: event.figures,
@@ -214,6 +222,7 @@ export function resetRowsForRetry(
     return {
       ...row,
       status: "queued" as const,
+      skipReason: null,
       note: null,
       title: null,
       figures: null,

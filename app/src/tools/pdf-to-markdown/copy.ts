@@ -1,4 +1,4 @@
-import type { FileProgressStatus, QueueFilter } from "@/types";
+import type { FileProgressStatus, QueueFilter, SkipReason } from "@/types";
 import type { StatusCounts } from "@/state";
 import type { BatchOutcome } from "./batch";
 
@@ -49,7 +49,6 @@ export const copy = {
   readNote: "Ler",
   openInObsidian: "Abrir no Obsidian",
   retry: "Tentar de novo",
-  skippedHint: "A nota já existia",
   cancelledHint: "Cancelado antes de começar",
   warningsLabel: "Avisos",
   emptyFilter: "Nenhum arquivo com esse status na fila.",
@@ -63,6 +62,20 @@ export const copy = {
     error: "Erro",
     cancelled: "Cancelado",
   } satisfies Record<FileProgressStatus, string>,
+
+  statusLabel(status: FileProgressStatus, skipReason?: SkipReason | null): string {
+    if (status === "skipped") {
+      if (skipReason === "duplicate_in_batch") return "Repetido";
+      if (skipReason === "ambiguous_note") return "Várias notas";
+    }
+    return copy.status[status];
+  },
+
+  skippedHint(reason?: SkipReason | null): string {
+    if (reason === "duplicate_in_batch") return "PDF repetido neste lote";
+    if (reason === "ambiguous_note") return "Mais de uma nota corresponde a este PDF";
+    return "A nota já existia";
+  },
 
   filterLabel(filter: QueueFilter): string {
     return filter === "all" ? copy.filterAll : copy.status[filter];
@@ -102,14 +115,145 @@ export const copy = {
     }
     const parts: string[] = [];
     if (counts.written > 0) parts.push(`${counts.written} prontos`);
-    if (counts.skipped > 0) parts.push(`${counts.skipped} já existiam`);
+    if (counts.skipped > 0) parts.push(`${counts.skipped} pulados`);
     if (counts.error > 0) parts.push(`${counts.error} com erro`);
     if (counts.cancelled > 0) parts.push(`${counts.cancelled} cancelados`);
     return `Fila concluída: ${parts.join(", ")}.`;
   },
 } as const;
 
+/**
+ * Translate known backend English warnings into Brazilian Portuguese in Folio's
+ * voice. Returns `null` for CLI-only skip hints already represented by `skipReason`.
+ */
+export function formatWarning(warning: string, skipReason?: SkipReason | null): string | null {
+  const trimmed = warning.trim();
+  if (!trimmed) return null;
+
+  if (
+    skipReason === "already_exists" &&
+    /^note already exists/i.test(trimmed)
+  ) {
+    return null;
+  }
+  if (
+    skipReason === "duplicate_in_batch" &&
+    /^duplicate PDF in this batch/i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const ambiguous = trimmed.match(
+    /^multiple notes match this PDF(?:; left all untouched)?:\s*(.+)$/i,
+  );
+  if (ambiguous) {
+    return `Encontrei mais de uma nota para este PDF e deixei todas intactas: ${ambiguous[1]}.`;
+  }
+
+  if (/^image engine not found\b/i.test(trimmed)) {
+    return "Não encontrei o extrator de imagens; salvei só o texto.";
+  }
+
+  const spawnFail = trimmed.match(
+    /^could not start image engine(?: via uv)?:\s*(.+?)(?:\s*\(images skipped\))?$/i,
+  );
+  if (spawnFail) {
+    return `Não consegui iniciar o extrator de imagens; salvei só o texto (${spawnFail[1]}).`;
+  }
+
+  const engineFail = trimmed.match(
+    /^image engine failed:\s*(.+?)(?:\s*\(images skipped\))?$/i,
+  );
+  if (engineFail) {
+    return `O extrator de imagens falhou; salvei só o texto (${engineFail[1]}).`;
+  }
+
+  const imagesSkipped = trimmed.match(/^(.+?)\s*\(images skipped\)$/i);
+  if (imagesSkipped) {
+    return `Não consegui extrair as imagens; salvei só o texto (${imagesSkipped[1]}).`;
+  }
+
+  const crossref = trimmed.match(/^crossref:\s*(.+)$/i);
+  if (crossref) {
+    return `Não consegui consultar os metadados no CrossRef (${crossref[1]}).`;
+  }
+
+  const pageSkipped = trimmed.match(/^page (\d+): skipped due to error:\s*(.+)$/i);
+  if (pageSkipped) {
+    return `Página ${pageSkipped[1]}: não consegui analisar as figuras (${pageSkipped[2]}).`;
+  }
+
+  const writeFig = trimmed.match(/^page (\d+): failed to write figure at .+?:\s*(.+)$/i);
+  if (writeFig) {
+    return `Página ${writeFig[1]}: não consegui salvar uma figura (${writeFig[2]}).`;
+  }
+
+  const locateImg = trimmed.match(/^page (\d+): failed to locate image xref .+?:\s*(.+)$/i);
+  if (locateImg) {
+    return `Página ${locateImg[1]}: não consegui localizar uma imagem (${locateImg[2]}).`;
+  }
+
+  const vectorDraw = trimmed.match(/^page (\d+): failed to read vector drawings:\s*(.+)$/i);
+  if (vectorDraw) {
+    return `Página ${vectorDraw[1]}: não consegui ler desenhos vetoriais (${vectorDraw[2]}).`;
+  }
+
+  const mupdf = trimmed.match(/^mupdf:\s*(.+)$/i);
+  if (mupdf) {
+    return `Aviso ao ler o PDF: ${mupdf[1]}`;
+  }
+
+  return trimmed;
+}
+
+export function formatWarnings(
+  warnings: readonly string[],
+  skipReason?: SkipReason | null,
+): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < warnings.length; i += 1) {
+    const formatted = formatWarning(warnings[i], skipReason);
+    if (formatted !== null) out.push(formatted);
+  }
+  return out;
+}
+
+/** Localize known structured backend errors shown in queue rows. */
+export function formatErrorMessage(error: string): string {
+  const trimmed = error.trim();
+  const overwriteFigures = trimmed.match(
+    /^refusing to overwrite note with existing figures because image extraction failed:\s*(.+)$/i,
+  );
+  if (overwriteFigures) {
+    return `Não sobrescrevi esta nota porque ela já tem figuras e o extrator de imagens falhou (${overwriteFigures[1]}).`;
+  }
+  return trimmed;
+}
+
 export type BatchTone = "celebrate" | "success" | "warning" | "info" | "error";
+
+function resolveSkipBreakdown(outcome: BatchOutcome): {
+  alreadyExists: number;
+  duplicate: number;
+  ambiguous: number;
+} {
+  if (!outcome.skipReasons) {
+    return { alreadyExists: outcome.skipped, duplicate: 0, ambiguous: 0 };
+  }
+  const alreadyExists = outcome.skipReasons.already_exists ?? 0;
+  const duplicate = outcome.skipReasons.duplicate_in_batch ?? 0;
+  const ambiguous = outcome.skipReasons.ambiguous_note ?? 0;
+  const accounted = alreadyExists + duplicate + ambiguous;
+  return {
+    alreadyExists: alreadyExists + Math.max(0, outcome.skipped - accounted),
+    duplicate,
+    ambiguous,
+  };
+}
+
+function joinPortugueseList(parts: readonly string[]): string {
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} e ${parts.at(-1)}` : parts[0];
+}
 
 /** What Folio says when a batch settles, and in which tone. */
 export function batchMessage(outcome: BatchOutcome): { tone: BatchTone; text: string } {
@@ -143,26 +287,78 @@ export function batchMessage(outcome: BatchOutcome): { tone: BatchTone; text: st
           : `Não consegui converter nenhum dos ${errors} PDFs.`,
     };
   }
+
+  const { alreadyExists, duplicate, ambiguous } = resolveSkipBreakdown(outcome);
+
   if (skipped === total) {
+    if (alreadyExists === skipped) {
+      return {
+        tone: "info",
+        text:
+          skipped === 1
+            ? "Essa nota já existia, então deixei como estava. Ligue “Sobrescrever existentes” para refazer."
+            : `Essas ${skipped} notas já existiam, então deixei como estavam. Ligue “Sobrescrever existentes” para refazer.`,
+      };
+    }
+    if (duplicate === skipped) {
+      return {
+        tone: "info",
+        text:
+          skipped === 1
+            ? "Esse PDF era cópia repetida neste lote, então pulei."
+            : `Esses ${skipped} PDFs eram cópias repetidas neste lote, então pulei.`,
+      };
+    }
+    if (ambiguous === skipped) {
+      return {
+        tone: "warning",
+        text:
+          skipped === 1
+            ? "Encontrei mais de uma nota para esse PDF e não mexi em nenhuma. Veja os nomes na fila."
+            : `Encontrei mais de uma nota para esses ${skipped} PDFs e não mexi em nenhuma. Veja os nomes na fila.`,
+      };
+    }
+
+    const skipParts: string[] = [];
+    if (alreadyExists > 0) {
+      skipParts.push(alreadyExists === 1 ? "1 já existia" : `${alreadyExists} já existiam`);
+    }
+    if (duplicate > 0) {
+      skipParts.push(duplicate === 1 ? "1 era cópia repetida" : `${duplicate} eram cópias repetidas`);
+    }
+    if (ambiguous > 0) {
+      skipParts.push(ambiguous === 1 ? "1 tinha mais de uma nota" : `${ambiguous} tinham mais de uma nota`);
+    }
+    const hint = alreadyExists > 0
+      ? " Ligue “Sobrescrever existentes” para refazer as que já existiam."
+      : ambiguous > 0
+        ? " Veja os nomes na fila."
+        : "";
     return {
-      tone: "info",
-      text:
-        skipped === 1
-          ? "Essa nota já existia, então deixei como estava. Ligue “Sobrescrever existentes” para refazer."
-          : `Essas ${skipped} notas já existiam, então deixei como estavam. Ligue “Sobrescrever existentes” para refazer.`,
+      tone: ambiguous > 0 ? "warning" : "info",
+      text: `Não escrevi nada novo: ${joinPortugueseList(skipParts)}.${hint}`,
     };
   }
 
   const parts: string[] = [];
   if (written > 0) parts.push(written === 1 ? "1 virou nota" : `${written} viraram notas`);
-  if (skipped > 0) parts.push(skipped === 1 ? "1 já existia" : `${skipped} já existiam`);
+  if (alreadyExists > 0) {
+    parts.push(alreadyExists === 1 ? "1 já existia" : `${alreadyExists} já existiam`);
+  }
+  if (duplicate > 0) {
+    parts.push(duplicate === 1 ? "1 era cópia repetida" : `${duplicate} eram cópias repetidas`);
+  }
+  if (ambiguous > 0) {
+    parts.push(ambiguous === 1 ? "1 tinha mais de uma nota" : `${ambiguous} tinham mais de uma nota`);
+  }
   if (errors > 0) parts.push(errors === 1 ? "1 deu erro" : `${errors} deram erro`);
   if (cancelled > 0) parts.push(cancelled === 1 ? "1 cancelado" : `${cancelled} cancelados`);
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} e ${parts.at(-1)}` : parts[0];
+  const list = joinPortugueseList(parts);
 
-  const tone: BatchTone = errors > 0 ? "warning" : written > 0 ? "success" : "info";
+  const needsAttention = errors > 0 || ambiguous > 0;
+  const tone: BatchTone = needsAttention ? "warning" : written > 0 ? "success" : "info";
   return {
     tone,
-    text: `Terminei! ${list}.${errors > 0 ? " Dá uma olhada na fila." : ""}`,
+    text: `Terminei! ${list}.${needsAttention ? " Dá uma olhada na fila." : ""}`,
   };
 }
