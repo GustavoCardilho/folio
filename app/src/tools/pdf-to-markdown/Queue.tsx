@@ -16,6 +16,7 @@ import {
   CircleAlert,
   FileText,
   LoaderCircle,
+  MessageCircle,
   TriangleAlert,
   X as XIcon,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import { X } from "@/components/animate-ui/icons/x";
 import { SuccessCard, type SuccessCardAction } from "@/components/SuccessCard";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { useAskFolio } from "@/folio/chat";
 import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
@@ -365,6 +367,7 @@ export function Queue() {
   const { config } = useConfig();
   const { preferences } = usePreferences();
   const { playSound } = useFolio();
+  const askFolioWithFile = useAskFolio();
 
   const fade = useTempoTransition(transition.fade);
   const enter = useTempoTransition(spring.entrance);
@@ -490,6 +493,13 @@ export function Queue() {
           readNote(firstNote);
         },
       };
+      secondaryActions.push({
+        label: "Perguntar ao Folio",
+        icon: MessageCircle,
+        onClick: () => {
+          askFolioWithFile(firstNote);
+        },
+      });
       secondaryActions.push({
         label: copy.revealFolder,
         icon: FolderOpen,

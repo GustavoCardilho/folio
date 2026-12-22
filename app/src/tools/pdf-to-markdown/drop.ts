@@ -1,6 +1,9 @@
 /** What Folio says about files dropped outside the converter, in its own voice. */
 
-export { isNotePath } from "@/tools/markdown-reader/links";
+import { isNotePath } from "@/tools/markdown-reader/links";
+import { isPdfPath } from "@/tools/pdf-tool/errors";
+
+export { isNotePath };
 
 interface DropMessage {
   text: string;
@@ -35,4 +38,51 @@ export function noteDropMessage(notes: number): { text: string; action: string }
   return notes === 1
     ? { text: "Isso é uma nota. Quer ler aqui?", action: "Ler" }
     : { text: `Recebi ${notes.toLocaleString("pt-BR")} notas. Quer ler a primeira?`, action: "Ler" };
+}
+
+/** Tools that work on one PDF at a time. */
+const SINGLE_PDF_TOOLS: ReadonlySet<string> = new Set([
+  "pdf-reader",
+  "split-pdf",
+  "protect-pdf",
+  "unlock-pdf",
+  "rotate-pdf",
+  "organize-pdf",
+  "watermark-pdf",
+  "number-pages-pdf",
+]);
+
+export interface DropRoute {
+  /** Files for the tool on screen. */
+  files: string[];
+  /** Files it does not take: Folio offers what to do with them. */
+  rest: string[];
+  /** It took only the first of several. */
+  onlyFirst: boolean;
+}
+
+/**
+ * Who gets files nobody claimed. A page claims its drops while it is mounted,
+ * but for a moment after switching tools the old one is still leaving.
+ */
+export function routeDrop(toolId: string | null, paths: readonly string[]): DropRoute {
+  const accepts =
+    toolId === null
+      ? () => false
+      : SINGLE_PDF_TOOLS.has(toolId)
+        ? isPdfPath
+        : toolId === "merge-pdf"
+          ? (path: string) => !isNotePath(path)
+          : toolId === "markdown-reader"
+            ? isNotePath
+            : () => false;
+  const taken = paths.filter(accepts);
+  const rest = paths.filter((path) => !accepts(path));
+  if (toolId === "merge-pdf" || taken.length <= 1) return { files: taken, rest, onlyFirst: false };
+  return { files: taken.slice(0, 1), rest, onlyFirst: true };
+}
+
+/** One drop, one message, whatever it brought. */
+export function notesAlongside(notes: number): string {
+  return notes === 1 ? "Também veio uma nota." : `Também vieram ${notes.toLocaleString("pt-BR")} notas.`;
 }

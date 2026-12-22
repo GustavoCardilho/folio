@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useIsPresent } from "motion/react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { Lock } from "lucide-react";
 
@@ -40,17 +41,20 @@ export function MergePdfPage() {
   });
 
   // Claim every non-note drop while on this page; `.md` notes still go to the reader offer.
+  const isPresent = useIsPresent();
   useEffect(
-    () =>
-      claimFileDrops({
+    () => {
+      if (!isPresent) return;
+      return claimFileDrops({
         accepts: (path) => !isNotePath(path),
         onDragStateChange: (dragging) => setIsDragging(dragging),
         onDrop: (paths) => {
           playSound("drop");
           void addPaths(paths);
         },
-      }),
-    [addPaths, playSound],
+      });
+    },
+    [addPaths, isPresent, playSound],
   );
 
   // Clear drag highlight when a merge starts.

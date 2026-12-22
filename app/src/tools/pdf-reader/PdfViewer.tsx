@@ -20,6 +20,7 @@ import {
   FileText,
   ListTree,
   Maximize2,
+  MessageCircle,
   Minus,
   Plus,
   RefreshCw,
@@ -87,6 +88,10 @@ export interface PdfViewerProps {
   onBack?: () => void;
   /** Full-page mode: pick another PDF file from disk. */
   onOpenOther?: () => void;
+  /** Panel mode: attach this PDF and open the Folio chat. */
+  onAskFolio?: () => void;
+  /** The page in view, each time it changes. */
+  onPageChange?: (path: string, page: number) => void;
   /** Panel mode: promote the PDF to the full-page PDF reader at the current page. */
   onExpandFullScreen?: (currentPage: number) => void;
   /** Panel mode: close the side panel. */
@@ -254,6 +259,8 @@ export function PdfViewer({
   variant = "page",
   onBack,
   onOpenOther,
+  onAskFolio,
+  onPageChange,
   onExpandFullScreen,
   onClose,
 }: PdfViewerProps) {
@@ -457,6 +464,11 @@ export function PdfViewer({
   }, [openState.status, outlineOpen]);
 
   const pages: readonly PageSize[] = openState.status === "ready" ? openState.info.pages : [];
+  const isReady = openState.status === "ready";
+  useEffect(() => {
+    if (isReady) onPageChange?.(path, currentPage);
+  }, [currentPage, isReady, onPageChange, path]);
+
   const outline: readonly OutlineItem[] = openState.status === "ready" ? openState.info.outline : [];
 
   const scaleForPage = useCallback(
@@ -999,6 +1011,22 @@ export function PdfViewer({
             onClick={() => void handleOpenSystem()}
           >
             <ExternalLinkIcon className="size-4" />
+          </Button>
+        ) : null}
+
+        {onAskFolio ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="panel-ask-folio"
+            className="shrink-0 text-primary hover:bg-primary/10 hover:text-primary"
+            aria-label="Perguntar ao Folio"
+            title="Perguntar ao Folio sobre este PDF"
+            onClick={onAskFolio}
+          >
+            <MessageCircle className="size-4" />
+            <span className="sr-only @[620px]:not-sr-only">Perguntar ao Folio</span>
           </Button>
         ) : null}
 

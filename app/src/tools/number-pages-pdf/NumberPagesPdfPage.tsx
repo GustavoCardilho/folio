@@ -12,7 +12,7 @@ import {
   pickSavePdfPath,
   revealFile,
 } from "@/api";
-import { useIncomingFiles, useNavigation } from "@/app/navigation";
+import { useIncomingFiles, useNavigation, useWorkInProgress } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Hash } from "@/components/animate-ui/icons/hash";
 import { Stamp } from "@/components/animate-ui/icons/stamp";
@@ -215,6 +215,8 @@ export function NumberPagesPdfPage() {
   useIncomingFiles(NUMBER_PAGES_TOOL_ID, (files) => {
     if (files[0]) void openFile(files[0]);
   });
+
+  useWorkInProgress((loadState.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void openFile(path), setIsDragging, running);
 
