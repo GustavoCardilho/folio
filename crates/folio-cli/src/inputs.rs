@@ -134,7 +134,7 @@ mod tests {
         // Broken symlink ending in .pdf
         symlink(root.join("missing.pdf"), root.join("broken.pdf")).unwrap();
 
-        let result = expand(&[root.clone()]);
+        let result = expand(std::slice::from_ref(&root));
         assert_eq!(result.ignored, 0);
         assert_eq!(result.pdfs, vec![pdf]);
 
@@ -158,7 +158,7 @@ mod tests {
         fs::write(&blocked_pdf, b"%PDF-1.4").unwrap();
 
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
-        let result = expand(&[root.clone()]);
+        let result = expand(std::slice::from_ref(&root));
         // Restore permissions so cleanup always succeeds (note: root user ignores chmod 000).
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
 
