@@ -120,13 +120,18 @@ impl AgentEvent {
 /// Never returns the raw command line.
 pub fn tool_label_for_command(raw_command: &str) -> &'static str {
     let inner = unwrap_shell_wrapper(raw_command);
-    let mut parts = inner.split_whitespace();
-    let Some(first) = parts.next() else {
-        return "Executando comando";
+    // The program may be a quoted path with spaces.
+    let (first, rest) = match inner.strip_prefix('"').and_then(|quoted| quoted.split_once('"')) {
+        Some(split) => split,
+        None => inner.split_once(char::is_whitespace).unwrap_or((inner, "")),
     };
+    if first.is_empty() {
+        return "Executando comando";
+    }
+    let mut parts = rest.split_whitespace();
 
     let program = first
-        .trim_matches(|c| c == '"' || c == '\'')
+        .trim_matches('\'')
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(first);
@@ -288,6 +293,7 @@ fn looks_like_permission_denial(text: &str) -> bool {
         || lower.contains("operation not permitted")
         || lower.contains("access is denied")
         || lower.contains("don't ask mode")
+        || lower.contains("policy forbids")
 }
 
 /// Pure parser for Claude Code's `--output-format stream-json --verbose
@@ -952,6 +958,18 @@ mod tests {
     const CLAUDE_FIXTURE: &str = include_str!("fixtures/claude_turn.jsonl");
     const CODEX_FIXTURE: &str = include_str!("fixtures/codex_turn.jsonl");
     const AGY_FIXTURE: &str = include_str!("fixtures/agy_turn.jsonl");
+
+    #[test]
+    fn labels_understand_the_full_path_of_the_cli() {
+        for cmd in [
+            "/data/agent/bin/folio-pdf merge a.pdf b.pdf",
+            r#""/home/a b/bin/folio-pdf" merge a.pdf"#,
+            r#"/usr/bin/zsh -lc '"/home/a b/bin/folio-pdf" merge a.pdf'"#,
+            r#""C:/Users/Ana B/bin/folio-pdf.exe" merge a.pdf"#,
+        ] {
+            assert_eq!(tool_label_for_command(cmd), "Mesclando PDFs", "{cmd}");
+        }
+    }
 
     #[test]
     fn friendly_portuguese_labels_never_leak_raw_commands() {
