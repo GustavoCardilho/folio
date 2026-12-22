@@ -269,17 +269,21 @@
     font-weight: 600;
     text-decoration: none;
   }
-  .note [data-footnotes] {
+  .note :is([data-footnotes], [data-loose-footnotes]) {
     margin-top: 3em;
     border-top: 1px solid var(--border);
     padding-top: 1.5em;
     font-size: 0.875rem;
     line-height: 1.65;
   }
-  .note [data-footnotes] > h2 {
+  .note :is([data-footnotes], [data-loose-footnotes]) > h2 {
     font-family: var(--font-sans);
     font-size: 0.875rem;
     margin-bottom: 0.75em;
+  }
+  .note [data-loose-footnotes] ul {
+    list-style: none;
+    padding-left: 0;
   }
   .note [data-footnotes] li {
     scroll-margin-top: 4.5rem;
