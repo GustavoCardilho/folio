@@ -127,7 +127,7 @@ pub use runner::{
 };
 pub use template::{
     check_safe_filename_template, check_safe_folder_path, check_safe_subfolder_template,
-    is_valid_id, parse_template, render_template, sanitize_filename, sanitize_relative_subfolder,
+    is_valid_id, parse_template, quote_content, render_ai_template, render_template, sanitize_filename, sanitize_relative_subfolder,
     template_vars, PathSafetyError, TemplateContext, TemplateError, TemplateSegment, TemplateVar,
     BUILTIN_TEMPLATE_VARS,
 };
