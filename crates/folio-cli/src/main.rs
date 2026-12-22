@@ -1,5 +1,5 @@
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use folio_cli::{config, convert_file_in, inputs, ConvertOptions, ConvertStatus, Library};
 use folio_pdf::{MergePhase, MergeProgress};
 use std::io::{IsTerminal, Write};
@@ -57,8 +57,23 @@ enum Command {
     Inspect { input: PathBuf },
 }
 
+fn build_command() -> clap::Command {
+    let mut cmd = Cli::command();
+    if let Some(name) = std::env::var_os("FOLIO_BIN_NAME").filter(|v| !v.is_empty()) {
+        if let Some(name) = name.to_str() {
+            cmd = cmd.bin_name(name.to_owned());
+        }
+    }
+    cmd
+}
+
+fn parse_cli() -> Cli {
+    let matches = build_command().get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
 fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+    match parse_cli().command {
         Command::Inspect { input } => {
             let raw = folio_text::extract(&input)?;
             println!("{}", serde_json::to_string_pretty(&raw)?);
@@ -186,4 +201,54 @@ fn run_batch(files: &[PathBuf], opts: &ConvertOptions, library: &Library, jobs: 
         }
     });
     failed.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn version_keeps_folio_prefix_for_all_invoked_names() {
+        let expected = format!("folio {}\n", env!("CARGO_PKG_VERSION"));
+
+        for (bin_override, argv0) in [(None, "folio-pdf"), (None, "folio"), (Some("folio-pdf"), "folio.exe")] {
+            let mut cmd = Cli::command();
+            if let Some(name) = bin_override {
+                cmd = cmd.bin_name(name);
+            }
+            let err = cmd.try_get_matches_from([argv0, "--version"]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(err.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn help_usage_reflects_invoked_command_name() {
+        let err = Cli::command().try_get_matches_from(["folio-pdf", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf <COMMAND>"));
+
+        let err = Cli::command().try_get_matches_from(["folio-pdf", "convert", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf convert"));
+
+        let err = Cli::command().try_get_matches_from(["folio", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio <COMMAND>"));
+
+        let err = Cli::command()
+            .bin_name("folio-pdf")
+            .try_get_matches_from(["folio.exe", "--help"])
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf <COMMAND>"));
+
+        let err = Cli::command()
+            .bin_name("folio-pdf")
+            .try_get_matches_from(["folio.exe", "convert", "--help"])
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf convert"));
+    }
 }
