@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use mupdf::pdf::PdfDocument;
+use mupdf::MetadataName;
+
+use crate::error::ToolError;
+use crate::forms;
+use crate::view::PageSize;
 
 /// Why a file cannot be opened or processed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +47,161 @@ pub(crate) struct Source {
     /// Whether the input required a non-empty password to open (outputs must be
     /// re-encrypted with that same password, except in `unlock`).
     pub locked: bool,
+}
+
+/// Encryption state of a PDF file reported by [`info`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncryptionState {
+    /// Not encrypted.
+    None,
+    /// Requires a password to open.
+    Locked,
+    /// Opens without a user password, but has owner-password restrictions.
+    Restricted,
+}
+
+/// Detailed metadata and structure summary returned by [`info`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfInfo {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub encryption: EncryptionState,
+    /// Page count when readable (`None` if locked and unreadable without a password).
+    pub pages: Option<u32>,
+    /// Visible CropBox page sizes in PDF points; empty when locked without a password.
+    pub page_sizes: Vec<PageSize>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    /// Whether a digital signature is present (`None` when locked without a password).
+    pub signed: Option<bool>,
+}
+
+/// Inspects a PDF's page count, page sizes, title, author, encryption state
+/// and digital signature presence.
+///
+/// Succeeds on a locked PDF even when `password` is `None`, reporting
+/// [`EncryptionState::Locked`]. Passing a wrong `password` returns
+/// [`ToolError::WrongPassword`] without leaking the password.
+pub fn info(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError> {
+    catch_unwind(AssertUnwindSafe(|| info_inner(path, password)))
+        .unwrap_or_else(|_| Err(ToolError::Internal("PDF backend panic".into())))
+}
+
+fn info_inner(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError> {
+    check_file(path).map_err(|problem| ToolError::from_problem(path, problem))?;
+    let bytes = std::fs::metadata(path).map_or(0, |meta| meta.len());
+    let unreadable = |err: mupdf::Error| ToolError::Unreadable {
+        path: path.to_path_buf(),
+        detail: err.to_string(),
+    };
+    let mut doc = open_raw(path).map_err(|problem| ToolError::from_problem(path, problem))?;
+
+    let needs_password = doc.needs_password().map_err(unreadable)?;
+    let has_encrypt_dict = doc
+        .trailer()
+        .ok()
+        .and_then(|trailer| trailer.get_dict("Encrypt").ok().flatten())
+        .is_some_and(|encrypt| !encrypt.is_null().unwrap_or(true));
+
+    let mut unlocked = true;
+    let encryption = if needs_password {
+        match password {
+            None => {
+                if doc.authenticate("").map_err(unreadable)? {
+                    EncryptionState::Restricted
+                } else {
+                    unlocked = false;
+                    EncryptionState::Locked
+                }
+            }
+            Some(pwd) => {
+                if pwd.contains('\0') {
+                    return Err(ToolError::WrongPassword(path.to_path_buf()));
+                }
+                let ok = doc
+                    .authenticate(pwd)
+                    .map_err(|_| ToolError::WrongPassword(path.to_path_buf()))?;
+                if !ok {
+                    return Err(ToolError::WrongPassword(path.to_path_buf()));
+                }
+                EncryptionState::Locked
+            }
+        }
+    } else if has_encrypt_dict {
+        if let Some(pwd) = password {
+            if pwd.contains('\0') {
+                return Err(ToolError::WrongPassword(path.to_path_buf()));
+            }
+            let ok = doc
+                .authenticate(pwd)
+                .map_err(|_| ToolError::WrongPassword(path.to_path_buf()))?;
+            if !ok {
+                return Err(ToolError::WrongPassword(path.to_path_buf()));
+            }
+        }
+        EncryptionState::Restricted
+    } else {
+        EncryptionState::None
+    };
+
+    let meta_field = |doc: &PdfDocument, name: MetadataName| -> Option<String> {
+        doc.metadata(name)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+
+    if !unlocked {
+        let pages = doc
+            .page_count()
+            .ok()
+            .and_then(|c| u32::try_from(c).ok())
+            .filter(|&c| c > 0);
+        return Ok(PdfInfo {
+            path: path.to_path_buf(),
+            bytes,
+            encryption,
+            pages,
+            page_sizes: Vec::new(),
+            title: meta_field(&doc, MetadataName::Title),
+            author: meta_field(&doc, MetadataName::Author),
+            signed: None,
+        });
+    }
+
+    let count = match doc.page_count() {
+        Ok(count) if count > 0 => count,
+        _ => doc.page_count().map_err(unreadable)?,
+    };
+    let pages = u32::try_from(count)
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| ToolError::Unreadable {
+            path: path.to_path_buf(),
+            detail: "the PDF has no pages".into(),
+        })?;
+
+    let mut page_sizes = Vec::with_capacity(pages as usize);
+    for idx in 0..count {
+        let page = doc.load_pdf_page(idx).map_err(unreadable)?;
+        let bounds = page.bounds().map_err(unreadable)?;
+        page_sizes.push(PageSize {
+            width: (bounds.x1 - bounds.x0).max(0.0),
+            height: (bounds.y1 - bounds.y0).max(0.0),
+        });
+    }
+
+    let signed = forms::has_digital_signature(&doc, pages).map_err(unreadable)?;
+    Ok(PdfInfo {
+        path: path.to_path_buf(),
+        bytes,
+        encryption,
+        pages: Some(pages),
+        page_sizes,
+        title: meta_field(&doc, MetadataName::Title),
+        author: meta_field(&doc, MetadataName::Author),
+        signed: Some(signed),
+    })
 }
 
 /// Page count and size of one PDF, or what keeps it from being opened.
