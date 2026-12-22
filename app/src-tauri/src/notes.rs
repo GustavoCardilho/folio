@@ -273,9 +273,13 @@ fn contained_file(
 ) -> Result<PathBuf, NoteError> {
     let roots: Vec<&Path> = note.parent().into_iter().chain(destination).collect();
 
+    // The note's path is canonical. The destination is as the user wrote it and
+    // may go through a link or a Windows short name, so compare with both forms.
+    let canonical_destination = destination.and_then(|dir| fs::canonicalize(dir).ok());
     let lexical = normalize(path);
-    let inside = |root: &&Path| lexical.starts_with(normalize(&strip_verbatim(root)));
-    if !roots.iter().any(inside) || !has_extension(&lexical, extensions) {
+    let inside = |root: &Path| lexical.starts_with(normalize(&strip_verbatim(root)));
+    let allowed = roots.iter().copied().chain(canonical_destination.as_deref()).any(inside);
+    if !allowed || !has_extension(&lexical, extensions) {
         return Err(NoteError::Denied);
     }
 
@@ -743,6 +747,11 @@ mod tests {
         std::os::unix::fs::symlink(&destination, &alias).unwrap();
         assert!(read_image(&note, "assets/x/fig-1.png", Some(&alias)).is_ok());
         assert!(resolve_link(&alias.join("note.md"), "deep", Some(&alias)).is_some());
+        // The note's path is canonical and the destination's is not: `..` must still match.
+        let deep = alias.join("sub/deep.md");
+        assert_eq!(resolve_link(&deep, "../note.md", Some(&alias)), Some(fs::canonicalize(&note).unwrap()));
+        assert!(read_image(&deep, "../assets/x/fig-1.png", Some(&alias)).is_ok());
+        assert_eq!(read_image(&deep, "../../../secret.png", Some(&alias)), Err(NoteError::Denied));
     }
 
     #[test]
