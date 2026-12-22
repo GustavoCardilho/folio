@@ -103,6 +103,8 @@ en.ScriptNotStarted=Windows PowerShell could not be started: %1
 ptbr.ScriptNotStarted=Não foi possível iniciar o Windows PowerShell: %1
 en.ScriptMissing=This file is missing: %1
 ptbr.ScriptMissing=Este arquivo não foi encontrado: %1
+en.RepairThenUninstall=To fix this, run Folio-Setup.exe again to repair Folio. Then uninstall it.
+ptbr.RepairThenUninstall=Para resolver, execute o Folio-Setup.exe de novo para reparar o Folio. Depois, desinstale-o.
 en.FilesMissing=The installed files were not found in %1.
 ptbr.FilesMissing=Os arquivos instalados não foram encontrados em %1.
 en.EngineMissing=Folio is installed, but its image engine could not be downloaded. Converting text works; figures do not yet.%n%nConnect to the internet and run Folio-Setup.exe again. Details are in this file:%n%1
@@ -161,6 +163,14 @@ end;
 function GetAppExe(Param: String): String;
 begin
   Result := AddBackslash(InstallRoot) + 'current\bin\' + AppProcessName;
+end;
+
+// install.ps1 removes current\ first, so a removal that stopped halfway leaves
+// only versions\ behind.
+function HasFolioFiles: Boolean;
+begin
+  Result := DirExists(AddBackslash(InstallRoot) + 'current') or
+    DirExists(AddBackslash(InstallRoot) + 'versions');
 end;
 
 // uv creates the environment before it downloads anything, so look for the
@@ -390,9 +400,14 @@ begin
   if CurUninstallStep = usUninstall then begin
     Script := ExpandConstant('{app}\install.ps1');
     // Without the script there is nothing left to do if Folio is gone too.
-    if not FileExists(Script) and not DirExists(AddBackslash(InstallRoot) + 'current') then
+    if not FileExists(Script) and not HasFolioFiles then
       Exit;
     if not RunInstallScript(Script, 'uninstall -Yes', '', '', 'Folio-Uninstall.log') then begin
+      // Trying again cannot help here: only Setup can put the script back.
+      if not FileExists(Script) then begin
+        AppendToScriptLog(CustomMessage('RepairThenUninstall'));
+        ScriptError := ScriptError + #13#10#13#10 + CustomMessage('RepairThenUninstall');
+      end;
       SuppressibleMsgBox(FmtMessage(CustomMessage('UninstallFailed'), [ScriptError, ScriptLog]),
         mbCriticalError, MB_OK, IDOK);
       Abort;
