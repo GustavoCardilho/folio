@@ -1,7 +1,7 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use folio_cli::{config, convert_file_in, inputs, ConvertOptions, ConvertStatus, Library};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -63,8 +63,7 @@ fn main() -> anyhow::Result<()> {
                 overwrite,
                 crossref,
             };
-            let files = inputs::expand(std::slice::from_ref(&input)).pdfs;
-            anyhow::ensure!(!files.is_empty(), "no PDF files found in {}", input.display());
+            let files = resolve_cli_inputs(&input)?;
             let jobs = jobs
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
                 .max(1);
@@ -76,6 +75,33 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Resolve a CLI input path: missing paths fail explicitly, an explicitly named
+/// single file is tried regardless of extension, and directories expand
+/// recursively through `inputs::expand`.
+fn resolve_cli_inputs(input: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let meta = match std::fs::metadata(input) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("path does not exist: {}", input.display());
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot read {}", input.display()));
+        }
+    };
+    if meta.is_file() {
+        return Ok(vec![input.to_path_buf()]);
+    }
+    if meta.is_dir() {
+        let _ = std::fs::read_dir(input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        let dir = input.to_path_buf();
+        let files = inputs::expand(std::slice::from_ref(&dir)).pdfs;
+        anyhow::ensure!(!files.is_empty(), "no PDF files found in {}", input.display());
+        return Ok(files);
+    }
+    Ok(vec![input.to_path_buf()])
 }
 
 /// Convert files on `jobs` threads; prints one line per file. Returns failures.
