@@ -64,6 +64,10 @@ def _normalize_image_names(doc: pymupdf.Document) -> None:
         doc.update_object(page.xref, new_page_obj)
 
 
+_PDF_STRING = rb"(?:<[0-9A-Fa-f]{32}>|\((?:\\.|[^\\()])*\))"
+TRAILER_ID = re.compile(rb"/ID\[" + _PDF_STRING + rb"\s*" + _PDF_STRING + rb"\]", re.DOTALL)
+
+
 def serialize_deterministic(
     doc: pymupdf.Document, metadata: dict[str, str] | None
 ) -> bytes:
@@ -76,10 +80,11 @@ def serialize_deterministic(
     doc.del_xml_metadata()
     raw = doc.tobytes(garbage=4, deflate=True, clean=True)
 
-    # PyMuPDF stamps a random /ID[<hex><hex>] in the trailer after xref.
-    # Replacing the two 32-hex digests in place keeps exact byte offsets valid
-    # while making the output 100% byte-for-byte deterministic.
-    match = re.search(rb"/ID\[<[0-9A-Fa-f]{32}><[0-9A-Fa-f]{32}>\]", raw)
+    # PyMuPDF stamps a random /ID in the trailer, as two hex strings <...> or,
+    # when that is shorter, literal strings (...) with escapes. The trailer comes
+    # after xref, so replacing them keeps every byte offset valid while making
+    # the output 100% byte-for-byte deterministic.
+    match = TRAILER_ID.search(raw, raw.rindex(b"trailer"))
     if match is not None:
         body = raw[: match.start()] + raw[match.end() :]
         digest = hashlib.md5(body).hexdigest().upper().encode("ascii")
