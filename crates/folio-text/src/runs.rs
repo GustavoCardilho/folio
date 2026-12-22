@@ -6,7 +6,7 @@ use folio_core::model::{Rect, TextRun, WordBreak};
 use mupdf::text_page::TextBlockType;
 use mupdf::{Quad, TextPage};
 
-use crate::font::{resolve_style, strip_subset_prefix, FontStyle};
+use crate::font::{resolve_style, strip_subset_prefix, style_from_name, FontStyle};
 
 /// Maximum font size difference (in points) before splitting a run.
 const SIZE_EPSILON: f32 = 0.1;
@@ -110,6 +110,7 @@ pub(crate) fn extract_page_runs(
         for line in block.lines() {
             let mut current: Option<PendingRun> = None;
             let mut pending_space = false;
+            let mut soft_hyphen = None;
 
             for ch in line.chars() {
                 let Some(value) = ch.char() else {
@@ -122,6 +123,13 @@ pub(crate) fn extract_page_runs(
                     if current.is_some() {
                         pending_space = true;
                     }
+                    continue;
+                }
+
+                // A soft hyphen only shows at the end of a line, where it tells
+                // that the word goes on.
+                if value == '\u{AD}' {
+                    soft_hyphen = quad_to_rect(ch.quad(), ox, oy);
                     continue;
                 }
 
@@ -146,8 +154,14 @@ pub(crate) fn extract_page_runs(
                     .as_ref()
                     .map(|f| strip_subset_prefix(f.name()))
                     .unwrap_or("");
-                let style =
+                soft_hyphen = None;
+                let mut style =
                     resolve_style(clean_font, font_handle.as_ref(), ch.flags(), descriptors);
+                // A font with few glyphs, such as a symbol font, may claim to be
+                // fixed-pitch. Code is not written in Greek or Chinese.
+                if value >= '\u{370}' && !style_from_name(clean_font).monospace {
+                    style.monospace = false;
+                }
                 let color = ch.argb() & 0x00FF_FFFF;
 
                 let should_continue = current.as_ref().is_some_and(|run| {
@@ -188,7 +202,11 @@ pub(crate) fn extract_page_runs(
                 }
             }
 
-            if let Some(finished) = current.take() {
+            if let Some(mut finished) = current.take() {
+                if let Some(bbox) = soft_hyphen {
+                    finished.text.push('\u{AD}');
+                    finished.bbox = finished.bbox.union(&bbox);
+                }
                 runs.push(finished.into_text_run());
             }
         }
