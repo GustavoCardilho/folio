@@ -66,7 +66,7 @@ export const strings = {
   },
 
   dialogs: {
-    pickVaultTitle: "Escolher pasta do cofre do Obsidian",
+    pickVaultTitle: "Escolher a pasta das notas",
     pickPdfsTitle: "Escolher artigos em PDF",
     pdfFilterName: "Arquivos PDF",
   },
