@@ -5,9 +5,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use mupdf::pdf::{Encryption, PdfWriteOptions};
+use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
 
+use crate::copy;
 use crate::error::ToolError;
+use crate::forms;
 use crate::io;
 use crate::source::{self, PdfProblem};
 
@@ -24,6 +26,9 @@ pub struct SecurityReport {
     pub output: PathBuf,
     pub pages: usize,
     pub bytes: u64,
+    /// Whether the input had a digital signature, which does not remain valid
+    /// after rewriting the PDF.
+    pub signed_input: bool,
 }
 
 /// Encrypts `input` with AES-256 using `new_password` as both the user and
@@ -56,10 +61,12 @@ pub fn protect(
 /// `output`.
 ///
 /// - Returns [`ToolError::NotEncrypted`] when `input` is not encrypted.
-/// - Returns [`ToolError::Encrypted`] when `input` requires a password and
+/// - Returns [`ToolError::Encrypted`] when `input` requires a user password and
 ///   `password` is `None`.
+/// - Returns [`ToolError::Restricted`] when `input` opens without a user
+///   password but has owner restrictions and `password` is `None`.
 /// - Returns [`ToolError::WrongPassword`] when `password` does not unlock
-///   `input`.
+///   `input` (or does not match the owner password on a restricted PDF).
 /// - `output` must not resolve to `input`.
 /// - The written temporary file is verified to open without a password before
 ///   moving into `output`.
@@ -102,10 +109,13 @@ fn run_protect(
         Err(problem) => return Err(ToolError::from_problem(input, problem)),
     };
     let pages = source.pages;
+    let signed_input = forms::has_digital_signature(&source.doc, pages)
+        .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
     stop_if(cancel)?;
     let temporary = io::temporary_file(&target, output, "protect").map_err(ToolError::from_io)?;
 
+    pad_empty_page_streams(&source.doc, pages);
     let options = aes256_options(new_password)?;
     io::save_with_options(&source.doc, &temporary, options)
         .map_err(|err| ToolError::write_failed(output, err))?;
@@ -118,7 +128,7 @@ fn run_protect(
     stop_if(cancel)?;
     io::persist_checked(temporary, &target, output, replace).map_err(ToolError::from_io)?;
 
-    Ok(SecurityReport { output: output.to_path_buf(), pages: pages as usize, bytes })
+    Ok(SecurityReport { output: output.to_path_buf(), pages: pages as usize, bytes, signed_input })
 }
 
 fn run_unlock(
@@ -142,7 +152,21 @@ fn run_unlock(
     if !source.encrypted {
         return Err(ToolError::NotEncrypted(input.to_path_buf()));
     }
+    if source.restricted {
+        match password {
+            None => return Err(ToolError::Restricted(input.to_path_buf())),
+            // On an owner-restricted PDF (empty user password), an empty or
+            // SASLprep-empty password only matches the empty user password, not
+            // the owner password.
+            Some(pw) if pw.is_empty() || is_ignorable_only(pw) => {
+                return Err(ToolError::WrongPassword(input.to_path_buf()));
+            }
+            Some(_) => {}
+        }
+    }
     let pages = source.pages;
+    let signed_input = forms::has_digital_signature(&source.doc, pages)
+        .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
     stop_if(cancel)?;
     let temporary = io::temporary_file(&target, output, "unlock").map_err(ToolError::from_io)?;
@@ -160,7 +184,25 @@ fn run_unlock(
     stop_if(cancel)?;
     io::persist_checked(temporary, &target, output, replace).map_err(ToolError::from_io)?;
 
-    Ok(SecurityReport { output: output.to_path_buf(), pages: pages as usize, bytes })
+    Ok(SecurityReport { output: output.to_path_buf(), pages: pages as usize, bytes, signed_input })
+}
+
+/// Characters stripped to nothing by SASLprep (RFC 4013 / RFC 3454 B.1), which
+/// could otherwise collapse to an empty string and match an empty user password.
+fn is_ignorable_only(text: &str) -> bool {
+    text.chars().all(|ch| {
+        matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{1806}'
+                | '\u{180B}'..='\u{180D}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+        )
+    })
 }
 
 fn validate_new_password(password: &str) -> Result<(), ToolError> {
@@ -203,7 +245,7 @@ pub(crate) fn aes256_options(password: &str) -> Result<PdfWriteOptions, ToolErro
 /// Saves `doc` to `temporary`, re-encrypting with AES-256 and verifying the
 /// written file whenever `reencrypt_password` is `Some`.
 pub(crate) fn save_preserving_protection(
-    doc: &mupdf::pdf::PdfDocument,
+    doc: &PdfDocument,
     temporary: &Path,
     output: &Path,
     expected_pages: u32,
@@ -211,12 +253,38 @@ pub(crate) fn save_preserving_protection(
 ) -> Result<(), ToolError> {
     match reencrypt_password {
         Some(pw) => {
+            pad_empty_page_streams(doc, expected_pages);
             let options = aes256_options(pw)?;
             io::save_with_options(doc, temporary, options)
                 .map_err(|err| ToolError::write_failed(output, err))?;
             verify_protected(temporary, pw, expected_pages)
         }
         None => io::save(doc, temporary).map_err(|err| ToolError::write_failed(output, err)),
+    }
+}
+
+/// Workaround for an upstream MuPDF AES-256 bug: `pdf_encrypted_len` returns 32
+/// for a 0-byte stream while `pdf_encrypt_data` writes 0 bytes, leaving a
+/// corrupted `/Length 32` empty stream. Padding 0-byte page content streams
+/// with a single space keeps them a valid PDF no-op of non-zero length.
+fn pad_empty_page_streams(doc: &PdfDocument, pages: u32) {
+    let Ok(count) = i32::try_from(pages) else { return };
+    for idx in 0..count {
+        let Ok(page) = doc.find_page(idx) else { continue };
+        let Ok(Some(contents)) = copy::get(&page, "Contents") else { continue };
+        let mut streams = if contents.is_array().unwrap_or(false) {
+            copy::items(&contents).unwrap_or_default()
+        } else {
+            vec![contents]
+        };
+        for stream in &mut streams {
+            if stream.is_indirect().unwrap_or(false)
+                && stream.is_stream().unwrap_or(false)
+                && stream.read_raw_stream().is_ok_and(|raw| raw.is_empty())
+            {
+                let _ = stream.write_stream_string(" ");
+            }
+        }
     }
 }
 
