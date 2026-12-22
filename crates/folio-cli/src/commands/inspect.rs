@@ -18,6 +18,10 @@ struct InspectJsonOutput<T: Serialize> {
 }
 
 pub fn run(args: InspectArgs) -> Result<(), CliError> {
+    // As when converting: such a PDF would take the whole process down.
+    if let Some(folio_pdf::PdfProblem::Unreadable(detail)) = folio_pdf::inspect(&args.input).problem {
+        return Err(CliError::new("unreadable", detail));
+    }
     let raw = folio_text::extract(&args.input)
         .map_err(|e| CliError::new("unreadable", e.to_string()))?;
     if args.json {

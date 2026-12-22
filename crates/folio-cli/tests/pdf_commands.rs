@@ -1663,6 +1663,15 @@ fn a_very_deep_page_tree_fails_to_convert_without_taking_the_process_down() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(parse_json(&out)["error"]["code"], "failed");
+
+    let out = folio_cmd(&dir.path().join("live"), &dir.path().join("cfg"))
+        .arg("inspect")
+        .arg(&pdf)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(parse_json(&out)["error"]["code"], "unreadable");
 }
 
 #[test]
