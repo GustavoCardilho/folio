@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { CircleAlert, FileText, ShieldAlert } from "lucide-react";
 
-import { inspectPdf, pickSavePdfPath, protectPdf, revealFile } from "@/api";
+import { pdfInfo, pickSavePdfPath, protectPdf, revealFile } from "@/api";
 import { useIncomingFiles } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Lock } from "@/components/animate-ui/icons/lock";
@@ -27,6 +27,7 @@ import {
 } from "@/tools/pdf-tool/PasswordPrompt";
 import { PdfDropZone, PdfFileBar, usePdfFileDrop } from "@/tools/pdf-tool/PdfFilePicker";
 import { PdfToolShell } from "@/tools/pdf-tool/PdfToolShell";
+import { SignedWarning } from "@/tools/pdf-tool/SignedWarning";
 import type { SecurityReport } from "@/tools/pdf-tool/types";
 
 export const PROTECT_TOOL_ID = "protect-pdf";
@@ -36,7 +37,7 @@ type ProtectState =
   | { status: "inspecting"; path: string }
   | { status: "needs_current"; path: string; bytes: number; error: string | null; checking: boolean }
   | { status: "error"; path: string; message: string }
-  | { status: "ready"; path: string; pages: number; bytes: number; hadPassword: boolean };
+  | { status: "ready"; path: string; pages: number; bytes: number; hadPassword: boolean; signed: boolean };
 
 /** Proteger PDF: AES-256 encryption with password confirmation and no recovery warning. */
 export function ProtectPdfPage() {
@@ -87,32 +88,15 @@ export function ProtectPdfPage() {
       }
 
       try {
-        const summary = await inspectPdf(path, currentPassword);
-        if (summary.problem === "encrypted") {
+        const info = await pdfInfo(path, currentPassword);
+        if (info.encryption === "locked" && currentPassword === null) {
           setState({
             status: "needs_current",
             path,
-            bytes: summary.bytes,
+            bytes: info.bytes,
             error: null,
             checking: false,
           });
-          return;
-        }
-        if (summary.problem === "wrong_password") {
-          setState({
-            status: "needs_current",
-            path,
-            bytes: summary.bytes,
-            error: "Senha atual incorreta. Tente de novo.",
-            checking: false,
-          });
-          return;
-        }
-        if (summary.problem === "missing" || summary.problem === "unreadable") {
-          const msg = formatPdfToolError(
-            parsePdfToolError({ code: summary.problem, path }),
-          ).text;
-          setState({ status: "error", path, message: msg });
           return;
         }
 
@@ -120,12 +104,23 @@ export function ProtectPdfPage() {
         setState({
           status: "ready",
           path,
-          pages: summary.pages ?? 0,
-          bytes: summary.bytes,
+          pages: info.pages ?? 0,
+          bytes: info.bytes,
           hadPassword: currentPassword !== null,
+          signed: info.signed === true,
         });
       } catch (err) {
         const parsed = parsePdfToolError(err);
+        if (parsed.code === "wrong_password") {
+          setState((prev) => ({
+            status: "needs_current",
+            path,
+            bytes: prev.status === "needs_current" ? prev.bytes : 0,
+            error: "Senha atual incorreta. Tente de novo.",
+            checking: false,
+          }));
+          return;
+        }
         setState({ status: "error", path, message: formatPdfToolError(parsed).text });
       }
     },
@@ -354,6 +349,7 @@ export function ProtectPdfPage() {
           data-testid="protect-form"
           className="flex flex-col gap-5 rounded-2xl border bg-card p-6 shadow-xs"
         >
+          {state.signed ? <SignedWarning /> : null}
           <div className="flex flex-col gap-4">
             <PasswordField
               ref={newPwdRef}

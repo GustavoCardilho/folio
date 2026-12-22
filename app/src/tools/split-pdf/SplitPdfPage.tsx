@@ -5,6 +5,7 @@ import { CircleAlert, FileText, Lock } from "lucide-react";
 import {
   cancelPdfTool,
   onSplitProgress,
+  pdfInfo,
   pdfViewClose,
   pdfViewOpen,
   pickOutputFolder,
@@ -39,6 +40,7 @@ import { PasswordPrompt } from "@/tools/pdf-tool/PasswordPrompt";
 import { PdfDropZone, PdfFileBar, usePdfFileDrop } from "@/tools/pdf-tool/PdfFilePicker";
 import { PdfThumbnailGrid } from "@/tools/pdf-tool/PdfThumbnailGrid";
 import { PdfToolShell } from "@/tools/pdf-tool/PdfToolShell";
+import { SignedWarning } from "@/tools/pdf-tool/SignedWarning";
 import type {
   PdfToolError,
   PdfViewInfo,
@@ -68,7 +70,7 @@ type LoadState =
   | { status: "loading"; path: string }
   | { status: "locked"; path: string; error: string | null; submitting: boolean }
   | { status: "error"; path: string; error: PdfToolError }
-  | { status: "ready"; info: PdfViewInfo; locked: boolean };
+  | { status: "ready"; info: PdfViewInfo; locked: boolean; signed: boolean };
 
 /** Dividir PDF: live `plan_split` preview, plain Portuguese range errors and clickable thumbnails. */
 export function SplitPdfPage() {
@@ -159,7 +161,10 @@ export function SplitPdfPage() {
       }
 
       try {
-        const info = await pdfViewOpen(path, password);
+        const [info, meta] = await Promise.all([
+          pdfViewOpen(path, password),
+          pdfInfo(path, password).catch(() => null),
+        ]);
         closeActiveDoc();
         docIdRef.current = info.id;
         passwordRef.current = password;
@@ -167,7 +172,7 @@ export function SplitPdfPage() {
         setOutDir(dir);
         setRangesText(info.pages.length > 1 ? `1-${Math.ceil(info.pages.length / 2)}, ${Math.ceil(info.pages.length / 2) + 1}-${info.pages.length}` : "1");
         setEveryCount(String(Math.min(2, Math.max(1, info.pages.length))));
-        setLoadState({ status: "ready", info, locked: password !== null });
+        setLoadState({ status: "ready", info, locked: password !== null, signed: meta?.signed === true });
       } catch (err) {
         const parsed = parsePdfToolError(err);
         if (parsed.code === "encrypted") {
@@ -559,6 +564,7 @@ export function SplitPdfPage() {
         </div>
       ) : (
         <>
+          {loadState.signed ? <SignedWarning /> : null}
           {/* Mode selector */}
           <section className="flex flex-col gap-3 rounded-2xl border bg-card p-5 shadow-xs">
             <h2 className="text-sm font-semibold">Como você quer dividir?</h2>

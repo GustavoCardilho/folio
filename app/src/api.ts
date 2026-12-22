@@ -16,23 +16,32 @@ import type {
   PdfSummary,
 } from "./tools/merge-pdf/types.ts";
 import type {
+  EditProgress,
+  EditReport,
+  NumberPagesPdfRequest,
+  OrganizePdfRequest,
   PageSearchHits,
+  PdfInfo,
   PdfViewInfo,
   PlannedPart,
   ProtectPdfRequest,
+  RotatePdfRequest,
   SecurityReport,
   SinglePdfSummary,
   SplitPdfRequest,
   SplitPlanRequest,
   SplitProgress,
   SplitReport,
+  StampInput,
   TextLine,
   UnlockPdfRequest,
+  WatermarkPdfRequest,
 } from "./tools/pdf-tool/types.ts";
 
 const PROGRESS_EVENT = "conversion-progress";
 const MERGE_PROGRESS_EVENT = "merge-progress";
 const SPLIT_PROGRESS_EVENT = "split-progress";
+const EDIT_PROGRESS_EVENT = "edit-progress";
 
 export async function getConfig(): Promise<AppConfig> {
   return invoke<AppConfig>("get_config");
@@ -111,6 +120,14 @@ export async function inspectPdf(
   return invoke<SinglePdfSummary>("inspect_pdf", { path, password });
 }
 
+/** Detailed PDF metadata (encryption, signature presence, page sizes, title/author). */
+export async function pdfInfo(
+  path: string,
+  password: string | null = null,
+): Promise<PdfInfo> {
+  return invoke<PdfInfo>("pdf_info", { path, password });
+}
+
 /** Preview the exact output files of a split plan without writing to disk. */
 export async function planSplitPdf(request: SplitPlanRequest): Promise<PlannedPart[]> {
   return invoke<PlannedPart[]>("plan_split_pdf", { request });
@@ -129,6 +146,34 @@ export async function protectPdf(request: ProtectPdfRequest): Promise<SecurityRe
 /** Save an unencrypted copy of one PDF. Rejects with a `PdfToolError`. */
 export async function unlockPdf(request: UnlockPdfRequest): Promise<SecurityReport> {
   return invoke<SecurityReport>("unlock_pdf", { request });
+}
+
+/** Rotate all or selected pages of a PDF. Rejects with a `PdfToolError`. */
+export async function rotatePdf(request: RotatePdfRequest): Promise<EditReport> {
+  return invoke<EditReport>("rotate_pdf", { request });
+}
+
+/** Reorder, delete, duplicate and rotate pages of a PDF. Rejects with a `PdfToolError`. */
+export async function organizePdf(request: OrganizePdfRequest): Promise<EditReport> {
+  return invoke<EditReport>("organize_pdf", { request });
+}
+
+/** Apply a text or image watermark to a PDF. Rejects with a `PdfToolError`. */
+export async function watermarkPdf(request: WatermarkPdfRequest): Promise<EditReport> {
+  return invoke<EditReport>("watermark_pdf", { request });
+}
+
+/** Stamp page numbers onto a PDF. Rejects with a `PdfToolError`. */
+export async function numberPagesPdf(request: NumberPagesPdfRequest): Promise<EditReport> {
+  return invoke<EditReport>("number_pages_pdf", { request });
+}
+
+export async function onEditProgress(
+  handler: (progress: EditProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<EditProgress>(EDIT_PROGRESS_EVENT, (ev) => {
+    handler(ev.payload);
+  });
 }
 
 export async function cancelPdfTool(): Promise<void> {
@@ -163,6 +208,22 @@ export async function pdfViewRender(
   scale: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const bytes = await invoke<ArrayBuffer | number[]>("pdf_view_render", { id, page, scale });
+  return new Uint8Array(bytes);
+}
+
+/** Render a live watermark or page-number preview of a 1-based page to PNG bytes (never base64). */
+export async function pdfViewPreview(
+  id: string,
+  page: number,
+  scale: number,
+  stamp: StampInput,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = await invoke<ArrayBuffer | number[]>("pdf_view_preview", {
+    id,
+    page,
+    scale,
+    stamp,
+  });
   return new Uint8Array(bytes);
 }
 
@@ -232,6 +293,16 @@ export async function pickOutputFolder(
     multiple: false,
     title,
     defaultPath: defaultPath ?? undefined,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickWatermarkImage(title = "Escolher imagem para marca d'água"): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [{ name: "Imagens (PNG ou JPEG)", extensions: ["png", "jpg", "jpeg"] }],
   });
   return typeof selected === "string" ? selected : null;
 }

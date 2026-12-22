@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { CheckCircle2, CircleAlert, FileText } from "lucide-react";
 
-import { inspectPdf, pickSavePdfPath, revealFile, unlockPdf } from "@/api";
+import { pdfInfo, pickSavePdfPath, revealFile, unlockPdf } from "@/api";
 import { useIncomingFiles, useNavigation } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Layers } from "@/components/animate-ui/icons/layers";
@@ -22,6 +22,7 @@ import {
 import { PasswordPrompt } from "@/tools/pdf-tool/PasswordPrompt";
 import { PdfDropZone, PdfFileBar, usePdfFileDrop } from "@/tools/pdf-tool/PdfFilePicker";
 import { PdfToolShell } from "@/tools/pdf-tool/PdfToolShell";
+import { SignedWarning } from "@/tools/pdf-tool/SignedWarning";
 import type { SecurityReport } from "@/tools/pdf-tool/types";
 
 export const UNLOCK_TOOL_ID = "unlock-pdf";
@@ -35,8 +36,9 @@ type UnlockState =
       bytes: number;
       mode: "locked" | "restricted";
       error: string | null;
+      signed: boolean;
     }
-  | { status: "open_ready"; path: string; pages: number; bytes: number }
+  | { status: "open_ready"; path: string; pages: number; bytes: number; signed: boolean }
   | { status: "not_encrypted"; path: string; pages: number; bytes: number }
   | { status: "error"; path: string; message: string };
 
@@ -63,30 +65,34 @@ export function UnlockPdfPage() {
     setState({ status: "inspecting", path });
 
     try {
-      const summary = await inspectPdf(path, null);
-      if (summary.problem === "encrypted") {
+      const info = await pdfInfo(path, null);
+      if (info.encryption === "locked") {
         setState({
           status: "needs_password",
           path,
-          bytes: summary.bytes,
+          bytes: info.bytes,
           mode: "locked",
           error: null,
+          signed: info.signed === true,
         });
         return;
       }
-      if (summary.problem === "missing" || summary.problem === "unreadable") {
-        const msg = formatPdfToolError(
-          parsePdfToolError({ code: summary.problem, path }),
-        ).text;
-        setState({ status: "error", path, message: msg });
+      if (info.encryption === "none") {
+        setState({
+          status: "not_encrypted",
+          path,
+          pages: info.pages ?? 0,
+          bytes: info.bytes,
+        });
         return;
       }
 
       setState({
         status: "open_ready",
         path,
-        pages: summary.pages ?? 0,
-        bytes: summary.bytes,
+        pages: info.pages ?? 0,
+        bytes: info.bytes,
+        signed: info.signed === true,
       });
     } catch (err) {
       const parsed = parsePdfToolError(err);
@@ -154,7 +160,7 @@ export function UnlockPdfPage() {
     } catch (err) {
       const parsed = parsePdfToolError(err);
       if (parsed.code === "wrong_password") {
-        setState({
+        setState((prev) => ({
           status: "needs_password",
           path,
           bytes,
@@ -163,27 +169,33 @@ export function UnlockPdfPage() {
             mode === "restricted"
               ? "Senha de permissões incorreta. Tente de novo."
               : "Senha incorreta. Tente de novo.",
-        });
+          signed:
+            prev.status === "needs_password" || prev.status === "open_ready" ? prev.signed : false,
+        }));
         return;
       }
       if (parsed.code === "encrypted") {
-        setState({
+        setState((prev) => ({
           status: "needs_password",
           path,
           bytes,
           mode: "locked",
           error: null,
-        });
+          signed:
+            prev.status === "needs_password" || prev.status === "open_ready" ? prev.signed : false,
+        }));
         return;
       }
       if (parsed.code === "restricted") {
-        setState({
+        setState((prev) => ({
           status: "needs_password",
           path,
           bytes,
           mode: "restricted",
           error: null,
-        });
+          signed:
+            prev.status === "needs_password" || prev.status === "open_ready" ? prev.signed : false,
+        }));
         return;
       }
       if (parsed.code === "not_encrypted") {
@@ -306,7 +318,8 @@ export function UnlockPdfPage() {
           Lendo o PDF…
         </div>
       ) : state.status === "needs_password" ? (
-        <div className="flex justify-center py-2">
+        <div className="flex flex-col items-center gap-4 py-2">
+          {state.signed ? <SignedWarning className="w-full max-w-md" /> : null}
           <PasswordPrompt
             mode={state.mode}
             fileName={splitPath(state.path).fileName || state.path}
@@ -327,6 +340,7 @@ export function UnlockPdfPage() {
           data-testid="unlock-open-ready"
           className="flex flex-col gap-4 rounded-2xl border bg-card p-6 shadow-xs"
         >
+          {state.signed ? <SignedWarning /> : null}
           <div className="flex flex-col gap-1">
             <h2 className="font-heading text-lg font-semibold tracking-tight">
               Esse PDF abre sem senha
@@ -363,6 +377,7 @@ export function UnlockPdfPage() {
                   bytes: state.bytes,
                   mode: "restricted",
                   error: null,
+                  signed: state.signed,
                 })
               }
             >

@@ -18,10 +18,30 @@ const THUMB_CACHE_LIMIT = 64;
 const THUMB_CONCURRENCY = 2;
 const ROW_GAP_PX = 12;
 
+export type ThumbnailBadgeTone =
+  | "primary"
+  | "muted"
+  | "part-1"
+  | "part-2"
+  | "part-3"
+  | "part-4"
+  | "part-5";
+
 export interface ThumbnailBadge {
   label: string;
-  tone?: "primary" | "muted";
+  tone?: ThumbnailBadgeTone;
 }
+
+const BADGE_TONE_CLASS: Record<ThumbnailBadgeTone, string> = {
+  primary: "bg-primary text-primary-foreground",
+  muted: "bg-muted/95 text-muted-foreground",
+  // Distinct, equally strong high-contrast (>= 4.5:1) part badges in both themes.
+  "part-1": "bg-[oklch(0.55_0.185_36)] text-white dark:bg-[oklch(0.7_0.17_40)] dark:text-[#1a1513]",
+  "part-2": "bg-[oklch(0.47_0.15_255)] text-white dark:bg-[oklch(0.7_0.14_250)] dark:text-[#101520]",
+  "part-3": "bg-[oklch(0.44_0.13_155)] text-white dark:bg-[oklch(0.72_0.14_155)] dark:text-[#0f1a14]",
+  "part-4": "bg-[oklch(0.47_0.16_312)] text-white dark:bg-[oklch(0.72_0.15_312)] dark:text-[#1a1120]",
+  "part-5": "bg-[oklch(0.48_0.14_70)] text-white dark:bg-[oklch(0.77_0.15_75)] dark:text-[#1c160b]",
+};
 
 export interface PdfThumbnailGridProps {
   /** Open `PdfView` handle id from `pdfViewOpen`. */
@@ -32,6 +52,8 @@ export interface PdfThumbnailGridProps {
   selectedPages?: ReadonlySet<number>;
   /** Optional pill badge shown on specific 1-based pages (e.g. split part or rotation). */
   pageBadges?: ReadonlyMap<number, ThumbnailBadge>;
+  /** Optional clockwise visual rotation in degrees (`0 | 90 | 180 | 270`) per 1-based page. */
+  pageRotations?: ReadonlyMap<number, number>;
   /** Called when the user clicks a thumbnail card. */
   onPageClick?: (page: number, event: MouseEvent<HTMLButtonElement>) => void;
   /** Optional extra overlay for upcoming tools (rotate, organize, drag handles). */
@@ -55,6 +77,7 @@ export function PdfThumbnailGrid({
   pages,
   selectedPages,
   pageBadges,
+  pageRotations,
   onPageClick,
   renderOverlay,
   minColumnWidth = 132,
@@ -227,6 +250,7 @@ export function PdfThumbnailGrid({
                 const url = urls.get(page);
                 const selected = selectedPages?.has(page) ?? false;
                 const badge = pageBadges?.get(page);
+                const rotation = pageRotations?.get(page) ?? 0;
                 const interactive = Boolean(onPageClick);
 
                 const content = (
@@ -240,7 +264,14 @@ export function PdfThumbnailGrid({
                           src={url}
                           alt={`Página ${page}`}
                           draggable={false}
-                          className="max-h-full max-w-full object-contain shadow-xs"
+                          style={
+                            rotation
+                              ? {
+                                  transform: `rotate(${rotation}deg)${rotation % 180 !== 0 ? " scale(0.76)" : ""}`,
+                                }
+                              : undefined
+                          }
+                          className="max-h-full max-w-full object-contain shadow-xs transition-transform duration-200 motion-reduce:transition-none"
                         />
                       ) : (
                         <div
@@ -252,11 +283,10 @@ export function PdfThumbnailGrid({
                       )}
                       {badge ? (
                         <span
+                          data-badge-tone={badge.tone ?? "primary"}
                           className={cn(
                             "absolute top-1.5 left-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold shadow-xs",
-                            badge.tone === "muted"
-                              ? "bg-muted/95 text-muted-foreground"
-                              : "bg-primary text-primary-foreground",
+                            BADGE_TONE_CLASS[badge.tone ?? "primary"],
                           )}
                         >
                           {badge.label}

@@ -9,6 +9,16 @@ import {
   type ReactNode,
 } from "react";
 
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
 /**
  * In-app navigation without a router: a desktop window has no address bar.
  * A view is either a tool id from the registry or one of the system pages.
@@ -63,6 +73,13 @@ export function transitionConsumeToolFiles(
   };
 }
 
+export interface NavigationGuardMessage {
+  title: string;
+  description: string;
+  stayLabel?: string;
+  leaveLabel?: string;
+}
+
 export interface NavigationValue {
   view: ViewId;
   navigate: (view: ViewId) => void;
@@ -72,6 +89,8 @@ export interface NavigationValue {
   pendingFiles: PendingToolFiles | null;
   /** Consume and clear pending files for `toolId`, returning them (or `null`). */
   consumeToolFiles: (toolId: string) => string[] | null;
+  /** Register an active unsaved-changes guard; returns an unregister callback. */
+  setGuard: (guard: NavigationGuardMessage | null) => void;
 }
 
 const NavigationContext = createContext<NavigationValue | null>(null);
@@ -87,8 +106,17 @@ export function NavigationProvider({
   const stateRef = useRef(state);
   stateRef.current = state;
   const seqRef = useRef(0);
+  const guardRef = useRef<NavigationGuardMessage | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<{
+    message: NavigationGuardMessage;
+    proceed: () => void;
+  } | null>(null);
 
-  const navigate = useCallback((view: ViewId) => {
+  const setGuard = useCallback((guard: NavigationGuardMessage | null) => {
+    guardRef.current = guard;
+  }, []);
+
+  const commitNavigate = useCallback((view: ViewId) => {
     setState((prev) => {
       const next = transitionNavigate(prev, view);
       stateRef.current = next;
@@ -96,7 +124,24 @@ export function NavigationProvider({
     });
   }, []);
 
-  const openTool = useCallback((id: string, files?: readonly string[]) => {
+  const navigate = useCallback(
+    (view: ViewId) => {
+      if (guardRef.current && view !== stateRef.current.view) {
+        setPendingLeave({
+          message: guardRef.current,
+          proceed: () => {
+            guardRef.current = null;
+            commitNavigate(view);
+          },
+        });
+        return;
+      }
+      commitNavigate(view);
+    },
+    [commitNavigate],
+  );
+
+  const commitOpenTool = useCallback((id: string, files?: readonly string[]) => {
     seqRef.current += 1;
     const seq = seqRef.current;
     setState(() => {
@@ -105,6 +150,24 @@ export function NavigationProvider({
       return next;
     });
   }, []);
+
+  const openTool = useCallback(
+    (id: string, files?: readonly string[]) => {
+      const targetView = toolView(id);
+      if (guardRef.current && targetView !== stateRef.current.view) {
+        setPendingLeave({
+          message: guardRef.current,
+          proceed: () => {
+            guardRef.current = null;
+            commitOpenTool(id, files);
+          },
+        });
+        return;
+      }
+      commitOpenTool(id, files);
+    },
+    [commitOpenTool],
+  );
 
   const consumeToolFiles = useCallback((toolId: string): string[] | null => {
     const { next, files } = transitionConsumeToolFiles(stateRef.current, toolId);
@@ -121,10 +184,73 @@ export function NavigationProvider({
       openTool,
       pendingFiles: state.pendingFiles,
       consumeToolFiles,
+      setGuard,
     }),
-    [state.view, state.pendingFiles, navigate, openTool, consumeToolFiles],
+    [state.view, state.pendingFiles, navigate, openTool, consumeToolFiles, setGuard],
   );
-  return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
+  return (
+    <NavigationContext.Provider value={value}>
+      {children}
+      <Dialog
+        open={pendingLeave !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingLeave(null);
+        }}
+      >
+        <DialogContent data-testid="unsaved-changes-dialog" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>{pendingLeave?.message.title}</DialogTitle>
+            <DialogDescription>{pendingLeave?.message.description}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingLeave(null)}>
+              {pendingLeave?.message.stayLabel ?? "Continuar editando"}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="unsaved-leave-confirm"
+              onClick={() => {
+                const action = pendingLeave?.proceed;
+                setPendingLeave(null);
+                action?.();
+              }}
+            >
+              {pendingLeave?.message.leaveLabel ?? "Sair sem salvar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </NavigationContext.Provider>
+  );
+}
+
+/**
+ * Ask the user before navigating away or closing the window when `when` is true.
+ */
+export function useNavigationGuard(when: boolean, message: NavigationGuardMessage): void {
+  const { setGuard } = useNavigation();
+  const title = message.title;
+  const description = message.description;
+  const stayLabel = message.stayLabel;
+  const leaveLabel = message.leaveLabel;
+
+  useEffect(() => {
+    if (!when) {
+      setGuard(null);
+      return;
+    }
+    setGuard({ title, description, stayLabel, leaveLabel });
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      setGuard(null);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [when, title, description, stayLabel, leaveLabel, setGuard]);
 }
 
 export function useNavigation(): NavigationValue {
