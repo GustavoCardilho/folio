@@ -92,6 +92,13 @@ pub fn without_underlines(rules: Rules, page: &PageWords) -> Rules {
     Rules { horizontal, vertical: rules.vertical }
 }
 
+/// An empty strip from `x0` to `x1`, and the rules that end on both sides of it.
+struct Strip {
+    x0: f32,
+    x1: f32,
+    pairs: Vec<(Rect, Rect)>,
+}
+
 /// Join the rules of a table that has an empty strip from top to bottom, with
 /// its own lines on each side. The strip separates two groups of columns; two
 /// tables side by side seldom have all their rows level, and have two captions.
@@ -100,23 +107,23 @@ pub fn join_halves(rules: Rules, page: &PageWords) -> Rules {
     sorted.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
     let level = |a: &Rect, b: &Rect| (a.y0 - b.y0).abs() <= 1.0;
     // Every pair of neighbors on one level, by the strip between them.
-    let mut strips: Vec<(f32, f32, Vec<(Rect, Rect)>)> = Vec::new();
+    let mut strips: Vec<Strip> = Vec::new();
     for a in &sorted {
         let next = sorted
             .iter()
             .filter(|b| level(a, b) && b.x0 > a.x1)
             .min_by(|x, y| x.x0.total_cmp(&y.x0));
         let Some(b) = next.filter(|b| b.x0 - a.x1 <= MAX_STRIP) else { continue };
-        let same = |s: &&mut (f32, f32, Vec<(Rect, Rect)>)| {
-            (s.0 - a.x1).abs() <= SAME_EXTENT && (s.1 - b.x0).abs() <= SAME_EXTENT
+        let same = |s: &&mut Strip| {
+            (s.x0 - a.x1).abs() <= SAME_EXTENT && (s.x1 - b.x0).abs() <= SAME_EXTENT
         };
         match strips.iter_mut().find(same) {
-            Some(strip) => strip.2.push((*a, *b)),
-            None => strips.push((a.x1, b.x0, vec![(*a, *b)])),
+            Some(strip) => strip.pairs.push((*a, *b)),
+            None => strips.push(Strip { x0: a.x1, x1: b.x0, pairs: vec![(*a, *b)] }),
         }
     }
     let mut horizontal = rules.horizontal;
-    for (x0, x1, pairs) in strips {
+    for Strip { x0, x1, pairs } in strips {
         let (Some(first), Some(last)) = (pairs.first(), pairs.last()) else { continue };
         let area = Rect::new(x0, first.0.y0 - 1.0, x1, last.0.y1 + 1.0);
         // On both sides no level without its other half.

@@ -653,37 +653,78 @@ fn a_long_full_grid_takes_linear_time() {
 
 // --- Found by a second review ---------------------------------------------
 
+/// A run of a given width, whatever its text: spaces stretch as in a justified line.
+fn stretched(text: &str, x0: f32, x1: f32, baseline: f32, size: f32) -> TextRun {
+    let scale = (x1 - x0) / width(text, 1.0);
+    let mut run = run(text, x0, baseline, scale);
+    run.size = size;
+    run.bbox = Rect::new(x0, baseline - size * 0.8, x1, baseline + size * 0.3);
+    run
+}
+
 #[test]
-fn a_line_repeated_on_every_page_does_not_close_a_table() {
+fn a_framed_note_does_not_close_what_is_above_it() {
+    // A contract: a line under its title, a box for each party, and a note.
+    let lines = [
+        ("Pelo presente instrumento particular, as partes abaixo qualificadas celebram o presente contrato de prestação de serviços de", 51.1, 543.6, 116.0, 10.0),
+        ("engenharia de software, regido pelas cláusulas seguintes:", 51.1, 278.8, 129.9, 10.0),
+        ("CONTRATANTE", 57.4, 123.5, 154.9, 9.0),
+        ("Instituto Meridional de Pesquisa", 57.4, 184.9, 167.3, 9.0),
+        ("CNPJ: 23.456.789/0001-10", 57.4, 166.4, 179.7, 9.0),
+        ("Rua XV de Novembro 410, Curitiba - PR", 57.4, 218.8, 192.1, 9.0),
+        ("Representante: Dra. Renata Oliveira", 57.4, 202.9, 204.5, 9.0),
+        ("CONTRATADA", 312.4, 373.1, 154.9, 9.0),
+        ("Vértice Soluções Digitais Ltda.", 312.4, 434.5, 167.3, 9.0),
+        ("CNPJ: 98.765.432/0001-55", 312.4, 421.5, 179.7, 9.0),
+        ("Av. Borges de Medeiros 700, Porto Alegre - RS", 312.4, 500.1, 192.1, 9.0),
+        ("Representante: Eng. Lucas Ferreira", 312.4, 455.5, 204.5, 9.0),
+        ("Cláusula 1ª — Do Objeto", 51.1, 191.4, 246.6, 12.0),
+        ("Constitui objeto deste contrato o desenvolvimento, documentação técnica e manutenção evolutiva da plataforma de", 51.1, 512.2, 268.6, 10.0),
+        ("indexação documental utilizada pela CONTRATANTE.", 51.1, 273.6, 282.4, 10.0),
+        ("CLÁUSULA DE SIGILO E LGPD: As partes comprometem-se a cumprir integralmente a Lei nº 13.709/2018 (Lei Geral de", 59.0, 529.5, 314.4, 9.5),
+        ("Proteção de Dados Pessoais), vedado o compartilhamento de dados pessoais com terceiros sem autorização prévia por", 59.0, 507.0, 327.5, 9.5),
+        ("escrito.", 59.0, 86.6, 340.6, 9.5),
+    ];
+    let runs = lines.map(|(text, x0, x1, y, size)| stretched(text, x0, x1, y, size)).to_vec();
+    let mut rules = vec![hline(51.0, 544.2, 97.8)];
+    rules.extend(grid(&[51.0, 289.1], &[139.9, 215.1]));
+    rules.extend(grid(&[306.1, 544.3], &[139.9, 215.1]));
+    rules.extend(grid(&[51.4, 543.9], &[298.1, 350.5]));
+    let raw = page(runs, rules);
+    assert!(tables(&raw).is_empty(), "{:?}", tables(&raw));
+}
+
+#[test]
+fn the_line_over_the_page_footer_does_not_close_a_table() {
     let xs = [90.0, 250.0, 400.0];
     let rows: &[&[&str]] = &[&["Variável", "Fonte", "Média"], &["Renda", "IBGE", "252"], &["Idosos", "IPEA", "11"]];
     let mut pages = Vec::new();
     for number in 1..=4 {
-        let mut runs = prose(300.0, 30);
-        runs.push(run("Revista de Economia 12", 72.0, 760.0, 8.0));
-        // As wide as the table of the second page.
-        let mut rules = vec![hline(72.0, 540.0, 748.0)];
-        if number == 2 {
-            runs.extend(cells(rows, &xs, 100.0, 14.0));
-            rules.extend([88.0, 104.0, 133.0].map(|y| hline(72.0, 540.0, y)));
+        let mut runs = Vec::new();
+        for (i, words) in [("5.", "Resultados"), ("5.1", "Eficiência do gasto público")].iter().enumerate() {
+            let y = 431.0 + i as f32 * 23.0;
+            runs.extend([run(words.0, 85.0, y, 13.0), run(words.1, 120.0, y, 13.0)]);
         }
-        pages.push(Page { number, width: 612.0, height: 792.0, runs, rules });
+        for i in 0..15 {
+            let y = 475.0 + i as f32 * 19.5;
+            if i % 5 == 2 {
+                // Spaces of a justified line, as wide as those between cells.
+                runs.push(stretched("Observa-se que os índices de", 85.0, 250.0, y, 13.0));
+                runs.push(stretched("eficiência foram obtidos por meio do método", 259.0, 510.0, y, 13.0));
+            } else {
+                runs.push(stretched("dependência espacial da eficiência na alocação dos recursos públicos em saúde", 85.0, 510.0, y, 13.0));
+            }
+        }
+        runs.push(run("Revista de Economia 2022", 85.0, 803.0, 11.0));
+        // Nearly as wide as the table of the second page.
+        let mut rules = vec![hline(85.0, 509.1, 789.7)];
+        if number == 2 {
+            runs.extend(cells(rows, &xs, 350.0, 14.0));
+            rules.extend([338.0, 354.0, 383.0].map(|y| hline(85.1, 521.1, y)));
+        }
+        pages.push(Page { number, width: 595.0, height: 842.0, runs, rules });
     }
     assert_eq!(tables(&RawDocument { pages, info: PdfInfo::default() }), [rows]);
-}
-
-#[test]
-fn a_framed_note_does_not_end_the_text_above_it() {
-    let mut runs = vec![run("Pelo presente instrumento, as partes abaixo celebram o contrato de prestação", 60.0, 120.0, 10.0)];
-    let parties: &[&[&str]] =
-        &[&["CONTRATANTE", "CONTRATADA"], &["Instituto Meridional", "Vértice Soluções"], &["Rua XV 410", "Av. Borges 700"]];
-    runs.extend(cells(parties, &[60.0, 320.0], 146.0, 13.0));
-    runs.push(run("Constitui objeto deste contrato a manutenção da plataforma utilizada", 60.0, 200.0, 10.0));
-    runs.push(run("CLÁUSULA DE SIGILO", 60.0, 240.0, 10.0));
-    let mut rules = vec![hline(51.0, 544.0, 97.0)];
-    rules.extend(grid(&[51.0, 544.0], &[226.0, 260.0]));
-    let raw = page(runs, rules);
-    assert!(tables(&raw).is_empty(), "{:?}", tables(&raw));
 }
 
 #[test]
