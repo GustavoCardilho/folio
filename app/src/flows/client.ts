@@ -18,7 +18,6 @@ export interface FlowsClient {
   answer: typeof api.flowAnswer;
   waiting: typeof api.flowWaiting;
   runs: typeof api.flowRuns;
-  setDefaultAgent: typeof api.flowSetDefaultAgent;
   onEvent: typeof api.onFlowEvent;
 }
 
@@ -38,7 +37,6 @@ const tauriClient: FlowsClient = {
   answer: api.flowAnswer,
   waiting: api.flowWaiting,
   runs: api.flowRuns,
-  setDefaultAgent: api.flowSetDefaultAgent,
   onEvent: api.onFlowEvent,
 };
 

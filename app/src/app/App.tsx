@@ -9,6 +9,8 @@ import {
 
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AgentsPage } from "@/agents/AgentsPage";
+import { DefaultAgentSync } from "@/agents/DefaultAgentSync";
 import { ChatProvider } from "@/folio/chat";
 import { FolioFeed } from "@/folio/FolioFeed";
 import { FolioProvider, useFolio } from "@/folio/folio";
@@ -47,6 +49,7 @@ function ViewContent({ view }: { view: ViewId }) {
       </Suspense>
     );
   }
+  if (view === "agents" || view === "agents:triggers") return <AgentsPage />;
   const tool = findTool(view.slice("tool:".length));
   if (!tool) return <HomePage />;
   if (tool.status === "soon" || !tool.Page) return <ComingSoonPage tool={tool} />;
@@ -61,7 +64,8 @@ function AnimatedView() {
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
-        key={view}
+        // The two tabs of Agentes de IA are one page.
+        key={view === "agents:triggers" ? "agents" : view}
         className="min-h-full"
         initial={{ opacity: 0, filter: blur.panel }}
         animate={{ opacity: 1, filter: "blur(0px)", transition: panelIn }}
@@ -119,6 +123,7 @@ export function App() {
                     <MergerProvider>
                       <ConverterProvider>
                         <ChatProvider>
+                          <DefaultAgentSync />
                           <LiveEventsProvider>
                             <FlowsProvider>
                               <TooltipProvider delayDuration={300}>

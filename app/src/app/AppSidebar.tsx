@@ -4,6 +4,7 @@ import { House } from "@/components/animate-ui/icons/house";
 import { Link } from "@/components/animate-ui/icons/link";
 import { Moon } from "@/components/animate-ui/icons/moon";
 import { Settings } from "@/components/animate-ui/icons/settings";
+import { Sparkles } from "@/components/animate-ui/icons/sparkles";
 import { Sun } from "@/components/animate-ui/icons/sun";
 import { AnimatedLogoMark, Wordmark } from "@/brand/Logo";
 import { Workflow } from "@/components/animate-ui/icons/workflow";
@@ -42,7 +43,10 @@ function NavItem({
   const { view: current, navigate } = useNavigation();
   const { playSound } = useFolio();
   const { setOpenMobile } = useSidebar();
-  const active = current === view || (view === "flows" && current.startsWith("flow:"));
+  const active =
+    current === view ||
+    (view === "flows" && current.startsWith("flow:")) ||
+    (view === "agents" && current === "agents:triggers");
   return (
     <SidebarMenuItem>
       <AnimateIcon animateOnHover asChild>
@@ -148,6 +152,7 @@ export function AppSidebar() {
           <SidebarGroupLabel>Conectar</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
+              <NavItem view="agents" label="Agentes de IA" icon={Sparkles} />
               <NavItem view="integrations" label="Integrações" icon={Link} />
             </SidebarMenu>
           </SidebarGroupContent>

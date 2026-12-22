@@ -250,6 +250,55 @@ export function openNewChat(
   };
 }
 
+export interface AnswerToContinue {
+  agent: AgentId;
+  sessionId: string | null;
+  question: string;
+  answer: string;
+  files: readonly string[];
+  /** Files the answer made. */
+  outputs: readonly string[];
+}
+
+/** A new chat that begins with a question already answered outside the chat, by a rule. */
+export function openChatFromAnswer(
+  state: ChatState,
+  { agent, sessionId, question, answer, files, outputs }: AnswerToContinue,
+  now: number = Date.now(),
+): ChatState {
+  const opened = openNewChat(state, agent, now);
+  const messages: ChatMessage[] = [
+    {
+      id: nextChatId("msg"),
+      role: "user",
+      text: question,
+      createdAt: now,
+      attachments: files.length > 0 ? [...files] : undefined,
+    },
+    {
+      id: nextChatId("msg"),
+      role: "assistant",
+      text: answer,
+      createdAt: now,
+      outputs: [...outputs],
+      agent,
+      error: null,
+    },
+  ];
+  // Without a session the agent only knows what it is told, and a recap would cut the answer.
+  const recap = sessionId
+    ? null
+    : `Antes desta conversa, você respondeu a este pedido:\n${question}\n\nSua resposta:\n${answer.slice(0, 12_000)}`;
+  return {
+    ...opened,
+    chats: opened.chats.map((chat) =>
+      chat.id === opened.activeChatId
+        ? { ...chat, title: deriveChatTitle(question), sessionId, pendingRecap: recap, messages }
+        : chat,
+    ),
+  };
+}
+
 export function deleteChatFromState(
   state: ChatState,
   chatId: string,

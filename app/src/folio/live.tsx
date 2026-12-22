@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useNavigation } from "@/app/navigation";
+import { useNavigation, type ViewId } from "@/app/navigation";
 import { usePanel } from "@/panel/panel";
 import { useReader } from "@/tools/markdown-reader/reader";
 import { usePdfReader } from "@/tools/pdf-reader/reader";
@@ -37,6 +37,12 @@ export interface LiveEventsContextValue {
   dismissLiveJob: (run: string) => void;
   clearLiveJobs: () => void;
 }
+
+/** What else `show` can open, besides the tools. */
+const PAGES: Record<string, { name: string; view: ViewId } | undefined> = {
+  automations: { name: "Gatilhos", view: "agents:triggers" },
+  flows: { name: "Fluxos", view: "flows" },
+};
 
 const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 
@@ -87,6 +93,11 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
 
   const executeShow = useCallback(
     (event: LiveShowEvent) => {
+      const page = PAGES[event.tool];
+      if (page) {
+        navigate(page.view);
+        return;
+      }
       if (event.tool === "markdown-reader" && event.files[0]) {
         openNote(event.files[0]);
         return;
@@ -99,7 +110,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       if (!tool) return;
       openTool(tool.id, event.files);
     },
-    [openNote, openPdfInReader, openTool],
+    [navigate, openNote, openPdfInReader, openTool],
   );
 
   /** Running jobs whose card was put away: only their result shows again. */
@@ -129,20 +140,8 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
-        if (event.tool === "flows") {
-          if (!hasUnsavedWork()) navigate("flows");
-          else {
-            say({
-              tone: "info",
-              pageOffer: true,
-              text: "Quer ver seus fluxos?",
-              actions: [{ label: "Abrir Fluxos", onSelect: () => navigate("flows") }],
-            });
-          }
-          return;
-        }
-        const tool = findTool(event.tool);
-        if (!tool) return;
+        const name = PAGES[event.tool]?.name ?? findTool(event.tool)?.name;
+        if (!name) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
           executeShow(event);
@@ -150,10 +149,10 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
           say({
             tone: "info",
             pageOffer: true,
-            text: `Quer ir para ${tool.name}? O que você começou nesta página vai se perder.`,
+            text: `Quer ir para ${name}? O que você começou nesta página vai se perder.`,
             actions: [
               {
-                label: `Abrir ${tool.name}`,
+                label: `Abrir ${name}`,
                 onSelect: () => executeShow(event),
               },
             ],

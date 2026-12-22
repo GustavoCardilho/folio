@@ -152,6 +152,7 @@ impl RunFolders {
     /// A new folder for the results of a test. It stays until the next start.
     pub fn for_test(&self) -> io::Result<PathBuf> {
         let dir = self.parent.join(format!("{TEST_DIR_PREFIX}{}", folio_cli::live::generate_id()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

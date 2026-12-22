@@ -288,7 +288,6 @@ export function createFakeClient(speed = 700): FlowsClient {
         .map((v) => ({ ...v.record, trigger: { kind: "manual" as const, files: [] }, answers: {} })),
       ...(history.get(id) ?? []),
     ],
-    setDefaultAgent: async () => {},
     onEvent: async (handler) => {
       handlers.add(handler);
       return () => handlers.delete(handler);

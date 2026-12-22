@@ -13,7 +13,6 @@ import { flowView, useNavigation } from "@/app/navigation";
 import { useFolio, type FolioTone } from "@/folio/folio";
 import { documentKindForPath } from "@/folio/chat-logic";
 import { usePanel } from "@/panel/panel";
-import { usePreferences } from "@/settings/preferences";
 import { errorDetail, errorText, flowsClient, type FlowsClient } from "./client";
 import { indexCatalogue, type Catalogue } from "./graph";
 import { applyEvent, forgetOld, settleWaiting, viewOfRecord, waitingFrom, type RunMap } from "./runs";
@@ -74,7 +73,6 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
   const { view, navigate, hasUnsavedWork } = useNavigation();
   const { say } = useFolio();
   const { openDocument } = usePanel();
-  const { preferences } = usePreferences();
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
   const [templates, setTemplates] = useState<FlowTemplate[]>([]);
   const [flows, setFlows] = useState<FlowDetails[] | null>(null);
@@ -229,11 +227,6 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
       stop?.();
     };
   }, [commit, reload, withClient]);
-
-  const preferredAgent = preferences.preferredAgent ?? null;
-  useEffect(() => {
-    void withClient((c) => c.setDefaultAgent(preferredAgent)).catch(() => {});
-  }, [preferredAgent, withClient]);
 
   const value = useMemo<FlowsValue>(() => {
     const orNull = async <T,>(ask: (client: FlowsClient) => Promise<T>): Promise<T | null> => {

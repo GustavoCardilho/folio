@@ -11,6 +11,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -299,7 +300,7 @@ fn attach_windows_job(child: &Child) -> Option<isize> {
     // SAFETY: Win32 Job Object lifecycle with valid zeroed struct and process handle.
     unsafe {
         let job = CreateJobObjectW(null_mut(), null_mut());
-        if job.is_null() {
+        if job == 0 {
             return None;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
