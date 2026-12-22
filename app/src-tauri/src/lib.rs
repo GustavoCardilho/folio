@@ -5,6 +5,8 @@ pub mod live;
 pub mod merger;
 pub mod notes;
 pub mod obsidian;
+pub mod pdf_tools;
+pub mod pdf_view;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,10 +24,17 @@ use crate::converter::{
 };
 use crate::merger::{MergeError, MergeReport, Merger, PdfSummary, MERGE_PROGRESS_EVENT};
 use crate::notes::{NoteDocument, NoteError, NoteSummary};
+use crate::pdf_tools::{
+    PdfToolError, PdfTools, PlannedPartDto, ProtectPdfRequest, SecurityReportDto, SplitPdfRequest,
+    SplitPlanRequest, SplitReportDto, UnlockPdfRequest, SPLIT_PROGRESS_EVENT,
+};
+use crate::pdf_view::{PageSearchHitsDto, PdfViewInfo, PdfViewStore, TextLineDto};
 
 struct AppState {
     queue: ConversionQueue,
     merger: Merger,
+    pdf_tools: PdfTools,
+    pdf_views: PdfViewStore,
     live: Option<live::LiveWatcher>,
     agent: AgentManager,
 }
@@ -178,6 +187,134 @@ fn cancel_merge(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+async fn inspect_pdf(path: String, password: Option<String>) -> Result<PdfSummary, String> {
+    off_thread(move || pdf_tools::inspect_one(path, password)).await
+}
+
+#[tauri::command]
+async fn plan_split_pdf(request: SplitPlanRequest) -> Result<Vec<PlannedPartDto>, PdfToolError> {
+    off_thread(move || pdf_tools::plan_split(request))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn split_pdf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: SplitPdfRequest,
+) -> Result<SplitReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_split(request, &live, |progress| {
+            let _ = app.emit(SPLIT_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn protect_pdf(
+    state: State<'_, AppState>,
+    request: ProtectPdfRequest,
+) -> Result<SecurityReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_protect(request, &live)
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn unlock_pdf(
+    state: State<'_, AppState>,
+    request: UnlockPdfRequest,
+) -> Result<SecurityReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_unlock(request, &live)
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+fn cancel_pdf_tool(state: State<'_, AppState>) {
+    state.pdf_tools.cancel();
+}
+
+#[tauri::command]
+async fn pdf_view_open(
+    state: State<'_, AppState>,
+    path: String,
+    password: Option<String>,
+) -> Result<PdfViewInfo, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.open(path, password))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+fn pdf_view_close(state: State<'_, AppState>, id: String) -> bool {
+    state.pdf_views.close(&id)
+}
+
+#[tauri::command]
+async fn pdf_view_render(
+    state: State<'_, AppState>,
+    id: String,
+    page: u32,
+    scale: f32,
+) -> Result<tauri::ipc::Response, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.render(&id, page, scale))
+        .await
+        .map_err(PdfToolError::internal)?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn pdf_view_text(
+    state: State<'_, AppState>,
+    id: String,
+    page: u32,
+) -> Result<Vec<TextLineDto>, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.text(&id, page))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn pdf_view_search(
+    state: State<'_, AppState>,
+    id: String,
+    query: String,
+) -> Result<Vec<PageSearchHitsDto>, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.search(&id, &query))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn pdf_view_check_changed(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.check_changed(&id))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
 async fn open_pdf(app: AppHandle, path: String) -> Result<(), String> {
     off_thread(move || {
         let path = merger::existing_pdf(&path)?;
@@ -253,6 +390,8 @@ pub fn run() {
             app.manage(AppState {
                 queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit),
                 merger: Merger::default(),
+                pdf_tools: PdfTools::default(),
+                pdf_views: PdfViewStore::default(),
                 live,
                 agent: AgentManager::new(),
             });
@@ -276,6 +415,18 @@ pub fn run() {
             inspect_pdfs,
             merge_pdfs,
             cancel_merge,
+            inspect_pdf,
+            plan_split_pdf,
+            split_pdf,
+            protect_pdf,
+            unlock_pdf,
+            cancel_pdf_tool,
+            pdf_view_open,
+            pdf_view_close,
+            pdf_view_render,
+            pdf_view_text,
+            pdf_view_search,
+            pdf_view_check_changed,
             open_pdf,
             reveal_file,
             agent_list,
@@ -287,6 +438,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app_handle.state::<AppState>();
+                state.pdf_views.close_all();
                 state.agent.stop_all();
                 if let Some(watcher) = &state.live {
                     watcher.stop();
