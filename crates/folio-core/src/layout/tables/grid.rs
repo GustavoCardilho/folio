@@ -298,10 +298,58 @@ impl<'a> Grid<'a> {
         if blanks >= 2 && blanks * 4 >= segments().count() {
             return true;
         }
+        if self.numeric_share() < 0.1 && (self.has_leaders() || self.is_outline() || self.asks()) {
+            return true;
+        }
         let cells: usize = self.lines.iter().map(|l| self.place(l).len()).sum();
         let sentences = segments().filter(|s| is_phrase(&s.text(self.words))).count();
         let sparse = cells * 10 < self.lines.len() * self.columns.len() * 3;
         self.columns.len() >= 4 && sparse && sentences * 5 >= self.lines.len()
+    }
+
+    /// Dots that lead from a text to the box at its right, apart from each other.
+    fn has_leaders(&self) -> bool {
+        let is_dots = |s: &Segment| s.text(self.words).chars().all(|c| matches!(c, '.' | ' ' | '…'));
+        self.lines.iter().any(|l| l.segments.windows(3).any(|w| w.iter().all(is_dots)))
+    }
+
+    /// Section titles and numbered questions: `Part V | Certified bank` and
+    /// then `18 | I certify that`.
+    fn is_outline(&self) -> bool {
+        let is_question = |text: &str| {
+            text.len() <= 4 && text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(char::is_alphanumeric)
+        };
+        let mut titles = 0;
+        for (i, line) in self.lines.iter().enumerate() {
+            let Some(first) = line.segments.first() else { continue };
+            // The next line of a wrapped text.
+            if overlapped(&self.columns, first).first() != Some(&0) {
+                continue;
+            }
+            let text = first.text(self.words);
+            if is_section_label(&text) {
+                titles += 1;
+            } else if i == 0 || !is_question(text.split_whitespace().next().unwrap_or_default()) {
+                return false;
+            }
+        }
+        // `Part 1`, `Part 2`... with a text each are the rows of a real table.
+        titles > 0 && titles < self.lines.len() && self.columns.len() == 2
+    }
+
+    /// Several cells only say what to write in them.
+    fn asks(&self) -> bool {
+        const PROMPTS: &[&str] = &[
+            "signature", "assinatura", "zip code", "postal code", "phone no", "see instructions",
+            "if different from", "check if", "assinale", "marque com", "preencher",
+        ];
+        let segments = self.lines.iter().flat_map(|l| &l.segments);
+        let prompts = segments.filter(|s| {
+            let text = s.text(self.words).to_lowercase();
+            PROMPTS.iter().any(|p| text.contains(p))
+        });
+        let prompts = prompts.count();
+        prompts >= 2 && prompts * 8 >= self.lines.len()
     }
 
     /// Numbered items (references, steps of an algorithm) whose numbers look
@@ -1401,6 +1449,17 @@ fn side_by_side(segments: Vec<&Segment>, all: &[Word]) -> Cell {
         }
     }
     cell
+}
+
+/// `Part IV`, `Seção 2`: the number of a section, alone.
+fn is_section_label(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let (Some(name), Some(number)) = (words.next(), words.next()) else { return false };
+    let number = number.trim_end_matches(['.', ':', '-', '–', '—']);
+    ["part", "parte", "section", "seção", "schedule"].contains(&name.to_lowercase().as_str())
+        && !number.is_empty()
+        && (number.chars().all(|c| c.is_ascii_digit())
+            || number.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L')))
 }
 
 /// A number in parentheses or brackets: an error or a test statistic.

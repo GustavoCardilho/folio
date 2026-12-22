@@ -1136,3 +1136,37 @@ fn a_merged_label_is_not_cut_at_the_gutter_below_it() {
     assert_eq!(found[0][1], ["Norte", "230,4", "0,123456789"]);
     assert!(found[0][0][1].contains("Contra a propriedade"), "{:?}", found[0][0]);
 }
+
+#[test]
+fn sections_leaders_and_signatures_of_forms_are_not_tables() {
+    let found = |rows: &[&[&str]], xs: &[f32], grid_xs: &[f32]| {
+        let ys: Vec<f32> = (0..=rows.len()).map(|r| 187.0 + r as f32 * 20.0).collect();
+        tables(&page(cells(rows, xs, 200.0, 20.0), grid(grid_xs, &ys)))
+    };
+    let two = (&[104.0, 180.0][..], &[100.0, 170.0, 480.0][..]);
+
+    let outline: &[&[&str]] = &[
+        &["Part V", "Certified Local Bank"],
+        &["18", "I certify that the entity identified in Part I is a bank"],
+        &["Part VI", "Certified Company"],
+        &["19a", "I certify that the entity identified in Part I is a company"],
+    ];
+    assert!(found(outline, two.0, two.1).is_empty());
+    // With a text for each part it is a table.
+    let parts: &[&[&str]] = &[&["Part I", "Introduction"], &["Part II", "Methods"], &["Part III", "Results"]];
+    assert_eq!(found(parts, two.0, two.1).len(), 1);
+
+    let xs = [104.0, 240.0, 340.0];
+    let frame = [100.0, 230.0, 330.0, 480.0];
+    let signatures: &[&[&str]] = &[
+        &["Your signature", "Date", "Your occupation"],
+        &["Preparer signature", "Date", "Phone no."],
+    ];
+    assert!(found(signatures, &xs, &frame).is_empty());
+    // One mention among values changes nothing.
+    let genes: &[&[&str]] = &[&["Gene signature", "Cases", "Ratio"], &["Immune signature", "120", "1.4"], &["Stromal", "98", "1.1"]];
+    assert_eq!(found(genes, &xs, &frame).len(), 1);
+
+    let dots: &[&[&str]] = &[&[".", ".", ".", "."], &[".", ".", ".", "."], &[".", ".", ".", "."]];
+    assert!(found(dots, &[424.0, 436.0, 448.0, 460.0], &[418.0, 475.0]).is_empty());
+}
