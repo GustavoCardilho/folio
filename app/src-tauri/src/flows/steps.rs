@@ -579,7 +579,7 @@ impl RunSteps {
                 }
             }
         });
-        let made = live.as_mut().map(|live| made_by_agent(live)).unwrap_or_default();
+        let made = live.as_mut().map(made_by_agent).unwrap_or_default();
         for file in &made {
             self.tools.made.record(file, true);
             if !file.starts_with(ctx.run_dir) {

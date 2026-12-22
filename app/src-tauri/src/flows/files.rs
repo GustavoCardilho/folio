@@ -118,7 +118,7 @@ pub fn expand_home(raw: &str) -> PathBuf {
         None => None,
     };
     match (rest, home_dir()) {
-        (Some(rest), Some(home)) if rest.is_empty() => home,
+        (Some(""), Some(home)) => home,
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(raw),
     }
