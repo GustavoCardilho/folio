@@ -34,7 +34,7 @@ export function Outline({
         if (!element) return Number.POSITIVE_INFINITY;
         elements.set(id, element);
       }
-      return element.getBoundingClientRect().top;
+      return element.getBoundingClientRect().top - root.getBoundingClientRect().top;
     };
 
     let frame = 0;

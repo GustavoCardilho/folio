@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { FileQuestion } from "lucide-react";
+import { FileQuestion, Maximize2 } from "lucide-react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 
 import { openExternal, openInObsidian, readNote, resolveNoteLink } from "@/api";
@@ -8,9 +8,11 @@ import { Check } from "@/components/animate-ui/icons/check";
 import { Copy } from "@/components/animate-ui/icons/copy";
 import { ExternalLink } from "@/components/animate-ui/icons/external-link";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
+import { X } from "@/components/animate-ui/icons/x";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useFolio } from "@/folio/folio";
+import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
 import type { AnimatedIcon } from "@/tools/types";
 import { copy, noteErrorCopy } from "./copy";
@@ -20,7 +22,6 @@ import { NoteContext } from "./note-context";
 import { Outline } from "./Outline";
 import { startParsing, type ParseState } from "./parse-client";
 import { Properties } from "./Properties";
-import { useReader } from "./reader";
 import { headingId } from "./text";
 import type { NoteDocument } from "./types";
 
@@ -78,9 +79,35 @@ function useParsed(markdown: string, enabled: boolean): ParseState {
   return state;
 }
 
-/** One open note: a slim toolbar over the page. */
-export function NoteView({ path, onOpenFile }: { path: string; onOpenFile: () => void }) {
-  const { closeNote, goBack } = useReader();
+export interface NoteViewProps {
+  path: string;
+  /** Full page (clears SidebarTrigger) or inside the resizable side panel. */
+  variant?: "page" | "panel";
+  /** Follow a link to another note, staying in the same surface (page or panel). */
+  onNavigate: (path: string) => void;
+  /** Return to the previous note in this view's own history. */
+  goBack?: (() => void) | null;
+  /** Full-page mode: return to the notes library. */
+  onBackToLibrary?: () => void;
+  /** Full-page mode: pick another Markdown file from disk. */
+  onOpenFile?: () => void;
+  /** Panel mode: promote the note to the full-page Markdown reader. */
+  onExpandFullScreen?: () => void;
+  /** Panel mode: close the side panel. */
+  onClose?: () => void;
+}
+
+/** One open note: works identically as a full page and inside the side panel. */
+export function NoteView({
+  path,
+  variant = "page",
+  onNavigate,
+  goBack,
+  onBackToLibrary,
+  onOpenFile,
+  onExpandFullScreen,
+  onClose,
+}: NoteViewProps) {
   const { loaded, retry } = useNote(path);
   const { say } = useFolio();
   const { preferences } = usePreferences();
@@ -88,6 +115,7 @@ export function NoteView({ path, onOpenFile }: { path: string; onOpenFile: () =>
   /** The part of the next note a `[[note#heading]]` link asked for. */
   const pendingHeading = useRef<{ path: string; heading: string } | null>(null);
   const note = loaded && "note" in loaded ? loaded.note : null;
+  const isPanel = variant === "panel";
 
   async function openObsidian() {
     try {
@@ -101,15 +129,27 @@ export function NoteView({ path, onOpenFile }: { path: string; onOpenFile: () =>
     <div
       ref={scroller}
       data-note-scroll=""
+      data-note-variant={variant}
       tabIndex={-1}
-      className="@container h-svh overflow-y-auto outline-none"
+      className={cn("@container overflow-y-auto outline-none", isPanel ? "h-full" : "h-svh")}
     >
-      <div className="sticky top-0 z-10 flex h-13 items-center gap-1 border-b border-border/60 bg-background pr-3 pl-12">
-        <ToolbarButton icon={ArrowLeft} label={copy.backToNotes} onClick={closeNote} labelled />
+      <div
+        className={cn(
+          "sticky top-0 z-10 flex h-13 items-center gap-1 border-b border-border/60 bg-background pr-3",
+          isPanel ? "pl-3" : "pl-12",
+        )}
+      >
+        {!isPanel && onBackToLibrary ? (
+          <ToolbarButton icon={ArrowLeft} label={copy.backToNotes} onClick={onBackToLibrary} labelled />
+        ) : null}
         {goBack ? (
-          <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" title={copy.backHint} onClick={goBack}>
-            {copy.back}
-          </Button>
+          isPanel ? (
+            <ToolbarButton icon={ArrowLeft} label={copy.back} onClick={goBack} />
+          ) : (
+            <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" title={copy.backHint} onClick={goBack}>
+              {copy.back}
+            </Button>
+          )
         ) : null}
         <span className="min-w-0 flex-1 truncate px-2 text-[13px] text-muted-foreground" title={path}>
           {note?.fileName}
@@ -118,11 +158,49 @@ export function NoteView({ path, onOpenFile }: { path: string; onOpenFile: () =>
         {note && preferences.obsidianEnabled ? (
           <ToolbarButton icon={ExternalLink} label={copy.openInObsidian} onClick={() => void openObsidian()} />
         ) : null}
-        <ToolbarButton icon={FolderOpen} label={copy.openFile} onClick={onOpenFile} />
+        {!isPanel && onOpenFile ? (
+          <ToolbarButton icon={FolderOpen} label={copy.openFile} onClick={onOpenFile} />
+        ) : null}
+        {isPanel && onExpandFullScreen ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0 text-muted-foreground"
+            title={copy.openFullScreen}
+            aria-label={copy.openFullScreen}
+            onClick={onExpandFullScreen}
+          >
+            <Maximize2 />
+            <span className="sr-only @3xl:not-sr-only">{copy.openFullScreen}</span>
+          </Button>
+        ) : null}
+        {isPanel && onClose ? (
+          <AnimateIcon animateOnHover asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground"
+              aria-label={copy.closePanel}
+              title={`${copy.closePanel} (Esc)`}
+              onClick={onClose}
+            >
+              <X />
+            </Button>
+          </AnimateIcon>
+        ) : null}
       </div>
 
       {note ? (
-        <Document key={note.path} note={note} scroller={scroller} pendingHeading={pendingHeading} />
+        <Document
+          key={note.path}
+          note={note}
+          isPanel={isPanel}
+          scroller={scroller}
+          pendingHeading={pendingHeading}
+          onNavigate={onNavigate}
+        />
       ) : loaded && "error" in loaded ? (
         <Failure error={loaded.error} onRetry={retry} onOpenFile={onOpenFile} />
       ) : (
@@ -134,14 +212,17 @@ export function NoteView({ path, onOpenFile }: { path: string; onOpenFile: () =>
 
 function Document({
   note,
+  isPanel,
   scroller,
   pendingHeading,
+  onNavigate,
 }: {
   note: NoteDocument;
+  isPanel: boolean;
   scroller: RefObject<HTMLDivElement | null>;
   pendingHeading: RefObject<{ path: string; heading: string } | null>;
+  onNavigate: (path: string) => void;
 }) {
-  const { openNote } = useReader();
   const { say } = useFolio();
   const article = useRef<HTMLElement>(null);
   const live = useRef(true);
@@ -213,14 +294,14 @@ function Document({
           if (!path) say({ tone: "info", text: copy.linkMissing, detail: target.target });
           else if (path !== note.path) {
             pendingHeading.current = target.heading ? { path, heading: target.heading } : null;
-            openNote(path);
+            onNavigate(path);
           } else if (target.heading) goTo(target.heading);
         }
       } catch (err) {
         say({ tone: "error", text: copy.linkError, detail: String(err) });
       }
     },
-    [goTo, note.path, openNote, pendingHeading, say],
+    [goTo, note.path, onNavigate, pendingHeading, say],
   );
   const context = useMemo(
     () => ({ notePath: note.path, follow: (target: LinkTarget) => void follow(target) }),
@@ -240,7 +321,12 @@ function Document({
 
   return (
     <NoteContext value={context}>
-      <div className="mx-auto flex max-w-[1080px] justify-center gap-14 px-6 pt-12 pb-32 @2xl:px-12">
+      <div
+        className={cn(
+          "mx-auto flex max-w-[1080px] justify-center gap-14",
+          isPanel ? "px-5 pt-8 pb-20 @2xl:px-10" : "px-6 pt-12 pb-32 @2xl:px-12",
+        )}
+      >
         <article ref={article} aria-busy={!asText && parsed.status === "parsing"} className="w-full max-w-[44rem] min-w-0">
           <header>
             <div className="note [&_h1]:text-[2.125rem] [&_h1]:leading-[1.2] [&_h1]:tracking-tight">
@@ -414,15 +500,15 @@ function Failure({
 }: {
   error: unknown;
   onRetry: () => void;
-  onOpenFile: () => void;
+  onOpenFile?: () => void;
 }) {
   const { title, text, detail } = noteErrorCopy(error);
   return (
     <div role="alert" className="mx-auto max-w-2xl px-6 pt-24">
       <FileQuestion className="mx-auto mb-5 size-9 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
       <Notice title={title} text={text} detail={detail}>
-        <Button onClick={onOpenFile}>{copy.openFile}</Button>
-        <Button variant="outline" onClick={onRetry}>
+        {onOpenFile ? <Button onClick={onOpenFile}>{copy.openFile}</Button> : null}
+        <Button variant={onOpenFile ? "outline" : "default"} onClick={onRetry}>
           {copy.retry}
         </Button>
       </Notice>
