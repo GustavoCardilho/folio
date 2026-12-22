@@ -9,17 +9,23 @@
 //! 3. Columns are learned from the fullest lines, rows from the rules and from
 //!    how cells wrap ([`grid`]).
 //!
+//! Tables without rules ([`layout_without_unruled`]) are looked for later, and
+//! need more evidence.
+//!
 //! A region whose grid is not convincing is left alone: its text goes through
 //! the normal flow, exactly as if there were no table detection. Every word of
 //! an accepted region ends up in a cell, so text is never lost.
 
 mod grid;
 mod regions;
+mod unruled;
 mod words;
 
 use crate::model::{Block, Lang, Page, Rect, TextRun};
 
+use super::columns::{layout_page, PageLayout};
 use grid::Grid;
+pub(crate) use regions::starts_table_caption;
 use words::{build_lines, split_words, Word};
 
 /// Pages with more words than this are not worth the time (nor real tables).
@@ -81,13 +87,75 @@ pub fn extract_ruled(
     (tables, rest)
 }
 
+/// Lay out a page, finding its tables without rules.
+///
+/// They are looked for across the page first: the gaps of such a table can pass
+/// for the space between columns. What is left is searched column by column.
+pub fn layout_without_unruled(
+    page: &Page,
+    runs: Vec<TextRun>,
+    lang: Lang,
+) -> (Vec<FoundTable>, PageLayout) {
+    let layout = |runs: &[TextRun]| layout_page(page.number, page.width, page.height, runs);
+    let everything = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
+    let (mut tables, runs) = extract_unruled(page.number, runs, &[everything], lang);
+
+    let first = layout(&runs);
+    if first.gutters.is_empty() {
+        return (tables, first);
+    }
+    let columns: Vec<Rect> = first
+        .slices
+        .iter()
+        .map(|s| Rect::new(s.bounds.x0, s.y0, s.bounds.x1, s.y1))
+        .collect();
+    let (more, rest) = extract_unruled(page.number, runs, &columns, lang);
+    if more.is_empty() {
+        return (tables, first);
+    }
+    tables.extend(more);
+    (tables, layout(&rest))
+}
+
+fn extract_unruled(
+    page: u32,
+    runs: Vec<TextRun>,
+    areas: &[Rect],
+    lang: Lang,
+) -> (Vec<FoundTable>, Vec<TextRun>) {
+    let words = split_words(&runs);
+    if words.is_empty() || words.len() > MAX_WORDS {
+        return (Vec::new(), runs);
+    }
+    let mut used = vec![false; words.len()];
+    let mut tables = Vec::new();
+    for area in areas {
+        let members: Vec<usize> = (0..words.len())
+            .filter(|&w| !used[w] && regions::contains(area, &words[w]))
+            .collect();
+        for (bbox, lines) in unruled::find(&words, build_lines(&words, &members, &[])) {
+            for &w in lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.words) {
+                used[w] = true;
+            }
+            let grid = Grid::new(&words, bbox, lines, Vec::new(), Vec::new());
+            let cells = grid.cells();
+            tables.push(FoundTable { page, bbox, block: grid.into_block(cells, lang) });
+        }
+    }
+    if tables.is_empty() {
+        return (tables, runs);
+    }
+    let rest = remaining_runs(runs, &words, &used);
+    (tables, rest)
+}
+
 /// Pieces of tall brackets, which math fonts put together from several glyphs.
 /// They have no meaning as characters, and a cell cannot draw them.
 fn is_drawing(text: &str) -> bool {
     text.chars().all(|c| c == '\u{FFFD}' || ('\u{F8E0}'..='\u{F8FF}').contains(&c))
 }
 
-/// Stricter evidence, for regions that rules do not delimit well.
+/// Stricter evidence, for tables that rules do not delimit well.
 fn is_data(grid: &Grid) -> bool {
     grid.lines.len() >= 3 && grid.numeric_share() >= 0.5
 }

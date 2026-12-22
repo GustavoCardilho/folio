@@ -178,6 +178,30 @@ impl<'a> Grid<'a> {
         prose_columns < 2 || (ruled_columns && self.full_rules().len() >= 3)
     }
 
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// Whether most lines have most of the cells, each over a single column:
+    /// without rules nothing else shows where the columns are.
+    pub fn is_regular(&self) -> bool {
+        let regular = |l: &&TableLine| {
+            let placed = self.place(l);
+            placed.len() * 3 >= self.columns.len() * 2 && placed.iter().all(|p| p.first == p.last)
+        };
+        self.lines.iter().filter(regular).count() * 3 >= self.lines.len() * 2
+    }
+
+    /// Whether many lines hold whole sentences.
+    pub fn has_sentences(&self) -> bool {
+        let long = |s: &Segment| {
+            let text = s.text(self.words);
+            is_phrase(&text) && text.split_whitespace().count() >= 7
+        };
+        let hits = self.lines.iter().filter(|l| l.segments.iter().any(long)).count();
+        hits * 4 > self.lines.len()
+    }
+
     /// Share of the lines below the first that have a number in some cell.
     pub fn numeric_share(&self) -> f32 {
         let body = self.lines.get(1..).unwrap_or_default();
@@ -347,6 +371,9 @@ impl<'a> Grid<'a> {
             while end < first.len() && self.continues(first[end - 1], first[end]) {
                 end += 1;
             }
+            if bands.len() == 1 {
+                end = end.max(self.label_lines(first));
+            }
             let mut body = vec![first[end..].to_vec()];
             body.extend(bands[1..].iter().cloned());
             return (first[..end].to_vec(), body);
@@ -359,6 +386,33 @@ impl<'a> Grid<'a> {
             next += 1;
         }
         (header, bands[next..].to_vec())
+    }
+
+    /// Lines before the first number of a table of numbers without rules.
+    fn label_lines(&self, lines: &[usize]) -> usize {
+        let has_number = |l: usize| {
+            let line = &self.lines[l];
+            self.place(line)
+                .iter()
+                .any(|p| p.last > 0 && is_number(&p.segment.text(self.words).replace(' ', "")))
+        };
+        let labels = lines.iter().take_while(|&&l| !has_number(l)).count();
+        // A title alone in a line starts a group of rows, unless it is a label
+        // centered beside the lines of the others.
+        let title = (1..labels).find(|&i| {
+            let (above, line) = (&self.lines[lines[i - 1]], &self.lines[lines[i]]);
+            line.segments.len() == 1
+                && self.place(line)[0].first == 0
+                && line.baseline - above.baseline >= line.size
+        });
+        let labels = title.unwrap_or(labels);
+        let body = &lines[labels..];
+        let numbers = body.iter().filter(|&&l| has_number(l)).count();
+        if labels <= 4 && body.len() >= 2 && numbers * 10 >= body.len() * 7 {
+            labels
+        } else {
+            0
+        }
     }
 
     /// Whether some header cell spans columns that have no label of their own.
@@ -844,7 +898,7 @@ fn find_columns(lines: &[TableLine]) -> Vec<Column> {
         });
         let outside = position == 0 || position == known.len();
         let clear = !known.iter().any(|c| column.x0 < c.x1 && c.x0 < column.x1);
-        if clear && beside_neighbor && (outside || members.len() >= 2) {
+        if clear && (outside || (beside_neighbor && members.len() >= 2)) {
             columns.push(column);
         }
     }

@@ -74,12 +74,13 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
     let body_size = headings::detect_body_size(&cleaned_runs);
 
     // 4. Per-page column detection & line grouping in reading order.
-    let page_layouts: Vec<columns::PageLayout> = raw
-        .pages
-        .iter()
-        .zip(cleaned_runs.iter())
-        .map(|(page, runs)| columns::layout_page(page.number, page.width, page.height, runs))
-        .collect();
+    //    Tables without rules leave the page here.
+    let mut page_layouts: Vec<columns::PageLayout> = Vec::with_capacity(raw.pages.len());
+    for (page, runs) in raw.pages.iter().zip(cleaned_runs) {
+        let (found, layout) = tables::layout_without_unruled(page, runs, doc_lang);
+        found_tables.extend(found);
+        page_layouts.push(layout);
+    }
 
     // 5. Group lines into blocks with alignment and preformatted classification.
     let raw_blocks = blocks::group_pages_into_blocks(&page_layouts, body_size, doc_lang);

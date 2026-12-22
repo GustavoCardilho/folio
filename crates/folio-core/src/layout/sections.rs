@@ -21,6 +21,7 @@ use super::headings::{
 };
 use super::hyphenation::{decide_join, LineJoin};
 use super::lines::{normalize_spans, push_merged_span, spans_plain_text, Line};
+use super::tables::starts_table_caption;
 
 /// Result of converting [`RawBlock`]s into anchored semantic [`Block`]s.
 pub struct SectionOutput {
@@ -216,7 +217,7 @@ pub fn build_blocks(
         }
 
         // Tables of an appendix that comes after the references.
-        if in_references && is_table_caption(trimmed) {
+        if in_references && starts_table_caption(trimmed) {
             let spans = merge_lines_to_spans(&b.lines, lang);
             anchored.push((b.anchor, Block::Paragraph { spans, align: b.align }));
             i += 1;
@@ -426,14 +427,14 @@ fn continued_block(
     curr_spans: &[Span],
 ) -> Option<usize> {
     let curr_text = spans_plain_text(curr_spans);
-    if is_table_caption(&curr_text) {
+    if starts_table_caption(&curr_text) {
         return None;
     }
     let last = anchored.len().checked_sub(1)?;
     let is_caption = |i: usize| {
         matches!(&anchored[i].1, Block::Paragraph { spans, .. } if {
             let text = spans_plain_text(spans);
-            is_table_caption(&text) && ends_sentence(text.trim_end())
+            starts_table_caption(&text) && ends_sentence(text.trim_end())
         })
     };
     let target = (0..=last).rev().find(|&i| !is_caption(i))?;
@@ -441,20 +442,6 @@ fn continued_block(
     let clear = curr_text.trim_start().starts_with(char::is_lowercase);
     ((!interrupted || clear) && should_merge_continuation(&anchored[target], curr_raw, curr_spans))
         .then_some(target)
-}
-
-/// "Table 3: ...", "Tabela 3. ...", "Quadro 3 - ...", but not a sentence such as
-/// "Table 3 shows that ...".
-fn is_table_caption(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    let label = words.next().unwrap_or_default().to_lowercase();
-    if !matches!(label.as_str(), "table" | "tabela" | "quadro") {
-        return false;
-    }
-    let number = words.next().unwrap_or_default();
-    let ends = |w: &str| w.ends_with([':', '.', '–', '—', '-', '|']);
-    number.chars().any(|c| c.is_ascii_digit() || matches!(c, 'I' | 'V' | 'X'))
-        && (ends(number) || words.next().is_some_and(|w| w.chars().count() == 1 && ends(w)))
 }
 
 fn should_merge_continuation(

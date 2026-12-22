@@ -175,6 +175,19 @@ pub fn starts_caption(text: &str) -> bool {
         })
 }
 
+/// Like [`starts_caption`], but only for tables, and not for a sentence that
+/// begins with "Table 3 shows".
+pub fn starts_table_caption(text: &str) -> bool {
+    let figure = ["fig", "grá", "alg"];
+    let start = text.trim_start().to_lowercase();
+    let mut words = text.split_whitespace().skip(1);
+    let ends = |w: &str| w.ends_with([':', '.', '-', '–', '—']);
+    starts_caption(text)
+        && !figure.iter().any(|f| start.starts_with(f))
+        && (words.next().is_some_and(ends)
+            || words.next().is_none_or(|w| ends(w) && w.chars().count() == 1))
+}
+
 /// The region of a stack of rules, with the rows that lie outside its first
 /// and last rule (a header without a rule above, a body without one below).
 fn grow(words: &[Word], rules: &Rules, stack: &[Rect], above: f32, below: f32) -> Option<Region> {
