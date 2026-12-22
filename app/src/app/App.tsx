@@ -13,6 +13,8 @@ import { FolioProvider } from "@/folio/folio";
 import { HomePage } from "@/pages/HomePage";
 import { IntegrationsPage } from "@/pages/IntegrationsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { PanelProvider } from "@/panel/panel";
+import { SidePanel } from "@/panel/SidePanel";
 import { PreferencesProvider } from "@/settings/preferences";
 import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
 import { ReaderProvider } from "@/tools/markdown-reader/reader";
@@ -58,11 +60,15 @@ function Shell() {
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset className="relative h-svh overflow-hidden">
-        <SidebarTrigger className="absolute top-3 left-3 z-20 text-muted-foreground" />
-        <div className="h-full overflow-y-auto">
-          <AnimatedView />
-        </div>
-        <FolioFeed />
+        <SidePanel>
+          <div className="relative h-full overflow-hidden">
+            <SidebarTrigger className="absolute top-3 left-3 z-20 text-muted-foreground" />
+            <div className="h-full overflow-y-auto">
+              <AnimatedView />
+            </div>
+            <FolioFeed />
+          </div>
+        </SidePanel>
       </SidebarInset>
     </SidebarProvider>
   );
@@ -75,15 +81,17 @@ export function App() {
         <FolioProvider>
           <ConfigProvider>
             <NavigationProvider>
-              <ReaderProvider>
-                <MergerProvider>
-                  <ConverterProvider>
-                    <TooltipProvider delayDuration={300}>
-                      <Shell />
-                    </TooltipProvider>
-                  </ConverterProvider>
-                </MergerProvider>
-              </ReaderProvider>
+              <PanelProvider>
+                <ReaderProvider>
+                  <MergerProvider>
+                    <ConverterProvider>
+                      <TooltipProvider delayDuration={300}>
+                        <Shell />
+                      </TooltipProvider>
+                    </ConverterProvider>
+                  </MergerProvider>
+                </ReaderProvider>
+              </PanelProvider>
             </NavigationProvider>
           </ConfigProvider>
         </FolioProvider>

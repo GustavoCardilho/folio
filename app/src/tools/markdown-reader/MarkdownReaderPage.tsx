@@ -12,7 +12,7 @@ import type { NoteSummary } from "./types";
 
 /** The reader: the notes in the destination folder, or the open note. */
 export function MarkdownReaderPage() {
-  const { notePath, openNote } = useReader();
+  const { notePath, openNote, closeNote, goBack } = useReader();
   const { config, loading } = useConfig();
   const { say, playSound } = useFolio();
   const [notes, setNotes] = useState<NoteSummary[] | null>(null);
@@ -79,7 +79,14 @@ export function MarkdownReaderPage() {
           onRetry={() => setAttempt((n) => n + 1)}
         />
       ) : (
-        <NoteView path={notePath} onOpenFile={() => void openFile()} />
+        <NoteView
+          path={notePath}
+          variant="page"
+          onNavigate={openNote}
+          goBack={goBack}
+          onBackToLibrary={closeNote}
+          onOpenFile={() => void openFile()}
+        />
       )}
       {isDragging ? (
         <div className="pointer-events-none absolute inset-3 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-primary bg-background/85">

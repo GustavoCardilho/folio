@@ -58,7 +58,10 @@ export const copy = {
   cancelButton: "Cancelar",
   cancellingButton: "Cancelando…",
   openPdf: "Abrir",
+  viewPdf: "Ver PDF",
   revealFile: "Mostrar na pasta",
+  protectPdf: "Proteger com senha",
+  mergeOthers: "Mesclar outros",
 
   inspectingRow: "Lendo…",
   readyHint: "Os originais continuam intactos; vou pedir onde salvar o novo PDF.",
@@ -136,6 +139,12 @@ export const copy = {
   cancelError: "Não consegui cancelar a mesclagem.",
   openPdfError: "Não consegui abrir o PDF gerado.",
   revealFileError: "Não consegui abrir a pasta do arquivo.",
+
+  mergeSuccessTitle(files: number): string {
+    return files === 1
+      ? "Pronto! 1 PDF salvo"
+      : `Pronto! ${formatCount(files)} PDFs viraram um só`;
+  },
 
   mergeSuccess(report: MergeReport): string {
     const name = splitPath(report.output).fileName || report.output;

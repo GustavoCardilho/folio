@@ -7,7 +7,7 @@ export type AnimatedIcon = ComponentType<IconProps<any>>;
 
 export type ToolStatus = "ready" | "soon";
 
-export type ToolCategory = "convert" | "read" | "organize" | "optimize";
+export type ToolCategory = "convert" | "read" | "organize" | "edit" | "security" | "optimize";
 
 /**
  * One entry in Folio's toolbox. Adding a tool is a new folder under

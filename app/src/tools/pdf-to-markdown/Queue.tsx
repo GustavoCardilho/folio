@@ -20,16 +20,21 @@ import {
   X as XIcon,
 } from "lucide-react";
 
+import { useConfig } from "@/app/config";
 import { BrushCleaning } from "@/components/animate-ui/icons/brush-cleaning";
 import { ExternalLink } from "@/components/animate-ui/icons/external-link";
+import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { RotateCw } from "@/components/animate-ui/icons/rotate-cw";
 import { X } from "@/components/animate-ui/icons/x";
+import { SuccessCard, type SuccessCardAction } from "@/components/SuccessCard";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
 import { countByStatus, filterRows } from "@/state";
 import type { FileProgressStatus, FileRow, QueueFilter, SkipReason } from "@/types";
+import { buildBatchSummary } from "./batch-summary";
 import { copy, formatErrorMessage, formatWarnings } from "./copy";
 import { useConverter } from "./converter";
 
@@ -106,7 +111,7 @@ interface QueueRowProps {
   obsidianEnabled: boolean;
   onReadNote: (notePath: string) => void;
   onOpenObsidian: (notePath: string) => void;
-  onRetry: (row: FileRow) => void;
+  onRetry: (row: FileRow, sourceButton?: HTMLElement | null) => void;
   onCancel: (id: string) => void;
 }
 
@@ -219,7 +224,7 @@ const QueueRow = memo(function QueueRow({
                 variant="ghost"
                 size="sm"
                 className="h-7 px-2"
-                onClick={() => onRetry(row)}
+                onClick={(event) => onRetry(row, event.currentTarget)}
               >
                 <RotateCw />
                 <span className="hidden sm:inline">{copy.retry}</span>
@@ -350,9 +355,16 @@ export function Queue() {
     clearFinished,
     readNote,
     openNote,
+    revealNote,
     celebration,
+    lastBatchOutcome,
+    lastBatchSeq,
+    shouldFocusBatchResult,
+    dismissBatchOutcome,
   } = useConverter();
+  const { config } = useConfig();
   const { preferences } = usePreferences();
+  const { playSound } = useFolio();
 
   const fade = useTempoTransition(transition.fade);
   const enter = useTempoTransition(spring.entrance);
@@ -364,6 +376,17 @@ export function Queue() {
   const done = rows.length - active;
   const hasFinished = done > 0;
   const percent = rows.length === 0 ? 100 : Math.round((done / rows.length) * 100);
+
+  const destination = useMemo(() => {
+    if (!config.vault) return null;
+    const sep = config.vault.includes("\\") && !config.vault.includes("/") ? "\\" : "/";
+    return `${config.vault.replace(/[\\/]+$/, "")}${sep}${config.folder}`;
+  }, [config.vault, config.folder]);
+
+  const batchSummary = useMemo(
+    () => (lastBatchOutcome ? buildBatchSummary(lastBatchOutcome, destination) : null),
+    [lastBatchOutcome, destination],
+  );
 
   const visibleRows = useMemo(() => filterRows(rows, filter), [rows, filter]);
   const liveSummary = useLiveSummary(rows.length, counts);
@@ -410,8 +433,8 @@ export function Queue() {
     [openNote],
   );
   const handleRetry = useCallback(
-    (row: FileRow) => {
-      void retry(row);
+    (row: FileRow, sourceButton?: HTMLElement | null) => {
+      void retry(row, sourceButton);
     },
     [retry],
   );
@@ -422,11 +445,103 @@ export function Queue() {
     [cancelOne],
   );
 
+  const renderBatchCard = () => {
+    if (!batchSummary || !lastBatchOutcome) return null;
+    const firstNote = batchSummary.firstNote;
+    let primaryAction: SuccessCardAction | undefined;
+    const secondaryActions: SuccessCardAction[] = [];
+
+    if (batchSummary.primaryKind === "retry") {
+      primaryAction = {
+        label: copy.retry,
+        icon: RotateCw,
+        onClick: () => {
+          playSound("click");
+          const activeEl =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          void retryAllFailed(activeEl);
+        },
+      };
+      if (firstNote) {
+        secondaryActions.push({
+          label: copy.readNoteAction,
+          icon: BookOpen,
+          onClick: () => {
+            playSound("click");
+            readNote(firstNote);
+          },
+        });
+        secondaryActions.push({
+          label: copy.revealFolder,
+          icon: FolderOpen,
+          onClick: () => {
+            playSound("click");
+            void revealNote(firstNote);
+          },
+        });
+      }
+    } else if (batchSummary.primaryKind === "read" && firstNote) {
+      primaryAction = {
+        label:
+          lastBatchOutcome.written > 1 ? copy.readFirstNoteAction : copy.readNoteAction,
+        icon: BookOpen,
+        onClick: () => {
+          playSound("click");
+          readNote(firstNote);
+        },
+      };
+      secondaryActions.push({
+        label: copy.revealFolder,
+        icon: FolderOpen,
+        onClick: () => {
+          playSound("click");
+          void revealNote(firstNote);
+        },
+      });
+      if (preferences.obsidianEnabled) {
+        secondaryActions.push({
+          label: copy.openInObsidian,
+          icon: ExternalLink,
+          onClick: () => {
+            playSound("click");
+            void openNote(firstNote);
+          },
+        });
+      }
+      if (hasFinished) {
+        secondaryActions.push({
+          label: copy.clearFinished,
+          icon: BrushCleaning,
+          onClick: () => {
+            playSound("click");
+            clearFinished();
+          },
+        });
+      }
+    }
+
+    return (
+      <SuccessCard
+        key={lastBatchSeq}
+        tone={batchSummary.tone}
+        title={batchSummary.title}
+        description={batchSummary.description}
+        facts={batchSummary.facts}
+        primaryAction={primaryAction}
+        secondaryActions={secondaryActions}
+        onDismiss={dismissBatchOutcome}
+        autoFocus={shouldFocusBatchResult}
+      />
+    );
+  };
+
   return (
     <>
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {liveSummary}
       </p>
+
+      <AnimatePresence initial={false}>{renderBatchCard()}</AnimatePresence>
 
       <AnimatePresence initial={false}>
         {rows.length > 0 && (
@@ -474,7 +589,7 @@ export function Queue() {
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2 text-xs"
-                      onClick={() => void retryAllFailed()}
+                      onClick={(event) => void retryAllFailed(event.currentTarget)}
                     >
                       <RotateCw />
                       {copy.retryAllFailed}

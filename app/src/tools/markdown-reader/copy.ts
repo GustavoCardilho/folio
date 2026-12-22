@@ -32,6 +32,8 @@ export const copy = {
   backToNotes: "Notas",
   back: "Voltar",
   backHint: "Voltar à nota anterior",
+  openFullScreen: "Abrir em tela cheia",
+  closePanel: "Fechar painel",
   copyMarkdown: "Copiar Markdown",
   copied: "Copiado",
   copyError: "Não consegui copiar a nota.",

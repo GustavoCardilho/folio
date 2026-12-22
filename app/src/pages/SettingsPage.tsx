@@ -7,6 +7,7 @@ import { Moon } from "@/components/animate-ui/icons/moon";
 import { Sparkles } from "@/components/animate-ui/icons/sparkles";
 import { Sun } from "@/components/animate-ui/icons/sun";
 import { Volume2 } from "@/components/animate-ui/icons/volume-2";
+import { SavedBadge, useSavedConfirmation } from "@/components/SavedBadge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -39,6 +40,7 @@ const FOLIO_LINES: SayInput[] = [
 function AppearanceSection() {
   const { preferences, setPreference } = usePreferences();
   const { playSound } = useFolio();
+  const themeConfirm = useSavedConfirmation();
 
   return (
     <PageSection title="Aparência">
@@ -50,6 +52,7 @@ function AppearanceSection() {
             if (!value) return; // clicking the selected item keeps it selected
             playSound("toggle");
             setPreference("theme", value as ThemePreference);
+            themeConfirm.markSaved();
           }}
           spacing={1}
           aria-label="Tema"
@@ -67,6 +70,7 @@ function AppearanceSection() {
             </AnimateIcon>
           ))}
         </ToggleGroup>
+        <SavedBadge visible={themeConfirm.saved} />
       </PropertyRow>
     </PageSection>
   );
@@ -76,6 +80,8 @@ function SoundSection() {
   const { preferences, setPreference } = usePreferences();
   const { playSound } = useFolio();
   const { soundsEnabled, soundVolume } = preferences;
+  const soundsConfirm = useSavedConfirmation();
+  const volumeConfirm = useSavedConfirmation();
 
   return (
     <PageSection title="Sons">
@@ -85,10 +91,12 @@ function SoundSection() {
           checked={soundsEnabled}
           onCheckedChange={(on) => {
             setPreference("soundsEnabled", on);
+            soundsConfirm.markSaved();
             // Preferences reach `playSound` on the next render, so play directly.
             if (on) playNamedSound("toggle", soundVolume);
           }}
         />
+        <SavedBadge visible={soundsConfirm.saved} />
       </PropertyRow>
       <PropertyRow label="Volume">
         <AnimateIcon animateOnHover asChild>
@@ -102,13 +110,17 @@ function SoundSection() {
               disabled={!soundsEnabled}
               value={[Math.round(soundVolume * 100)]}
               onValueChange={([value]) => setPreference("soundVolume", value / 100)}
-              onValueCommit={() => playSound("click")}
+              onValueCommit={() => {
+                playSound("click");
+                volumeConfirm.markSaved();
+              }}
             />
             <span className="w-9 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
               {Math.round(soundVolume * 100)}%
             </span>
           </span>
         </AnimateIcon>
+        <SavedBadge visible={volumeConfirm.saved} />
       </PropertyRow>
     </PageSection>
   );

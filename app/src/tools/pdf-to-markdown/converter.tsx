@@ -19,10 +19,12 @@ import {
   pickInputFolders,
   pickPdfFiles,
   pickVaultFolder,
+  revealFile,
 } from "@/api";
 import { useConfig } from "@/app/config";
 import { toolView, useNavigation } from "@/app/navigation";
 import { useFolio, type FolioAction } from "@/folio/folio";
+import { usePanel } from "@/panel/panel";
 import { usePreferences } from "@/settings/preferences";
 import {
   applyProgressBatch,
@@ -43,6 +45,7 @@ import {
   type BatchOutcome,
   type BatchTracker,
 } from "./batch";
+import { buildBatchSummary } from "./batch-summary";
 import { batchMessage, copy } from "./copy";
 import { dropMessage, isNotePath, mergeDropAction, noteDropMessage } from "./drop";
 
@@ -63,21 +66,29 @@ interface ConverterValue {
   isExpanding: boolean;
   /** Bumped each time a batch finishes cleanly, to replay the celebration. */
   celebration: number;
+  /** Latest settled batch outcome for the SuccessCard above the queue. */
+  lastBatchOutcome: BatchOutcome | null;
+  lastBatchSeq: number;
+  /** True only when focus stayed on the button that started the batch. */
+  shouldFocusBatchResult: boolean;
+  dismissBatchOutcome: () => void;
+  markStartButton: (button: HTMLElement | null) => void;
   submitPaths: (paths: string[]) => Promise<void>;
-  chooseFiles: () => Promise<void>;
-  chooseFolders: () => Promise<void>;
-  retry: (row: FileRow) => Promise<void>;
-  retryAllFailed: () => Promise<void>;
+  chooseFiles: (sourceButton?: HTMLElement | null) => Promise<void>;
+  chooseFolders: (sourceButton?: HTMLElement | null) => Promise<void>;
+  retry: (row: FileRow, sourceButton?: HTMLElement | null) => Promise<void>;
+  retryAllFailed: (sourceButton?: HTMLElement | null) => Promise<void>;
   cancelOne: (id: string) => Promise<void>;
   cancelAll: () => Promise<void>;
   clearFinished: () => void;
   readNote: (notePath: string) => void;
   openNote: (notePath: string) => Promise<void>;
+  revealNote: (notePath: string) => Promise<void>;
   /** Pick the destination folder; `folder` overrides the current subfolder. */
-  pickDestination: (folder?: string) => Promise<void>;
+  pickDestination: (folder?: string) => Promise<boolean>;
   /** Save a known destination path (such as `<Documents>/Folio`). */
-  setDestinationPath: (vaultPath: string, folder?: string) => Promise<void>;
-  saveFolder: (folder: string) => Promise<void>;
+  setDestinationPath: (vaultPath: string, folder?: string) => Promise<boolean>;
+  saveFolder: (folder: string) => Promise<boolean>;
 }
 
 const ConverterContext = createContext<ConverterValue | null>(null);
@@ -117,6 +128,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { config, update } = useConfig();
   const { preferences } = usePreferences();
   const { view, navigate } = useNavigation();
+  const { openDocument } = usePanel();
   const { openNote: readerOpenNote } = useReader();
   const { addExpandedPdfs: mergerAddExpandedPdfs } = useMerger();
 
@@ -129,6 +141,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const [isDragging, setIsDragging] = useState(false);
   const [expandingCount, setExpandingCount] = useState(0);
   const [celebration, setCelebration] = useState(0);
+  const [lastBatchOutcome, setLastBatchOutcome] = useState<BatchOutcome | null>(null);
+  const [lastBatchSeq, setLastBatchSeq] = useState(0);
+  const [shouldFocusBatchResult, setShouldFocusBatchResult] = useState(false);
 
   // Latest values for the long-lived native listeners and async flows.
   const configRef = useRef(config);
@@ -141,6 +156,36 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   rowsRef.current = rows;
   const viewRef = useRef(view);
   viewRef.current = view;
+  const startButtonRef = useRef<HTMLElement | null>(null);
+  const focusStayedOnStartRef = useRef(false);
+
+  // Clear start-button focus tracking if the user moves focus elsewhere mid-batch.
+  useEffect(() => {
+    const onFocusOrPointer = (event: Event) => {
+      if (!focusStayedOnStartRef.current) return;
+      const btn = startButtonRef.current;
+      if (btn && event.target instanceof Node && btn.contains(event.target)) return;
+      focusStayedOnStartRef.current = false;
+      startButtonRef.current = null;
+    };
+    window.addEventListener("pointerdown", onFocusOrPointer, true);
+    window.addEventListener("focusin", onFocusOrPointer, true);
+    return () => {
+      window.removeEventListener("pointerdown", onFocusOrPointer, true);
+      window.removeEventListener("focusin", onFocusOrPointer, true);
+    };
+  }, []);
+
+  const markStartButton = useCallback((button: HTMLElement | null) => {
+    startButtonRef.current = button;
+    focusStayedOnStartRef.current =
+      button !== null && document.activeElement === button;
+  }, []);
+
+  const dismissBatchOutcome = useCallback(() => {
+    setLastBatchOutcome(null);
+    setShouldFocusBatchResult(false);
+  }, []);
 
   /** A config save still in flight: conversions wait for it, like the CLI expects. */
   const pendingSave = useRef<Promise<unknown> | null>(null);
@@ -161,9 +206,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
 
   const readNote = useCallback(
     (notePath: string) => {
-      readerOpenNote(notePath);
+      openDocument({ kind: "note", path: notePath });
     },
-    [readerOpenNote],
+    [openDocument],
   );
 
   const openNote = useCallback(
@@ -177,9 +222,44 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [say],
   );
 
+  const revealNote = useCallback(
+    async (notePath: string) => {
+      try {
+        await revealFile(notePath);
+      } catch (err) {
+        say({ tone: "error", text: copy.revealError, detail: formatError(err) });
+      }
+    },
+    [say],
+  );
+
   const announceBatchOutcome = useCallback(
     (outcome: BatchOutcome) => {
       const { tone, text } = batchMessage(outcome);
+      const summary = buildBatchSummary(outcome, null);
+      const onConverterPage = viewRef.current === CONVERTER_VIEW;
+
+      if (tone === "celebrate") setCelebration((n) => n + 1);
+
+      if (summary) {
+        const shouldFocus = onConverterPage && focusStayedOnStartRef.current;
+        focusStayedOnStartRef.current = false;
+        startButtonRef.current = null;
+        setShouldFocusBatchResult(shouldFocus);
+        setLastBatchOutcome(outcome);
+        setLastBatchSeq((n) => n + 1);
+      } else {
+        setLastBatchOutcome(null);
+        setShouldFocusBatchResult(false);
+      }
+
+      // When SuccessCard is visible on the converter page, play the matching sound
+      // without popping a duplicate bubble over the card or queue actions.
+      if (onConverterPage && summary) {
+        playSound(tone === "error" ? "error" : tone === "celebrate" || tone === "success" ? "success" : "message");
+        return;
+      }
+
       const actions: FolioAction[] = [];
       const firstNote = outcome.notes[0];
       if (firstNote && tone !== "error") {
@@ -194,9 +274,8 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
         detail: outcome.errors > 0 ? (outcome.firstError ?? undefined) : undefined,
         actions: actions.length > 0 ? actions : undefined,
       });
-      if (tone === "celebrate") setCelebration((n) => n + 1);
     },
-    [openNote, readNote, say],
+    [openNote, playSound, readNote, say],
   );
 
   const announceRef = useRef(announceBatchOutcome);
@@ -205,6 +284,8 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const runBatch = useCallback(
     async (items: ConvertFileItem[]) => {
       if (items.length === 0) return;
+      setLastBatchOutcome(null);
+      setShouldFocusBatchResult(false);
       const ids = items.map((item) => item.id);
       const batchId = trackBatch(batchTracker.current, ids);
       try {
@@ -308,43 +389,60 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [mergerAddExpandedPdfs, navigate, readerOpenNote, say, submitPaths],
   );
 
-  const chooseFiles = useCallback(async () => {
-    try {
-      const paths = await pickPdfFiles();
-      if (paths.length > 0) await submitPaths(paths);
-    } catch (err) {
-      say({ tone: "error", text: copy.pickError, detail: formatError(err) });
-    }
-  }, [say, submitPaths]);
+  const chooseFiles = useCallback(
+    async (sourceButton?: HTMLElement | null) => {
+      markStartButton(sourceButton ?? null);
+      try {
+        const paths = await pickPdfFiles();
+        if (paths.length > 0) await submitPaths(paths);
+        else markStartButton(null);
+      } catch (err) {
+        markStartButton(null);
+        say({ tone: "error", text: copy.pickError, detail: formatError(err) });
+      }
+    },
+    [markStartButton, say, submitPaths],
+  );
 
-  const chooseFolders = useCallback(async () => {
-    try {
-      const paths = await pickInputFolders();
-      if (paths.length > 0) await submitPaths(paths);
-    } catch (err) {
-      say({ tone: "error", text: copy.pickError, detail: formatError(err) });
-    }
-  }, [say, submitPaths]);
+  const chooseFolders = useCallback(
+    async (sourceButton?: HTMLElement | null) => {
+      markStartButton(sourceButton ?? null);
+      try {
+        const paths = await pickInputFolders();
+        if (paths.length > 0) await submitPaths(paths);
+        else markStartButton(null);
+      } catch (err) {
+        markStartButton(null);
+        say({ tone: "error", text: copy.pickError, detail: formatError(err) });
+      }
+    },
+    [markStartButton, say, submitPaths],
+  );
 
   const retry = useCallback(
-    async (row: FileRow) => {
+    async (row: FileRow, sourceButton?: HTMLElement | null) => {
+      markStartButton(sourceButton ?? null);
       setRows((prev) => resetRowForRetry(prev, row.id));
       await runBatch([{ id: row.id, path: row.source }]);
     },
-    [runBatch],
+    [markStartButton, runBatch],
   );
 
-  const retryAllFailed = useCallback(async () => {
-    const items = failedRowItems(rowsRef.current);
-    if (items.length === 0) return;
-    setRows((prev) =>
-      resetRowsForRetry(
-        prev,
-        items.map((item) => item.id),
-      ),
-    );
-    await runBatch(items);
-  }, [runBatch]);
+  const retryAllFailed = useCallback(
+    async (sourceButton?: HTMLElement | null) => {
+      const items = failedRowItems(rowsRef.current);
+      if (items.length === 0) return;
+      markStartButton(sourceButton ?? null);
+      setRows((prev) =>
+        resetRowsForRetry(
+          prev,
+          items.map((item) => item.id),
+        ),
+      );
+      await runBatch(items);
+    },
+    [markStartButton, runBatch],
+  );
 
   const cancelOne = useCallback(
     async (id: string) => {
@@ -366,7 +464,14 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   }, [say]);
 
   const clearFinished = useCallback(() => {
-    setRows((prev) => clearFinishedRows(prev));
+    setRows((prev) => {
+      const next = clearFinishedRows(prev);
+      if (next.length === 0) {
+        setLastBatchOutcome(null);
+        setShouldFocusBatchResult(false);
+      }
+      return next;
+    });
   }, []);
 
   const setOption = useCallback(
@@ -378,7 +483,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   );
 
   const setDestinationPath = useCallback(
-    async (vaultPath: string, folderOverride?: string) => {
+    async (vaultPath: string, folderOverride?: string): Promise<boolean> => {
       const folder = folderOverride ?? configRef.current.folder;
       const saved = await track(update({ vault: vaultPath, folder }));
       if (saved?.vault) {
@@ -386,31 +491,34 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
           tone: "success",
           text: copy.destinationSaved(joinDisplayPath(saved.vault, saved.folder)),
         });
+        return true;
       }
+      return false;
     },
     [say, track, update],
   );
 
   const pickDestination = useCallback(
-    async (folderOverride?: string) => {
+    async (folderOverride?: string): Promise<boolean> => {
       let selected: string | null;
       try {
         selected = await pickVaultFolder(configRef.current.vault);
       } catch (err) {
         say({ tone: "error", text: copy.pickError, detail: formatError(err) });
-        return;
+        return false;
       }
-      if (!selected) return;
-      await setDestinationPath(selected, folderOverride);
+      if (!selected) return false;
+      return setDestinationPath(selected, folderOverride);
     },
     [say, setDestinationPath],
   );
 
   const saveFolder = useCallback(
-    async (folder: string) => {
+    async (folder: string): Promise<boolean> => {
       const current = configRef.current;
-      if (!current.vault || folder.trim() === current.folder) return;
-      await track(update({ vault: current.vault, folder }));
+      if (!current.vault || folder.trim() === current.folder) return false;
+      const saved = await track(update({ vault: current.vault, folder }));
+      return saved !== null;
     },
     [track, update],
   );
@@ -477,6 +585,11 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       isDragging,
       isExpanding,
       celebration,
+      lastBatchOutcome,
+      lastBatchSeq,
+      shouldFocusBatchResult,
+      dismissBatchOutcome,
+      markStartButton,
       submitPaths,
       chooseFiles,
       chooseFolders,
@@ -487,6 +600,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       clearFinished,
       readNote,
       openNote,
+      revealNote,
       pickDestination,
       setDestinationPath,
       saveFolder,
@@ -498,6 +612,11 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       isDragging,
       isExpanding,
       celebration,
+      lastBatchOutcome,
+      lastBatchSeq,
+      shouldFocusBatchResult,
+      dismissBatchOutcome,
+      markStartButton,
       submitPaths,
       chooseFiles,
       chooseFolders,
@@ -508,6 +627,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       clearFinished,
       readNote,
       openNote,
+      revealNote,
       pickDestination,
       setDestinationPath,
       saveFolder,

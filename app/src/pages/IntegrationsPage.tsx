@@ -4,6 +4,7 @@ import { AnimateIcon } from "@animate-ui/react/icons";
 import { pickVaultFolder } from "@/api";
 import { useConfig } from "@/app/config";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
+import { SavedBadge, useSavedConfirmation } from "@/components/SavedBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,8 @@ function DestinationSection() {
   const { say, playSound } = useFolio();
   const [folder, setFolder] = useState(config.folder);
   const [picking, setPicking] = useState(false);
+  const vaultConfirm = useSavedConfirmation();
+  const folderConfirm = useSavedConfirmation();
   // Escape cancels the edit: the blur it triggers must not save.
   const cancelEdit = useRef(false);
 
@@ -36,7 +39,10 @@ function DestinationSection() {
       const picked = await pickVaultFolder(config.vault);
       if (!picked) return;
       const saved = await update({ ...config, vault: picked });
-      if (saved) say({ tone: "success", text: "Pronto! Vou salvar tudo nessa pasta." });
+      if (saved) {
+        vaultConfirm.markSaved();
+        say({ tone: "success", text: "Pronto! Vou salvar tudo nessa pasta." });
+      }
     } catch (err) {
       say({
         tone: "error",
@@ -56,8 +62,10 @@ function DestinationSection() {
       return;
     }
     const saved = await update({ ...config, folder: next });
-    if (saved) say({ tone: "success", text: `Subpasta salva: ${saved.folder}` });
-    else setFolder(config.folder);
+    if (saved) {
+      folderConfirm.markSaved();
+      say({ tone: "success", text: `Subpasta salva: ${saved.folder}` });
+    } else setFolder(config.folder);
   }
 
   return (
@@ -92,6 +100,7 @@ function DestinationSection() {
             {config.vault ? "Trocar pasta" : "Escolher pasta"}
           </Button>
         </AnimateIcon>
+        <SavedBadge visible={vaultConfirm.saved} />
       </PropertyRow>
       <PropertyRow label="Subpasta" hint="Criada dentro da pasta, se não existir.">
         <Input
@@ -109,6 +118,7 @@ function DestinationSection() {
           aria-label="Subpasta"
           className="max-w-72 font-mono text-[13px]"
         />
+        <SavedBadge visible={folderConfirm.saved} />
       </PropertyRow>
       <p className="mt-3 text-xs text-muted-foreground">
         Salvo em <code className="font-mono">~/.config/folio/config.toml</code> (compartilhado com a
@@ -138,6 +148,7 @@ function ObsidianSection() {
   const { preferences, setPreference } = usePreferences();
   const { say, playSound } = useFolio();
   const enabled = preferences.obsidianEnabled;
+  const obsidianConfirm = useSavedConfirmation();
 
   return (
     <PageSection title="Obsidian">
@@ -167,6 +178,7 @@ function ObsidianSection() {
                   ligada
                 </Badge>
               ) : null}
+              <SavedBadge visible={obsidianConfirm.saved} />
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
               É opcional: você já lê suas notas aqui no Folio. Com ela ligada, as notas ganham um botão{" "}
@@ -178,6 +190,7 @@ function ObsidianSection() {
             checked={enabled}
             onCheckedChange={(on) => {
               setPreference("obsidianEnabled", on);
+              obsidianConfirm.markSaved();
               playSound("toggle");
               say({
                 tone: "success",

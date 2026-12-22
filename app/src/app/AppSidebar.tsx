@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/sidebar";
 import { useFolio } from "@/folio/folio";
 import { usePreferences } from "@/settings/preferences";
-import { TOOLS } from "@/tools/registry";
+import { toolsByCategory } from "@/tools/registry";
 import type { AnimatedIcon } from "@/tools/types";
 import { toolView, useNavigation, type ViewId } from "./navigation";
 
@@ -89,6 +89,7 @@ function ThemeToggle() {
 
 export function AppSidebar() {
   const { navigate } = useNavigation();
+  const toolGroups = toolsByCategory();
   return (
     <Sidebar collapsible="icon" variant="sidebar">
       <SidebarHeader>
@@ -110,7 +111,7 @@ export function AppSidebar() {
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup>
+        <SidebarGroup className="py-1.5 group-data-[collapsible=icon]:py-1">
           <SidebarGroupContent>
             <SidebarMenu>
               <NavItem view="home" label="Início" icon={House} />
@@ -118,24 +119,26 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        <SidebarGroup>
-          <SidebarGroupLabel>Ferramentas</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {TOOLS.map((tool) => (
-                <NavItem
-                  key={tool.id}
-                  view={toolView(tool.id)}
-                  label={tool.name}
-                  icon={tool.icon}
-                  badge={tool.status === "soon" ? "em breve" : undefined}
-                />
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {toolGroups.map((group) => (
+          <SidebarGroup key={group.category} className="py-1.5 group-data-[collapsible=icon]:py-1">
+            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {group.tools.map((tool) => (
+                  <NavItem
+                    key={tool.id}
+                    view={toolView(tool.id)}
+                    label={tool.name}
+                    icon={tool.icon}
+                    badge={tool.status === "soon" ? "em breve" : undefined}
+                  />
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ))}
 
-        <SidebarGroup>
+        <SidebarGroup className="py-1.5 group-data-[collapsible=icon]:py-1">
           <SidebarGroupLabel>Conectar</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
