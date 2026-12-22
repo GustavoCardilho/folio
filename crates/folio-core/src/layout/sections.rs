@@ -215,6 +215,14 @@ pub fn build_blocks(
             continue;
         }
 
+        // Tables of an appendix that comes after the references.
+        if in_references && is_table_caption(trimmed) {
+            let spans = merge_lines_to_spans(&b.lines, lang);
+            anchored.push((b.anchor, Block::Paragraph { spans, align: b.align }));
+            i += 1;
+            continue;
+        }
+
         // References section entries.
         if in_references {
             let ref_entries = split_reference_entries(b, lang);
@@ -354,8 +362,8 @@ pub fn build_blocks(
             // Check if this paragraph is a direct continuation of the previous paragraph
             // or list item across a column or page break (previous ended mid-sentence,
             // current starts lowercase or unindented / previous ended with a break hyphen).
-            if should_merge_continuation(&anchored, b, &spans) {
-                match anchored.last_mut() {
+            if let Some(target) = continued_block(&anchored, b, &spans) {
+                match anchored.get_mut(target) {
                     Some((_, Block::Paragraph { spans: prev_spans, .. })) => {
                         merge_span_lists(prev_spans, spans, lang);
                     }
@@ -408,14 +416,52 @@ pub fn build_blocks(
     }
 }
 
-fn should_merge_continuation(
+/// Index of the paragraph or list that `curr_raw` continues, if any.
+///
+/// A table and its caption at the top of a column or page often interrupt a
+/// paragraph: the caption stays apart and the paragraph goes on after it.
+fn continued_block(
     anchored: &[(PlacementAnchor, Block)],
     curr_raw: &RawBlock,
     curr_spans: &[Span],
-) -> bool {
-    let Some((prev_anchor, prev_block)) = anchored.last() else {
-        return false;
+) -> Option<usize> {
+    let curr_text = spans_plain_text(curr_spans);
+    if is_table_caption(&curr_text) {
+        return None;
+    }
+    let last = anchored.len().checked_sub(1)?;
+    let is_caption = |i: usize| {
+        matches!(&anchored[i].1, Block::Paragraph { spans, .. } if {
+            let text = spans_plain_text(spans);
+            is_table_caption(&text) && ends_sentence(text.trim_end())
+        })
     };
+    let target = (0..=last).rev().find(|&i| !is_caption(i))?;
+    let interrupted = target != last;
+    let clear = curr_text.trim_start().starts_with(char::is_lowercase);
+    ((!interrupted || clear) && should_merge_continuation(&anchored[target], curr_raw, curr_spans))
+        .then_some(target)
+}
+
+/// "Table 3: ...", "Tabela 3. ...", "Quadro 3 - ...", but not a sentence such as
+/// "Table 3 shows that ...".
+fn is_table_caption(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let label = words.next().unwrap_or_default().to_lowercase();
+    if !matches!(label.as_str(), "table" | "tabela" | "quadro") {
+        return false;
+    }
+    let number = words.next().unwrap_or_default();
+    let ends = |w: &str| w.ends_with([':', '.', '–', '—', '-', '|']);
+    number.chars().any(|c| c.is_ascii_digit() || matches!(c, 'I' | 'V' | 'X'))
+        && (ends(number) || words.next().is_some_and(|w| w.chars().count() == 1 && ends(w)))
+}
+
+fn should_merge_continuation(
+    (prev_anchor, prev_block): &(PlacementAnchor, Block),
+    curr_raw: &RawBlock,
+    curr_spans: &[Span],
+) -> bool {
     let prev_spans = match prev_block {
         Block::Paragraph { spans, .. } => spans.as_slice(),
         Block::List { items, .. } => match items.last() {

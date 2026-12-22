@@ -1,5 +1,5 @@
 //! Figure text-run filtering (dropping axis labels and duplicate captions) and
-//! reading-order placement of [`Block::Figure`] items.
+//! reading-order placement of figures and tables.
 
 use crate::model::{Block, Figure, Page, Rect, TextRun};
 
@@ -108,37 +108,37 @@ fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Compute the reading-order [`PlacementAnchor`] for a [`Figure`] relative to
-/// its page's detected bands and gutters.
-pub fn figure_anchor(fig: &Figure, page_layouts: &[PageLayout]) -> PlacementAnchor {
-    let Some(layout) = page_layouts.iter().find(|p| p.page == fig.page) else {
+/// Compute the reading-order [`PlacementAnchor`] for a box (a figure or a
+/// table) relative to its page's detected bands and gutters.
+fn box_anchor(page: u32, bbox: &Rect, page_layouts: &[PageLayout]) -> PlacementAnchor {
+    let Some(layout) = page_layouts.iter().find(|p| p.page == page) else {
         return PlacementAnchor {
-            page: fig.page,
+            page,
             band: 0,
             column: 0,
-            y0: fig.bbox.y0,
+            y0: bbox.y0,
         };
     };
 
     if layout.slices.is_empty() {
         return PlacementAnchor {
-            page: fig.page,
+            page,
             band: 0,
             column: 0,
-            y0: fig.bbox.y0,
+            y0: bbox.y0,
         };
     }
 
     // Group slices into vertical bands (a full-width slice is 1 band;
     // consecutive non-full-width slices form 1 multi-column band).
     let bands = slice_bands(layout);
-    let fig_cx = (fig.bbox.x0 + fig.bbox.x1) * 0.5;
-    let fig_cy = (fig.bbox.y0 + fig.bbox.y1) * 0.5;
+    let fig_cx = (bbox.x0 + bbox.x1) * 0.5;
+    let fig_cy = (bbox.y0 + bbox.y1) * 0.5;
 
     let spans_gutter = layout
         .gutters
         .iter()
-        .any(|&gx| fig.bbox.x0 < gx - 8.0 && fig.bbox.x1 > gx + 8.0);
+        .any(|&gx| bbox.x0 < gx - 8.0 && bbox.x1 > gx + 8.0);
 
     // Find the band whose vertical range contains `fig_cy`, or the nearest band.
     let mut best_band = 0usize;
@@ -160,27 +160,27 @@ pub fn figure_anchor(fig: &Figure, page_layouts: &[PageLayout]) -> PlacementAnch
     if spans_gutter {
         // Full-width figure: if it sits above a multi-column band, place before
         // that band; if below, place after.
-        if !is_full && fig.bbox.y1 <= by0 + 12.0 {
+        if !is_full && bbox.y1 <= by0 + 12.0 {
             return PlacementAnchor {
-                page: fig.page,
+                page,
                 band: best_band,
                 column: 0,
-                y0: fig.bbox.y0,
+                y0: bbox.y0,
             };
         }
-        if !is_full && fig.bbox.y0 >= by1 - 12.0 {
+        if !is_full && bbox.y0 >= by1 - 12.0 {
             return PlacementAnchor {
-                page: fig.page,
+                page,
                 band: best_band + 1,
                 column: 0,
-                y0: fig.bbox.y0,
+                y0: bbox.y0,
             };
         }
         return PlacementAnchor {
-            page: fig.page,
+            page,
             band: best_band,
             column: 0,
-            y0: fig.bbox.y0,
+            y0: bbox.y0,
         };
     }
 
@@ -191,10 +191,10 @@ pub fn figure_anchor(fig: &Figure, page_layouts: &[PageLayout]) -> PlacementAnch
     };
 
     PlacementAnchor {
-        page: fig.page,
+        page,
         band: best_band,
         column: col,
-        y0: fig.bbox.y0,
+        y0: bbox.y0,
     }
 }
 
@@ -245,25 +245,26 @@ fn slice_bands(layout: &PageLayout) -> Vec<(f32, f32, bool)> {
     bands
 }
 
-/// Insert `figures` into `anchored_blocks` in reading order by
-/// `(page, band, column, y0)`, preserving relative order of existing blocks.
-pub fn insert_figures(
+/// Insert `floats` (figures and tables, with their page and box) into
+/// `anchored_blocks` in reading order by `(page, band, column, y0)`, preserving
+/// the relative order of existing blocks.
+pub fn insert_floats(
     anchored_blocks: Vec<(PlacementAnchor, Block)>,
-    figures: &[Figure],
+    floats: Vec<(u32, Rect, Block)>,
     page_layouts: &[PageLayout],
 ) -> Vec<Block> {
-    if figures.is_empty() {
+    if floats.is_empty() {
         return anchored_blocks.into_iter().map(|(_, b)| b).collect();
     }
 
     let mut result = anchored_blocks;
-    let mut fig_items: Vec<(PlacementAnchor, Figure)> = figures
-        .iter()
-        .map(|f| (figure_anchor(f, page_layouts), f.clone()))
+    let mut items: Vec<(PlacementAnchor, Block)> = floats
+        .into_iter()
+        .map(|(page, bbox, block)| (box_anchor(page, &bbox, page_layouts), block))
         .collect();
 
-    // Sort figures deterministically by reading-order anchor.
-    fig_items.sort_by(|(a, _), (b, _)| {
+    // Sort deterministically by reading-order anchor.
+    items.sort_by(|(a, _), (b, _)| {
         a.page
             .cmp(&b.page)
             .then_with(|| a.band.cmp(&b.band))
@@ -271,23 +272,23 @@ pub fn insert_figures(
             .then_with(|| a.y0.total_cmp(&b.y0))
     });
 
-    for (f_anchor, fig) in fig_items {
+    for (anchor, block) in items {
         let insert_pos = result
             .iter()
             .position(|(b_anchor, _)| {
-                (b_anchor.page > f_anchor.page)
-                    || (b_anchor.page == f_anchor.page && b_anchor.band > f_anchor.band)
-                    || (b_anchor.page == f_anchor.page
-                        && b_anchor.band == f_anchor.band
-                        && b_anchor.column > f_anchor.column)
-                    || (b_anchor.page == f_anchor.page
-                        && b_anchor.band == f_anchor.band
-                        && b_anchor.column == f_anchor.column
-                        && b_anchor.y0 >= f_anchor.y0)
+                (b_anchor.page > anchor.page)
+                    || (b_anchor.page == anchor.page && b_anchor.band > anchor.band)
+                    || (b_anchor.page == anchor.page
+                        && b_anchor.band == anchor.band
+                        && b_anchor.column > anchor.column)
+                    || (b_anchor.page == anchor.page
+                        && b_anchor.band == anchor.band
+                        && b_anchor.column == anchor.column
+                        && b_anchor.y0 >= anchor.y0)
             })
             .unwrap_or(result.len());
 
-        result.insert(insert_pos, (f_anchor, Block::Figure(fig)));
+        result.insert(insert_pos, (anchor, block));
     }
 
     result.into_iter().map(|(_, b)| b).collect()
@@ -362,7 +363,7 @@ mod tests {
             caption: None,
             caption_bbox: None,
         };
-        let blocks = insert_figures(vec![b1, b2], &[fig], &[]);
+        let blocks = insert_floats(vec![b1, b2], vec![(fig.page, fig.bbox, Block::Figure(fig))], &[]);
         assert_eq!(blocks.len(), 3);
         assert!(matches!(blocks[1], Block::Figure(_)));
     }
