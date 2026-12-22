@@ -219,12 +219,16 @@ jobs:
 
             $binDir = Join-Path $prefix "current\bin"
             $folioExe = Join-Path $binDir "folio.exe"
-            $folioShim = Join-Path $binDir "folio-pdf.cmd"
+            $folioPdfExe = Join-Path $binDir "folio-pdf.exe"
+            $legacyShim = Join-Path $binDir "folio-pdf.cmd"
             if (-not (Test-Path $folioExe)) {
               throw "Installed folio.exe not found at $folioExe"
             }
-            if (-not (Test-Path $folioShim)) {
-              throw "Installed folio-pdf.cmd shim not found at $folioShim"
+            if (-not (Test-Path $folioPdfExe)) {
+              throw "Installed folio-pdf.exe not found at $folioPdfExe"
+            }
+            if (Test-Path $legacyShim) {
+              throw "Unexpected legacy shim found at $legacyShim"
             }
 
             $env:Path = "$binDir;$env:Path"
@@ -236,32 +240,68 @@ jobs:
               throw "Expected 'folio $version', got '$gotVersion'"
             }
 
-            # PowerShell invocation via folio-pdf shim: version, help, args, exit codes
-            $shimVersion = (& folio-pdf --version).Trim()
-            if ($LASTEXITCODE -ne 0 -or $shimVersion -ne "folio $version") {
-              throw "PowerShell folio-pdf --version failed (exit=$LASTEXITCODE, out='$shimVersion')"
+            # PowerShell invocation via folio-pdf.exe: version, help, special chars, exit codes
+            $pwshVersion = (& folio-pdf --version).Trim()
+            if ($LASTEXITCODE -ne 0 -or $pwshVersion -ne "folio $version") {
+              throw "PowerShell folio-pdf --version failed (exit=$LASTEXITCODE, out='$pwshVersion')"
             }
-            $shimHelp = (& folio-pdf --help | Out-String)
-            if ($LASTEXITCODE -ne 0 -or $shimHelp -notmatch 'Usage: folio-pdf <COMMAND>') {
-              throw "PowerShell folio-pdf --help did not show Usage: folio-pdf <COMMAND>"
+            $pwshHelp = (& folio-pdf --help | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $pwshHelp -notmatch 'Usage: folio-pdf(\.exe)? <COMMAND>') {
+              throw "PowerShell folio-pdf --help did not show Usage: folio-pdf"
             }
-            & folio-pdf inspect nonexistent-smoke-file.pdf 2>$null | Out-Null
+            & folio-pdf inspect 'missing R&D %TEMP%.pdf' 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
               throw "PowerShell folio-pdf did not propagate non-zero exit code"
             }
 
-            # cmd.exe invocation via folio-pdf shim: version, help, exit codes
+            $specialDir = Join-Path $vault "special-inputs"
+            $specialVault = Join-Path $vault "pwsh-special-vault"
+            $cmdVault = Join-Path $vault "cmd-special-vault"
+            New-Item -ItemType Directory -Path $specialDir, $specialVault, $cmdVault | Out-Null
+            $pwshSpecialPdf = Join-Path $specialDir 'R&D %TEMP% paper.pdf'
+            Copy-Item -LiteralPath 'fixtures\en-figures.pdf' -Destination $pwshSpecialPdf
+            & folio-pdf convert $pwshSpecialPdf --vault $specialVault --no-images
+            if ($LASTEXITCODE -ne 0) {
+              throw "PowerShell folio-pdf convert with space, &, and %TEMP% failed ($LASTEXITCODE)"
+            }
+            $pwshNotes = @(Get-ChildItem -LiteralPath (Join-Path $specialVault "Articles") -Filter "*.md" -File)
+            if ($pwshNotes.Count -ne 1) {
+              throw "Expected 1 note from PowerShell special-char convert, found $($pwshNotes.Count)"
+            }
+            $pwshNoteText = Get-Content -LiteralPath $pwshNotes[0].FullName -Raw
+            if ($pwshNoteText -notmatch 'R&D %TEMP% paper\.pdf') {
+              throw "PowerShell special-char filename was altered in note metadata"
+            }
+
+            # cmd.exe invocation via folio-pdf.exe: version, help, special chars, exit codes, and .bat without call
             $cmdVersion = (& cmd.exe /c "folio-pdf --version").Trim()
             if ($LASTEXITCODE -ne 0 -or $cmdVersion -ne "folio $version") {
               throw "cmd.exe folio-pdf --version failed (exit=$LASTEXITCODE, out='$cmdVersion')"
             }
             $cmdHelp = (& cmd.exe /c "folio-pdf --help" | Out-String)
-            if ($LASTEXITCODE -ne 0 -or $cmdHelp -notmatch 'Usage: folio-pdf <COMMAND>') {
-              throw "cmd.exe folio-pdf --help did not show Usage: folio-pdf <COMMAND>"
+            if ($LASTEXITCODE -ne 0 -or $cmdHelp -notmatch 'Usage: folio-pdf(\.exe)? <COMMAND>') {
+              throw "cmd.exe folio-pdf --help did not show Usage: folio-pdf"
             }
-            & cmd.exe /c "folio-pdf inspect nonexistent-smoke-file.pdf" 2>$null | Out-Null
+            & cmd.exe /c 'folio-pdf inspect "missing R&D 100%.pdf"' 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
               throw "cmd.exe folio-pdf did not propagate non-zero exit code"
+            }
+            $cmdSpecialPdf = Join-Path $specialDir 'R&D 100% paper.pdf'
+            Copy-Item -LiteralPath 'fixtures\en-figures.pdf' -Destination $cmdSpecialPdf
+            & cmd.exe /c "folio-pdf convert `"$cmdSpecialPdf`" --vault `"$cmdVault`" --no-images"
+            if ($LASTEXITCODE -ne 0) {
+              throw "cmd.exe folio-pdf convert with space, &, and % failed ($LASTEXITCODE)"
+            }
+            $cmdNotes = @(Get-ChildItem -LiteralPath (Join-Path $cmdVault "Articles") -Filter "*.md" -File)
+            if ($cmdNotes.Count -ne 1) {
+              throw "Expected 1 note from cmd.exe special-char convert, found $($cmdNotes.Count)"
+            }
+
+            $batPath = Join-Path $vault "call-check.bat"
+            [System.IO.File]::WriteAllText($batPath, "@echo off`r`nfolio-pdf --version`r`necho AFTER_FOLIO_PDF`r`n")
+            $batOut = (& cmd.exe /c "`"$batPath`"" | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $batOut -notmatch 'AFTER_FOLIO_PDF') {
+              throw ".bat calling folio-pdf without call did not continue (exit=$LASTEXITCODE, out='$batOut')"
             }
 
             & folio-pdf convert fixtures\en-figures.pdf --vault $vault
