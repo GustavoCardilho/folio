@@ -136,7 +136,7 @@ Commands:
 
 Options:
   -Version, --version V   Specific version to install (e.g. 0.1.0)
-  -Purge, --purge         Also remove %APPDATA%\folio when uninstalling (never touches your vault)
+  -Purge, --purge         Also remove config.toml in %APPDATA%\folio (and folder if empty; never touches your vault)
   -Yes, --yes             Do not prompt; assume yes
   -Force, --force         Reinstall even if the same version is already installed
   -Help, --help           Show this help message
@@ -456,6 +456,69 @@ Environment variables:
         Write-Ok "Verified SHA256 checksum ($fileName)"
     }
 
+    function Remove-DirIfEmpty([string]$Dir, [string]$Label) {
+        if (-not (Test-Path -LiteralPath $Dir)) {
+            return $false
+        }
+        $remaining = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            Remove-Item -LiteralPath $Dir -Force
+            Write-Ok "Removed empty ${Label}: $Dir"
+            return $true
+        }
+        Write-Info "Kept $Label ($Dir contains other files)."
+        return $false
+    }
+
+    function Test-PathUnderDir([string]$Candidate, [string]$BaseDir) {
+        if ([string]::IsNullOrWhiteSpace($Candidate) -or [string]::IsNullOrWhiteSpace($BaseDir)) {
+            return $false
+        }
+        $candNorm = Format-PathEntry $Candidate
+        $baseNorm = Format-PathEntry $BaseDir
+        $sep = [string][IO.Path]::DirectorySeparatorChar
+        $prefix = if ($baseNorm.EndsWith($sep)) { $baseNorm } else { "$baseNorm$sep" }
+        if ($OnWindows) {
+            if ($candNorm.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        } else {
+            if ($candNorm.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                return $true
+            }
+        }
+        try {
+            $candReal = (Resolve-Path -LiteralPath $Candidate -ErrorAction Stop).Path
+            $baseReal = (Resolve-Path -LiteralPath $BaseDir -ErrorAction Stop).Path
+            $candRealNorm = Format-PathEntry $candReal
+            $baseRealNorm = Format-PathEntry $baseReal
+            $realPrefix = if ($baseRealNorm.EndsWith($sep)) { $baseRealNorm } else { "$baseRealNorm$sep" }
+            if ($OnWindows) {
+                return $candRealNorm.StartsWith($realPrefix, [StringComparison]::OrdinalIgnoreCase)
+            }
+            return $candRealNorm.StartsWith($realPrefix, [StringComparison]::Ordinal)
+        } catch {
+            return $false
+        }
+    }
+
+    function Ensure-CliShim([string]$BinDir) {
+        $shimPath = Join-Path $BinDir 'folio-pdf.cmd'
+        if (-not (Test-Path -LiteralPath $shimPath)) {
+            $shimLines = @(
+                '@echo off',
+                'setlocal',
+                'set "FOLIO_BIN_NAME=folio-pdf"',
+                '"%~dp0folio.exe" %*',
+                'set "RC=%ERRORLEVEL%"',
+                'endlocal & exit /b %RC%'
+            )
+            $shimContent = ($shimLines -join "`r`n") + "`r`n"
+            Write-Utf8NoBom $shimPath $shimContent
+            Write-Ok "Created CLI shim: $shimPath"
+        }
+    }
+
     function Remove-DirectoryOrLink([string]$Path) {
         if (-not (Test-Path -LiteralPath $Path)) {
             return
@@ -751,7 +814,7 @@ public static extern IntPtr SendMessageTimeout(
         }
 
         Send-EnvironmentChangeBroadcast
-        Write-Ok "Added $Dir to user PATH (open a new terminal if another shell does not see 'folio')"
+        Write-Ok "Added $Dir to user PATH (open a new terminal if another shell does not see 'folio-pdf')"
     }
 
     function Remove-FromUserPath([string]$Dir) {
@@ -1209,6 +1272,7 @@ public static extern IntPtr SendMessageTimeout(
 
             # Copy extracted files into staging inside versions/ first
             Copy-Item -LiteralPath $sourceDir -Destination $stagingDir -Recurse -Force
+            Ensure-CliShim (Join-Path $stagingDir 'bin')
 
             # If reinstalling the same version, release current junction first before replacing versionDir
             $oldVersionBackup = $null
@@ -1288,6 +1352,7 @@ public static extern IntPtr SendMessageTimeout(
         # 1. Installed version & binaries
         $installed = Get-InstalledVersion
         $cliExe = Join-Path $CurrentBinDir 'folio.exe'
+        $cliShim = Join-Path $CurrentBinDir 'folio-pdf.cmd'
         $appExe = Join-Path $CurrentBinDir 'folio-app.exe'
 
         if (-not [string]::IsNullOrEmpty($installed) -and (Test-Path -LiteralPath $cliExe)) {
@@ -1298,6 +1363,12 @@ public static extern IntPtr SendMessageTimeout(
         } else {
             Write-Fail "Installed version: not installed (expected $CurrentVersionFile)"
             $missingRequired = $true
+        }
+
+        if (Test-Path -LiteralPath $cliShim) {
+            Write-Ok "CLI command: $cliShim"
+        } elseif (Test-Path -LiteralPath $cliExe) {
+            Write-Warn "CLI command: missing shim $cliShim (run 'install -Force' to create it)"
         }
 
         if (Test-Path -LiteralPath $appExe) {
@@ -1355,7 +1426,7 @@ public static extern IntPtr SendMessageTimeout(
             Write-Info "WebView2 runtime: skipped (not running on Windows)"
         }
 
-        # 6. PATH
+        # 6. PATH & resolved folio-pdf command
         $inSessionPath = Test-PathContainsDir $env:Path $CurrentBinDir
         $inUserRegPath = if ($OnWindows -and -not $HasPrefix) { Test-PathContainsDir (Get-UserRegistryPathRaw) $CurrentBinDir } else { $false }
         if ($inUserRegPath -or $inSessionPath) {
@@ -1365,6 +1436,19 @@ public static extern IntPtr SendMessageTimeout(
             Write-Ok "PATH: $CurrentBinDir ($($where -join ', '))"
         } else {
             Write-Warn "PATH: $CurrentBinDir is not in PATH"
+        }
+
+        $resolvedCmd = Get-Command folio-pdf -ErrorAction SilentlyContinue
+        if ($null -ne $resolvedCmd) {
+            $cmdSource = $resolvedCmd.Source
+            if ([string]::IsNullOrEmpty($cmdSource)) {
+                $cmdSource = $resolvedCmd.Definition
+            }
+            if (-not [string]::IsNullOrEmpty($cmdSource) -and (Test-PathUnderDir $cmdSource $InstallRoot)) {
+                Write-Ok "Command on PATH: folio-pdf -> $cmdSource"
+            } else {
+                Write-Warn "PATH: folio-pdf resolves to '$cmdSource', which is not this Folio installation ($CurrentBinDir)"
+            }
         }
 
         # 7. Shortcut
@@ -1409,29 +1493,44 @@ public static extern IntPtr SendMessageTimeout(
         Uninstall-StartMenuShortcut
 
         if (Test-Path -LiteralPath $InstallRoot) {
-            # Remove current junction/reparse point first so PS 5.1 never traverses it
-            if (Test-Path -LiteralPath $CurrentDir) {
-                Remove-DirectoryOrLink $CurrentDir
-            }
             try {
-                Remove-Item -LiteralPath $InstallRoot -Recurse -Force
-                Write-Ok "Removed installation directory: $InstallRoot"
+                # Remove only what Folio created, then remove InstallRoot only if empty
+                if (Test-Path -LiteralPath $CurrentDir) {
+                    Remove-DirectoryOrLink $CurrentDir
+                    Write-Ok "Removed $CurrentDir"
+                }
+                $previousCurrent = "$CurrentDir.previous"
+                if (Test-Path -LiteralPath $previousCurrent) {
+                    Remove-DirectoryOrLink $previousCurrent
+                }
+                if (Test-Path -LiteralPath $VersionsDir) {
+                    Remove-Item -LiteralPath $VersionsDir -Recurse -Force
+                    Write-Ok "Removed $VersionsDir"
+                }
+                if ($HasPrefix -and (Test-PathUnderDir $ShortcutDir $InstallRoot)) {
+                    [void](Remove-DirIfEmpty $ShortcutDir 'applications directory')
+                }
+                [void](Remove-DirIfEmpty $InstallRoot 'installation directory')
             } catch {
-                throw "Failed to remove '$InstallRoot' (a file may still be in use). Close all Folio windows/terminals and retry. Details: $($_.Exception.Message)"
+                throw "Failed to remove Folio files under '$InstallRoot' (a file may still be in use). Close all Folio windows/terminals and retry. Details: $($_.Exception.Message)"
             }
         } else {
             Write-Info "Installation directory not found: $InstallRoot"
         }
 
         if ($doPurge) {
-            if (Test-Path -LiteralPath $ConfigDir) {
-                Remove-Item -LiteralPath $ConfigDir -Recurse -Force
-                Write-Ok "Removed configuration directory: $ConfigDir (your Obsidian vault was not touched)"
+            if (Test-Path -LiteralPath $ConfigFile) {
+                Remove-Item -LiteralPath $ConfigFile -Force
+                Write-Ok "Removed configuration file: $ConfigFile"
             } else {
-                Write-Info "Configuration directory not found: $ConfigDir"
+                Write-Info "Configuration file not found: $ConfigFile"
             }
-        } elseif (Test-Path -LiteralPath $ConfigDir) {
-            Write-Info "Kept configuration directory: $ConfigDir (pass -Purge to remove it; your Obsidian vault is never touched)"
+            if (Test-Path -LiteralPath $ConfigDir) {
+                [void](Remove-DirIfEmpty $ConfigDir 'configuration directory')
+            }
+            Write-Info "Your Obsidian vault was not touched."
+        } elseif (Test-Path -LiteralPath $ConfigFile) {
+            Write-Info "Kept configuration file: $ConfigFile (pass -Purge to remove it; your Obsidian vault is never touched)"
         }
 
         Write-Host ""
