@@ -77,7 +77,7 @@ export function DestinationRow() {
 
 /** Shown instead of the drop zone until there is somewhere to put the notes. */
 export function EmptyDestination() {
-  const { pickDestination, useDestinationPath } = useConverter();
+  const { pickDestination, setDestinationPath } = useConverter();
   const { config } = useConfig();
   const [folder, setFolder] = useState(config.folder);
   const [defaultPath, setDefaultPath] = useState<string | null>(null);
@@ -130,7 +130,7 @@ export function EmptyDestination() {
               <Button
                 size="lg"
                 className="px-4"
-                onClick={() => void useDestinationPath(defaultPath, folder)}
+                onClick={() => void setDestinationPath(defaultPath, folder)}
               >
                 <FolderOpen />
                 {copy.useDefaultDestination}

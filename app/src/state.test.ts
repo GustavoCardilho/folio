@@ -189,6 +189,186 @@ describe("queue state transitions", () => {
     expect(next[0].title).toBe("Paper A");
   });
 
+  test("ignores late queued or converting events on finished rows", () => {
+    const { rows } = enqueueRows(
+      [],
+      ["/p/written.pdf", "/p/skipped.pdf", "/p/error.pdf", "/p/cancelled.pdf"],
+      (() => {
+        let i = 0;
+        return () => `fin-${++i}`;
+      })(),
+    );
+
+    const finished = applyProgressBatch(rows, [
+      {
+        id: "fin-1",
+        source: "/p/written.pdf",
+        status: "written",
+        note: "/v/Articles/written.md",
+        title: "Written Paper",
+        figures: 2,
+        warnings: ["minor warning"],
+        error: null,
+      },
+      {
+        id: "fin-2",
+        source: "/p/skipped.pdf",
+        status: "skipped",
+        note: "/v/Articles/skipped.md",
+        title: "Skipped Paper",
+        figures: 0,
+        warnings: [],
+        error: null,
+      },
+      {
+        id: "fin-3",
+        source: "/p/error.pdf",
+        status: "error",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: "broken pdf",
+      },
+      {
+        id: "fin-4",
+        source: "/p/cancelled.pdf",
+        status: "cancelled",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+    ]);
+
+    // Late queued / converting events must not regress any finished row.
+    const afterLate = applyProgressBatch(finished, [
+      {
+        id: "fin-1",
+        source: "/p/written.pdf",
+        status: "queued",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+      {
+        id: "fin-2",
+        source: "/p/skipped.pdf",
+        status: "converting",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+      {
+        id: "fin-3",
+        source: "/p/error.pdf",
+        status: "queued",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+      {
+        id: "fin-4",
+        source: "/p/cancelled.pdf",
+        status: "converting",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+    ]);
+
+    expect(afterLate).toBe(finished);
+    expect(afterLate.map((r) => r.status)).toEqual([
+      "written",
+      "skipped",
+      "error",
+      "cancelled",
+    ]);
+    expect(afterLate[0].title).toBe("Written Paper");
+    expect(afterLate[0].note).toBe("/v/Articles/written.md");
+    expect(afterLate[2].error).toBe("broken pdf");
+
+    // Out-of-order late event inside the same batch as the terminal event is also ignored.
+    const { rows: fresh } = enqueueRows([], ["/p/race.pdf"], () => "race-1");
+    const afterRace = applyProgressBatch(fresh, [
+      {
+        id: "race-1",
+        source: "/p/race.pdf",
+        status: "written",
+        note: "/v/Articles/race.md",
+        title: "Race Winner",
+        figures: 1,
+        warnings: [],
+        error: null,
+      },
+      {
+        id: "race-1",
+        source: "/p/race.pdf",
+        status: "queued",
+        note: null,
+        title: null,
+        figures: null,
+        warnings: [],
+        error: null,
+      },
+    ]);
+    expect(afterRace[0].status).toBe("written");
+    expect(afterRace[0].title).toBe("Race Winner");
+  });
+
+  test("allows queued and converting events after explicit retry resets the row", () => {
+    const { rows } = enqueueRows([], ["/p/fail.pdf"], () => "retry-1");
+    const errored = applyProgressEvent(rows, {
+      id: "retry-1",
+      source: "/p/fail.pdf",
+      status: "error",
+      note: null,
+      title: null,
+      figures: null,
+      warnings: [],
+      error: "boom",
+    });
+
+    // Explicit local retry resets row back to queued first.
+    const retried = resetRowForRetry(errored, "retry-1");
+    expect(retried[0].status).toBe("queued");
+    expect(retried[0].error).toBeNull();
+
+    const converting = applyProgressEvent(retried, {
+      id: "retry-1",
+      source: "/p/fail.pdf",
+      status: "converting",
+      note: null,
+      title: null,
+      figures: null,
+      warnings: [],
+      error: null,
+    });
+    expect(converting[0].status).toBe("converting");
+
+    const written = applyProgressEvent(converting, {
+      id: "retry-1",
+      source: "/p/fail.pdf",
+      status: "written",
+      note: "/v/Articles/fail.md",
+      title: "Recovered",
+      figures: 1,
+      warnings: [],
+      error: null,
+    });
+    expect(written[0].status).toBe("written");
+    expect(written[0].title).toBe("Recovered");
+  });
+
   test("handles 5,000 rows in linear time", () => {
     const paths = Array.from({ length: 5000 }, (_, i) => `/bulk/paper-${i}.pdf`);
     let seq = 0;

@@ -73,7 +73,7 @@ interface ConverterValue {
   /** Pick the destination folder; `folder` overrides the current subfolder. */
   pickDestination: (folder?: string) => Promise<void>;
   /** Save a known destination path (such as `<Documents>/Folio`). */
-  useDestinationPath: (vaultPath: string, folder?: string) => Promise<void>;
+  setDestinationPath: (vaultPath: string, folder?: string) => Promise<void>;
   saveFolder: (folder: string) => Promise<void>;
 }
 
@@ -320,7 +320,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [playSound],
   );
 
-  const useDestinationPath = useCallback(
+  const setDestinationPath = useCallback(
     async (vaultPath: string, folderOverride?: string) => {
       const folder = folderOverride ?? configRef.current.folder;
       const saved = await track(update({ vault: vaultPath, folder }));
@@ -344,9 +344,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!selected) return;
-      await useDestinationPath(selected, folderOverride);
+      await setDestinationPath(selected, folderOverride);
     },
-    [say, useDestinationPath],
+    [say, setDestinationPath],
   );
 
   const saveFolder = useCallback(
@@ -431,7 +431,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       readNote,
       openNote,
       pickDestination,
-      useDestinationPath,
+      setDestinationPath,
       saveFolder,
     }),
     [
@@ -452,7 +452,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       readNote,
       openNote,
       pickDestination,
-      useDestinationPath,
+      setDestinationPath,
       saveFolder,
     ],
   );

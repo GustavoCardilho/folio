@@ -111,7 +111,9 @@ export function enqueueRows(
 
 /**
  * Apply a batch of backend progress events in O(rows + events).
- * Later events in the batch overwrite earlier ones for the same row ID.
+ * Later events in the batch overwrite earlier ones for the same row ID,
+ * except a late `queued`/`converting` event never regresses a finished row
+ * (explicit retries reset the row locally to `queued` first).
  */
 export function applyProgressBatch(
   rows: FileRow[],
@@ -122,6 +124,10 @@ export function applyProgressBatch(
   const byId = new Map<string, ConversionProgressEvent>();
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i];
+    const prev = byId.get(event.id);
+    if (prev && isFinishedStatus(prev.status) && isActiveStatus(event.status)) {
+      continue;
+    }
     byId.set(event.id, event);
   }
 
@@ -137,9 +143,14 @@ export function applyProgressBatch(
     }
 
     byId.delete(row.id);
+    if (isFinishedStatus(row.status) && isActiveStatus(event.status)) {
+      next[i] = row;
+      continue;
+    }
+
     changed = true;
     const source = event.source || row.source;
-    const resetting = event.status === "queued" || event.status === "converting";
+    const resetting = isActiveStatus(event.status);
 
     next[i] = {
       ...row,
