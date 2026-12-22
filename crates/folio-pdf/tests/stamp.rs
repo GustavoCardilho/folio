@@ -74,9 +74,13 @@ fn assert_qpdf_valid(path: &Path) {
 fn make_png_bytes(width: i32, height: i32, color: (u8, u8, u8, u8)) -> Vec<u8> {
     let mut pixmap = Pixmap::new_with_w_h(&Colorspace::device_rgb(), width, height, true).unwrap();
     pixmap.clear().unwrap();
+    // MuPDF pixmaps store premultiplied alpha when alpha=true.
+    let a = u16::from(color.3);
+    let premul = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
+    let px = Pixel::rgba(premul(color.0), premul(color.1), premul(color.2), color.3);
     for y in 0..height {
         for x in 0..width {
-            pixmap.set_pixel(x, y, Pixel::rgba(color.0, color.1, color.2, color.3)).unwrap();
+            pixmap.set_pixel(x, y, px.clone()).unwrap();
         }
     }
     let mut png = Vec::new();
@@ -592,4 +596,91 @@ fn unsupported_text_locked_input_tiled_and_cancellation() {
     assert!(matches!(err, ToolError::Cancelled));
     assert!(!cancel_out.exists());
     assert_no_tmp_files(case.dir.path());
+}
+
+#[test]
+fn renders_realistic_stamps_and_previews_cleanly() {
+    let case = Case::new();
+    let dump_dir = std::env::var_os("FOLIO_VISUAL_OUT").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let save_png = |name: &str, bytes: &[u8]| {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        if let Some(ref dir) = dump_dir {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
+
+    let pt_article = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pt-one-column.pdf");
+    let crop_rot = text_fixture("crop_and_rotate.pdf");
+    let never = AtomicBool::new(false);
+
+    // 1. Diagonal Portuguese watermark + page number on real article fixture
+    let wm_diag = Watermark {
+        content: WatermarkContent::Text("CONFIDENCIAL — Ação & Revisão".into()),
+        opacity: 0.25,
+        angle: 35.0,
+        size: 38.0,
+        color: Color::from_hex("#d74a21").unwrap(),
+        position: WatermarkPosition::Center,
+        layer: Layer::Over,
+        pages: None,
+    };
+    let diag_pdf = case.path("diag.pdf");
+    watermark(&pt_article, None, &wm_diag, &diag_pdf, false, |_| {}, &never).unwrap();
+    let diag_num_pdf = case.path("diag_num.pdf");
+    let num_footer = Numbering {
+        position: NumberPosition::BottomRight,
+        template: "Página {n} de {total}".into(),
+        start_number: 1,
+        pages: None,
+        size: 11.0,
+        margin: 28.0,
+        color: Color::from_hex("#2f2b25").unwrap(),
+    };
+    number_pages(&diag_pdf, None, &num_footer, &diag_num_pdf, false, |_| {}, &never).unwrap();
+    let png1 = PdfView::open(&diag_num_pdf, None).unwrap().render(1, 1.5).unwrap();
+    save_png("01-watermark-pt-diagonal.png", &png1);
+
+    // 2. Tiled watermark on real article fixture
+    let wm_tiled = Watermark {
+        content: WatermarkContent::Text("RASCUNHO".into()),
+        opacity: 0.18,
+        angle: 45.0,
+        size: 30.0,
+        color: Color::from_hex("#78746e").unwrap(),
+        position: WatermarkPosition::Tiled,
+        layer: Layer::Over,
+        pages: None,
+    };
+    let tiled_pdf = case.path("tiled.pdf");
+    watermark(&pt_article, None, &wm_tiled, &tiled_pdf, false, |_| {}, &never).unwrap();
+    let png2 = PdfView::open(&tiled_pdf, None).unwrap().render(1, 1.5).unwrap();
+    save_png("02-watermark-tiled.png", &png2);
+
+    // 3 & 4. Watermark + page number on CropBox-offset page 1 and /Rotate 90 page 2
+    let cr_wm = case.path("cr_wm.pdf");
+    let cr_num = case.path("cr_num.pdf");
+    watermark(&crop_rot, None, &wm_diag, &cr_wm, false, |_| {}, &never).unwrap();
+    number_pages(&cr_wm, None, &num_footer, &cr_num, false, |_| {}, &never).unwrap();
+    let view_cr = PdfView::open(&cr_num, None).unwrap();
+    save_png("03-watermark-rotated90.png", &view_cr.render(2, 1.5).unwrap());
+    save_png("04-watermark-cropbox-offset.png", &view_cr.render(1, 1.5).unwrap());
+
+    // 5. Live preview of a PNG image badge at TopRight on real article fixture
+    let badge = make_png_bytes(80, 40, (215, 74, 33, 210));
+    let wm_img = Watermark {
+        content: WatermarkContent::ImageBytes(badge),
+        opacity: 0.7,
+        angle: -12.0,
+        size: 110.0,
+        color: Color::BLACK,
+        position: WatermarkPosition::TopRight,
+        layer: Layer::Over,
+        pages: None,
+    };
+    let view_pt = PdfView::open(&pt_article, None).unwrap();
+    let png5 = preview(&view_pt, 1, 1.5, &Stamp::Watermark(wm_img)).unwrap();
+    save_png("05-preview-image-topright.png", &png5);
 }
