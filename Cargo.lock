@@ -1091,10 +1091,13 @@ dependencies = [
  "anyhow",
  "clap",
  "folio-core",
+ "folio-pdf",
  "folio-text",
+ "mupdf",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "toml 0.8.23",
  "ureq",
 ]

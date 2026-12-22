@@ -1,8 +1,10 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use folio_cli::{config, convert_file_in, inputs, ConvertOptions, ConvertStatus, Library};
+use folio_pdf::{MergePhase, MergeProgress};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[derive(Parser)]
@@ -39,6 +41,18 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
+    /// Merge PDFs into one, in the order given. The originals are not changed.
+    Merge {
+        /// PDF files, or folders whose PDFs are added in natural order.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// The PDF to create.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Replace the output if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
     /// Dump raw extracted runs as JSON, for debugging heuristics.
     Inspect { input: PathBuf },
 }
@@ -50,6 +64,7 @@ fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&raw)?);
             Ok(())
         }
+        Command::Merge { inputs, output, force } => merge(&inputs, &output, force),
         Command::Convert { input, vault, folder, keep_alignment, no_images, overwrite, crossref, jobs } => {
             let cfg = config::load();
             let vault = vault
@@ -75,6 +90,41 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Merge `inputs` into `output`, keeping the order of the arguments.
+fn merge(inputs: &[PathBuf], output: &Path, force: bool) -> anyhow::Result<()> {
+    let mut files = Vec::new();
+    for input in inputs {
+        // One argument at a time: sorting is only for what is inside a folder.
+        let mut found = resolve_cli_inputs(input)?;
+        found.sort_by(|a, b| inputs::natural_cmp(a, b));
+        files.append(&mut found);
+    }
+    // A dangling link counts as existing: do not write through it unasked.
+    if !force && output.symlink_metadata().is_ok() {
+        anyhow::bail!("{} already exists (pass --force to replace it)", output.display());
+    }
+
+    let show_progress = std::io::stderr().is_terminal();
+    let on_progress = |progress: MergeProgress| {
+        if show_progress {
+            let _ = match progress.phase {
+                MergePhase::Reading => write!(std::io::stderr(), "\r reading  {}/{}", progress.done, progress.total),
+                MergePhase::Saving => write!(std::io::stderr(), "\r\x1b[K  saving"),
+            };
+        }
+    };
+    let result = folio_pdf::merge(&files, output, on_progress, &AtomicBool::new(false));
+    if show_progress {
+        eprint!("\r\x1b[K");
+    }
+    let report = result?;
+    println!("  merged  {} file(s), {} page(s) -> {}", report.files, report.pages, report.output.display());
+    for input in &report.signed_inputs {
+        eprintln!("          warning: the digital signature of {} is not valid in the merged file", input.display());
+    }
+    Ok(())
 }
 
 /// Resolve a CLI input path: missing paths fail explicitly, an explicitly named
