@@ -115,7 +115,7 @@ fn merge(inputs: &[PathBuf], output: &Path, force: bool) -> anyhow::Result<()> {
             };
         }
     };
-    let result = folio_pdf::merge(&files, output, on_progress, &AtomicBool::new(false));
+    let result = folio_pdf::merge(&files, output, force, on_progress, &AtomicBool::new(false));
     if show_progress {
         eprint!("\r\x1b[K");
     }

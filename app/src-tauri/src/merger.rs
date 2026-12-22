@@ -1,5 +1,6 @@
 //! Merging PDFs for the UI: one merge at a time, cancellable, with progress.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -95,14 +96,35 @@ pub fn inspect(paths: Vec<String>) -> Vec<PdfSummary> {
         .collect()
 }
 
-/// The PDF at `path`, for commands that hand a file to the system.
+/// The PDF at `path`, for commands that hand a file to the system. A link must
+/// lead to a PDF too: the system may go by what is behind it.
+///
+/// Network paths are fine: this is where the user chose to save.
 pub fn existing_pdf(path: &str) -> Result<String, String> {
+    let is_pdf = folio_cli::inputs::is_pdf;
     let file = Path::new(path);
-    if file.is_absolute() && folio_cli::inputs::is_pdf(file) && file.is_file() {
+    let accepted = file.is_absolute()
+        && is_pdf(file)
+        && file.canonicalize().is_ok_and(|target| is_pdf(&target) && target.is_file());
+    if accepted {
+        // As given: Windows programs do not all take the resolved form.
         Ok(path.to_string())
     } else {
         Err("only existing PDF files can be opened".to_string())
     }
+}
+
+/// Shows `path` in the file manager with `reveal` or, on desktops without a
+/// file manager that can point at a file, opens its folder with `open`.
+pub fn reveal_or_open_folder<E: Display>(
+    path: &str,
+    reveal: impl FnOnce(&str) -> Result<(), E>,
+    open: impl FnOnce(String) -> Result<(), E>,
+) -> Result<(), String> {
+    let Err(reveal_error) = reveal(path) else { return Ok(()) };
+    let failed = |detail: String| format!("failed to show the file: {reveal_error}; {detail}");
+    let folder = Path::new(path).parent().ok_or_else(|| failed("it has no folder".to_string()))?;
+    open(display(folder)).map_err(|err| failed(format!("failed to open its folder: {err}")))
 }
 
 /// The cancel flag of the running merge, if there is one.
@@ -163,7 +185,8 @@ impl MergeJob {
                 });
             }
         };
-        let report = folio_pdf::merge(&inputs, Path::new(&output), on_progress, &self.cancel)?;
+        // The save dialog has asked before replacing a file.
+        let report = folio_pdf::merge(&inputs, Path::new(&output), true, on_progress, &self.cancel)?;
         Ok(MergeReport {
             output,
             files: report.files,
@@ -275,5 +298,42 @@ mod tests {
         for refused in [script, folder, dir.path().join("missing.pdf"), PathBuf::from("relative.pdf")] {
             assert!(existing_pdf(&display(&refused)).is_err(), "{}", refused.display());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follows_links_before_handing_a_file_over() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("run.sh");
+        std::fs::write(&script, "").unwrap();
+        let link = |name: &str, target: &Path| {
+            let link = dir.path().join(name);
+            symlink(target, &link).unwrap();
+            display(&link)
+        };
+        assert!(existing_pdf(&link("script.pdf", &script)).is_err());
+        assert!(existing_pdf(&link("dangling.pdf", &dir.path().join("gone.pdf"))).is_err());
+        let good = link("good.pdf", Path::new(&fixture()));
+        assert_eq!(existing_pdf(&good), Ok(good));
+    }
+
+    #[test]
+    fn opens_the_folder_when_the_file_cannot_be_revealed() {
+        let folder = std::env::temp_dir();
+        let file = display(&folder.join("a.pdf"));
+        let never = |_: String| -> Result<(), &str> { panic!("the file was revealed") };
+        assert_eq!(reveal_or_open_folder(&file, |_| Ok(()), never), Ok(()));
+
+        let mut opened = None;
+        let open = |path| {
+            opened = Some(path);
+            Ok(())
+        };
+        assert_eq!(reveal_or_open_folder(&file, |_| Err("no file manager"), open), Ok(()));
+        assert_eq!(opened.map(PathBuf::from), file.parse::<PathBuf>().unwrap().parent().map(Path::to_path_buf));
+
+        let error = reveal_or_open_folder(&file, |_| Err("no file manager"), |_| Err("no opener")).unwrap_err();
+        assert!(error.contains("no file manager") && error.contains("no opener"), "{error}");
     }
 }

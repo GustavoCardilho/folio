@@ -72,7 +72,7 @@ impl Case {
 
     fn merge(&self, inputs: &[PathBuf]) -> (MergeReport, PdfDocument) {
         let output = self.path("merged.pdf");
-        let report = merge(inputs, &output, |_| {}, &AtomicBool::new(false)).unwrap();
+        let report = merge(inputs, &output, true, |_| {}, &AtomicBool::new(false)).unwrap();
         self.assert_no_leftovers();
         (report, open(&output))
     }
@@ -90,7 +90,7 @@ fn open(path: &Path) -> PdfDocument {
 }
 
 fn try_merge(inputs: &[PathBuf], output: &Path) -> Result<MergeReport, MergeError> {
-    merge(inputs, output, |_| {}, &AtomicBool::new(false))
+    merge(inputs, output, true, |_| {}, &AtomicBool::new(false))
 }
 
 /// Follows keys and indexes (`"Annots/0/A"`).
@@ -139,7 +139,7 @@ fn keeps_order_text_and_repeated_files() {
     let mut seen = Vec::new();
     let output = case.path("out.pdf");
     let inputs = [b.clone(), a.clone(), b.clone()];
-    let report = merge(&inputs, &output, |p| seen.push((p.phase, p.done, p.total)), &AtomicBool::new(false)).unwrap();
+    let report = merge(&inputs, &output, true, |p| seen.push((p.phase, p.done, p.total)), &AtomicBool::new(false)).unwrap();
 
     assert_eq!((report.files, report.pages, report.signed_inputs.len()), (3, 3, 0));
     assert_eq!(report.bytes, fs::metadata(&output).unwrap().len());
@@ -580,7 +580,7 @@ fn cancelling_leaves_nothing_behind() {
                 cancel.store(true, Ordering::Relaxed);
             }
         };
-        assert!(matches!(merge(&inputs, &output, on_progress, &cancel), Err(MergeError::Cancelled)));
+        assert!(matches!(merge(&inputs, &output, true, on_progress, &cancel), Err(MergeError::Cancelled)));
         assert_eq!(fs::read(&output).unwrap(), b"the previous result");
         case.assert_no_leftovers();
     }
@@ -597,4 +597,144 @@ fn merges_500_small_files() {
         assert!(page_text(&doc, index).contains(&format!("{index}.pdf")));
     }
     assert_eq!(at(&doc.catalog().unwrap(), "Outlines/Count").as_int().unwrap(), 500);
+}
+
+/// A form with one text field `name`, whose font is `font`, and a free text
+/// annotation. Both ask for `/F1`, which on the page is another font.
+fn form_with_font(path: &Path, name: &str, font: &str) {
+    one_page(
+        path,
+        "x",
+        "/AcroForm << /Fields [6 0 R] /DR << /Font << /F1 8 0 R >> >> >>",
+        "/Annots [6 0 R 7 0 R]",
+        &[
+            &format!("<< /FT /Tx /T {name} /DA (/F1 9 Tf) /Type /Annot /Subtype /Widget /Rect [0 0 9 9] >>"),
+            "<< /Type /Annot /Subtype /FreeText /DA (/F1 14 Tf) /Rect [0 0 9 9] >>",
+            font,
+        ],
+    );
+}
+
+#[test]
+fn renamed_form_fonts_leave_other_annotations_alone() {
+    let case = Case::new();
+    let (a, b) = (case.path("a.pdf"), case.path("b.pdf"));
+    form_with_font(&a, "(a)", "<< /Type /Font /Subtype /TrueType /BaseFont /One >>");
+    form_with_font(&b, "(b)", "<< /Type /Font /Subtype /TrueType /BaseFont /Two >>");
+    let (_, doc) = case.merge(&[a, b]);
+    let annots = at(&page(&doc, 1), "Annots");
+    assert_eq!(string(&at(&annots, "0/DA")), "/FolioF1 9 Tf");
+    assert_eq!(string(&at(&annots, "1/DA")), "/F1 14 Tf");
+}
+
+#[test]
+fn standard_form_fonts_are_shared_only_when_equal() {
+    let case = Case::new();
+    let accents = "/Encoding << /Type /Encoding /Differences [24 /breve /caron] >>";
+    let fonts = ["/Encoding /WinAnsiEncoding", accents, "/Encoding /WinAnsiEncoding", "/FirstChar 32 /Widths [500]"];
+    let inputs: Vec<PathBuf> = fonts
+        .iter()
+        .enumerate()
+        .map(|(index, extra)| {
+            let path = case.path(&format!("{index}.pdf"));
+            let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {extra} >>");
+            form_with_font(&path, &format!("(field{index})"), &font);
+            path
+        })
+        .collect();
+    let (_, doc) = case.merge(&inputs);
+    let form = at(&doc.catalog().unwrap(), "AcroForm");
+    let used: Vec<String> = (0..4).map(|i| string(&at(&form, &format!("Fields/{i}/DA")))).collect();
+    assert_eq!(used, ["/F1 9 Tf", "/FolioF1 9 Tf", "/F1 9 Tf", "/FolioF2 9 Tf"]);
+    assert_eq!(at(&form, "DR/Font/FolioF1/Encoding/Differences/1").as_name().unwrap(), b"breve");
+}
+
+#[test]
+fn clashing_field_names_may_hold_any_character() {
+    let case = Case::new();
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    // Zero bytes, in both encodings, and text outside of ASCII.
+    for (index, name) in ["<FF006162>", "<FEFF006100000062>", "<FEFF00E7D83CDF89>"].iter().enumerate() {
+        let path = case.path(&format!("{index}.pdf"));
+        form_with_font(&path, name, font);
+        let (_, doc) = case.merge(&[path.clone(), path]);
+        let fields = at(&doc.catalog().unwrap(), "AcroForm/Fields");
+        let names = [0, 1].map(|i| at(&fields, &format!("{i}/T")).as_bytes().unwrap());
+        assert_ne!(names[0], names[1]);
+        assert!(names[1].ends_with(b"\0_\x002"), "{:?}", names[1]);
+        if index == 2 {
+            assert_eq!(string(&at(&fields, "1/T")), "ç🎉_2");
+        }
+    }
+}
+
+#[test]
+fn references_to_references_are_followed_or_dropped() {
+    let case = Case::new();
+    let path = case.path("alias.pdf");
+    one_page(
+        &path,
+        "x",
+        "",
+        "/Alias 6 0 R /Page 8 0 R /Loop 9 0 R /Pair 10 0 R",
+        &["7 0 R", "<< /Found true >>", "3 0 R", "9 0 R", "11 0 R", "10 0 R"],
+    );
+    let (_, doc) = case.merge(&[path]);
+    let page = page(&doc, 0);
+    assert!(at(&page, "Alias/Found").as_bool().unwrap());
+    assert_eq!(at(&page, "Page").as_indirect().unwrap(), page.as_indirect().unwrap());
+    // A null entry is the same as none.
+    assert!(find(&page, "Loop").is_none());
+    assert!(find(&page, "Pair").is_none());
+    // An object whose content is a reference is not valid PDF.
+    let data = String::from_utf8_lossy(&fs::read(case.path("merged.pdf")).unwrap()).into_owned();
+    let lines: Vec<&str> = data.lines().collect();
+    assert!(!lines.windows(2).any(|pair| pair[0].ends_with(" 0 obj") && pair[1].ends_with(" 0 R")));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_that_is_not_a_file_fails_at_once() {
+    let case = Case::new();
+    let (input, pipe) = (case.simple("a.pdf"), case.path("pipe.pdf"));
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (send, receive) = std::sync::mpsc::channel();
+    let output = pipe.clone();
+    // Opening a pipe waits for the other end, which never comes.
+    std::thread::spawn(move || send.send(try_merge(&[input], &output)));
+    let result = receive.recv_timeout(std::time::Duration::from_secs(10)).expect("the merge hangs");
+    assert!(matches!(result, Err(MergeError::WriteFailed { path, .. }) if path == pipe));
+}
+
+#[test]
+fn a_merge_cancelled_before_it_starts_does_nothing() {
+    let case = Case::new();
+    let mut events = 0;
+    let inputs = [case.path("missing.pdf")];
+    let output = case.path("no/such/folder/out.pdf");
+    let result = merge(&inputs, &output, true, |_| events += 1, &AtomicBool::new(true));
+    assert!(matches!(result, Err(MergeError::Cancelled)));
+    assert_eq!(events, 0);
+}
+
+#[test]
+fn keeps_an_output_that_appears_during_the_merge() {
+    let case = Case::new();
+    let inputs = [case.simple("a.pdf")];
+    let output = case.path("out.pdf");
+    let on_progress = |progress: folio_pdf::MergeProgress| {
+        if progress.phase == MergePhase::Saving {
+            fs::write(&output, "mine").unwrap();
+        }
+    };
+    let never = AtomicBool::new(false);
+    for _ in 0..2 {
+        // The second time it is there from the start.
+        let result = merge(&inputs, &output, false, on_progress, &never);
+        assert!(matches!(result, Err(MergeError::WriteFailed { path, .. }) if path == output));
+        assert_eq!(fs::read(&output).unwrap(), b"mine");
+        case.assert_no_leftovers();
+    }
+    fs::remove_file(&output).unwrap();
+    assert_eq!(merge(&inputs, &output, false, |_| {}, &never).unwrap().pages, 1);
 }

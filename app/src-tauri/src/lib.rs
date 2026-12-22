@@ -187,9 +187,12 @@ async fn open_pdf(app: AppHandle, path: String) -> Result<(), String> {
 async fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
     off_thread(move || {
         let path = merger::existing_pdf(&path)?;
-        app.opener()
-            .reveal_item_in_dir(path)
-            .map_err(|err| format!("failed to show the file: {err}"))
+        let opener = app.opener();
+        merger::reveal_or_open_folder(
+            &path,
+            |file| opener.reveal_item_in_dir(file),
+            |folder| opener.open_path(folder, None::<&str>),
+        )
     })
     .await?
 }

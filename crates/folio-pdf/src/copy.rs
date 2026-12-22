@@ -15,6 +15,8 @@ use mupdf::{Buffer, Error};
 
 /// Arrays and dictionaries nested directly inside each other, beyond any real PDF.
 const MAX_NESTING: usize = 200;
+/// References that only lead to another reference, one after the other.
+const MAX_ALIASES: usize = 10;
 /// Ancestors searched for an inherited page attribute.
 const MAX_TREE_DEPTH: usize = 256;
 /// `FZ_ERROR_SYSTEM`: the disk or the memory failed, not the document.
@@ -109,6 +111,12 @@ pub(crate) fn number(value: &PdfObject) -> Result<Option<i32>, Error> {
     Ok(if value.is_indirect()? { Some(value.as_indirect()?) } else { None })
 }
 
+/// A text string, which unlike `PdfObject::new_string` may hold zero characters.
+pub(crate) fn text_string(doc: &PdfDocument, text: &str) -> Result<PdfObject, Error> {
+    let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_be_bytes).collect();
+    byte_string(doc, &bytes)
+}
+
 /// A PDF string with exactly these bytes (`PdfObject::new_string` takes text).
 fn byte_string(doc: &PdfDocument, bytes: &[u8]) -> Result<PdfObject, Error> {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
@@ -152,6 +160,9 @@ impl<'a> Copier<'a> {
         let mut copied = HashMap::new();
         let mut pages = Vec::with_capacity(page_count as usize);
         for index in 0..i32::try_from(page_count).map_err(Error::from)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
             let page = retry(|| src.find_page(index))?;
             let copy = dst.create_object()?.as_indirect()?;
             pages.push(copy);
@@ -300,6 +311,21 @@ impl<'a> Copier<'a> {
         if let Some(&copy) = self.copied.get(&num) {
             return self.dst.new_indirect(copy, 0);
         }
+        // An object cannot consist of a reference: use the one it leads to.
+        let mut target = num;
+        for hops in 0.. {
+            let object = self.src.new_indirect(target, 0)?;
+            match lenient(|| object.resolve())? {
+                Some(next) if next.is_indirect()? && hops < MAX_ALIASES => target = next.as_indirect()?,
+                Some(next) if next.is_indirect()? => return Ok(PdfObject::new_null()),
+                _ => break,
+            }
+        }
+        if target != num {
+            let copy = self.reference(target)?;
+            self.copied.extend(number(&copy)?.map(|copy| (num, copy)));
+            return Ok(copy);
+        }
         let copy = self.dst.create_object()?;
         let copy_num = copy.as_indirect()?;
         self.copied.insert(num, copy_num);
@@ -317,6 +343,9 @@ impl<'a> Copier<'a> {
         };
         let goto = has(b"S", "GoTo")?;
         let link = has(b"Subtype", "Link")?;
+        // Only fields look fonts up in the form; a free text does so in its page.
+        let form_fonts = !self.fonts.is_empty()
+            && (has(b"Subtype", "Widget")? || !entries.iter().any(|entry| entry.name == b"Subtype"));
 
         let mut copy = self.dst.new_dict_with_capacity(i32::try_from(entries.len()).map_err(Error::from)?)?;
         for Entry { name, key, value } in entries {
@@ -332,7 +361,7 @@ impl<'a> Copier<'a> {
                     self.signed = true;
                     continue;
                 }
-                b"DA" if !self.fonts.is_empty() && value.is_string()? => self.copy_appearance(&value)?,
+                b"DA" if form_fonts && value.is_string()? => self.copy_appearance(&value)?,
                 _ => self.copy_value(value, depth + 1)?,
             };
             copy.dict_put(key, value)?;
