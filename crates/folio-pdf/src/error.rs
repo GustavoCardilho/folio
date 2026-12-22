@@ -21,6 +21,10 @@ pub enum ToolError {
     /// The input PDF requires a password and none was supplied.
     #[error("{} needs a password", .0.display())]
     Encrypted(PathBuf),
+    /// The input PDF opens without a user password, but removing its owner
+    /// restrictions requires the owner password.
+    #[error("{} has owner restrictions and needs the owner password", .0.display())]
+    Restricted(PathBuf),
     /// The supplied password did not unlock the PDF.
     #[error("wrong password for {}", .0.display())]
     WrongPassword(PathBuf),

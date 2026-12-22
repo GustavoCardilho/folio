@@ -460,6 +460,48 @@ fn copy_filtered_field(copier: &mut Copier, filtered: FilteredField) -> Step<Pdf
     }
 }
 
+/// Reports whether `doc` contains any digital signature dictionary (in
+/// `/AcroForm /Fields`, catalog `/Perms`, or page `/Annots`).
+pub(crate) fn has_digital_signature(doc: &PdfDocument, pages: u32) -> Result<bool, Error> {
+    let catalog = doc.catalog()?;
+    if let Some(perms) = get_dict(&catalog, "Perms")? {
+        for entry in entries(&perms)? {
+            if is_signature(&entry.value)? {
+                return Ok(true);
+            }
+        }
+    }
+    if let Some(form) = get_dict(&catalog, "AcroForm")? {
+        let mut seen = HashSet::new();
+        let mut stack = get_items(&form, "Fields")?;
+        while let Some(field) = stack.pop() {
+            if !field.is_dict()? || number(&field)?.is_some_and(|num| !seen.insert(num)) {
+                continue;
+            }
+            if let Some(value) = get(&field, "V")? {
+                if is_signature(&value)? {
+                    return Ok(true);
+                }
+            }
+            stack.extend(get_items(&field, "Kids")?);
+        }
+    }
+    for index in 0..i32::try_from(pages)? {
+        let page = doc.find_page(index)?;
+        for annot in get_items(&page, "Annots")? {
+            if !annot.is_dict()? {
+                continue;
+            }
+            if let Some(value) = get(&annot, "V")? {
+                if is_signature(&value)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Applies the changes to fields that have been copied by now.
 pub(crate) fn apply(patches: Vec<Patch>, doc: &PdfDocument) -> Result<(), Error> {
     for Patch { field, key, value } in patches {
