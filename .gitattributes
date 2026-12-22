@@ -1,0 +1,3 @@
+# Embedded in the binaries: agents expect its frontmatter with Unix line ends,
+# also when Folio is built on Windows.
+skills/** text eol=lf
