@@ -482,7 +482,8 @@ impl<'a> Grid<'a> {
             .horizontal
             .iter()
             .any(|r| !self.is_full(r) && r.y0 < line.y + line.size * 2.5);
-        if ruled_header && p.first == p.last {
+        // And nothing below it means that it is the label of its own column.
+        if p.first == p.last && (ruled_header || !labelled(p.first)) {
             return (p.first, p.last);
         }
 
@@ -594,11 +595,13 @@ impl<'a> Grid<'a> {
         let y0 = self.lines[lines[0].0].y;
         let y1 = self.lines[lines[lines.len() - 1].0].y;
         let labels = lines.iter().filter(|(_, cells)| cells.iter().any(|(c, _)| *c == 0)).count();
-        let complete = lines.iter().filter(|(_, cells)| {
-            (1..self.columns.len()).all(|c| cells.iter().any(|(column, _)| *column == c))
-        });
+        let has = |line: &PlacedLine, c: usize| line.1.iter().any(|(column, _)| *column == c);
+        let covers_all = |line: &PlacedLine| (0..self.columns.len()).all(|c| has(line, c));
+        let complete =
+            lines.iter().filter(|line| (1..self.columns.len()).all(|c| has(line, c)));
         let whole = self.columns_are_ruled(y0 - 2.0, y1 + 2.0)
             && (complete.count() <= 1 || self.columns_wrap(lines))
+            && !(self.bands_hold_rows() && covers_all(&lines[0]))
             && (labels <= 1 || self.column_wraps(lines, 0));
         if whole {
             let mut inside: Vec<Vec<&Segment>> = vec![Vec::new(); self.columns.len()];
@@ -662,6 +665,22 @@ impl<'a> Grid<'a> {
         } else {
             Vec::new()
         }
+    }
+
+    /// Whether some band has several full rows, so that rules only separate
+    /// groups of rows, even though every column has a frame.
+    fn bands_hold_rows(&self) -> bool {
+        self.bands().iter().skip(1).any(|band| {
+            let full: Vec<Vec<Placed>> = band
+                .iter()
+                .map(|&l| self.place(&self.lines[l]))
+                .filter(|p| p.len() == self.columns.len() && p.iter().all(|p| p.first == p.last))
+                .collect();
+            full.windows(2).any(|w| {
+                let wrap = |c: usize| self.wraps(w[0][c].segment, w[1][c].segment, c, self.lines[band[0]].size);
+                !(0..self.columns.len()).all(wrap)
+            })
+        })
     }
 
     fn columns_wrap(&self, lines: &[PlacedLine]) -> bool {
@@ -975,7 +994,7 @@ fn split_at_gutters(
 fn lines_up(piece: &Segment, cells: &[(f32, f32)]) -> bool {
     let agree = |edge: &dyn Fn(f32, f32) -> f32| {
         let own = edge(piece.x0, piece.x1);
-        cells.iter().filter(|(x0, x1)| (edge(*x0, *x1) - own).abs() <= 1.2).count()
+        cells.iter().filter(|(x0, x1)| (edge(*x0, *x1) - own).abs() <= 2.0).count()
     };
     let best = agree(&|a, _| a).max(agree(&|_, b| b)).max(agree(&|a, b| (a + b) * 0.5));
     best > 0 && best * 4 >= cells.len()

@@ -187,6 +187,29 @@ fn row_label_beside_several_rows_goes_to_the_first() {
 }
 
 #[test]
+fn framed_groups_of_rows_stay_separate_rows() {
+    let xs = [105.0, 185.0, 265.0];
+    let rows: &[&[&str]] = &[&["A", "B", "C"], &["conv3-64", "conv3-64", "conv3-64"], &["", "LRN", "conv3-64"], &["conv5", "conv5", "conv5"], &["conv6", "conv6", "conv6"]];
+    let runs = cells(rows, &xs, 200.0, 12.0);
+    let mut rules: Vec<Rect> = [189.0, 203.0, 227.0, 251.0].map(|y| hline(100.0, 340.0, y)).to_vec();
+    rules.extend([100.0, 180.0, 260.0, 340.0].map(|x| vline(x, 189.0, 251.0)));
+    assert_eq!(tables(&page(runs, rules)), [rows]);
+}
+
+#[test]
+fn header_labels_a_word_space_apart_are_separate_cells() {
+    let xs = [100.0, 200.0, 250.0, 300.0];
+    let mut runs = vec![run("Model", 100.0, 200.0, 10.0)];
+    // Centered over their numbers, and as close as two words.
+    runs.push(run("HellaSwag WinoGrande", 187.5, 200.0, 10.0));
+    runs.push(run("OBQA", 300.0, 200.0, 10.0));
+    let body: &[&[&str]] = &[&["GPT", "78.9", "70.2", "57.6"], &["PaLM", "79.7", "77.0", "50.4"]];
+    runs.extend(cells(body, &xs, 214.0, 12.0));
+    let rules = [188.0, 204.0, 230.0].map(|y| hline(95.0, 330.0, y)).to_vec();
+    assert_eq!(tables(&page(runs, rules))[0][0], ["Model", "HellaSwag", "WinoGrande", "OBQA"]);
+}
+
+#[test]
 fn table_in_a_column_leaves_the_other_column_alone() {
     let mut runs = Vec::new();
     for i in 0..30 {
