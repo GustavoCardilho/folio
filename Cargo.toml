@@ -18,6 +18,7 @@ folio-core = { path = "crates/folio-core" }
 folio-text = { path = "crates/folio-text" }
 folio-pdf = { path = "crates/folio-pdf" }
 folio-cli = { path = "crates/folio-cli" }
+folio-flow = { path = "crates/folio-flow" }
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"] }
 
 # mupdf-sys builds MuPDF with MSVC's *Debug* configuration (debug C runtime,

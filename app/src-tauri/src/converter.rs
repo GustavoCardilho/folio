@@ -8,12 +8,16 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use folio_cli::live::{generate_id, JobOrigin, LiveWriter};
 use folio_cli::{ConvertOptions, ConvertReport, ConvertStatus, Library, SkipReason};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell};
+
+use crate::live::MAX_EVENT_PATHS;
+use crate::pdf_tools::live_abs_path;
 
 pub const PROGRESS_EVENT: &str = "conversion-progress";
 pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
@@ -147,6 +151,30 @@ impl ConversionProgressEvent {
     }
 }
 
+/// How a whole batch went. Told once, when its last file is over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchReport {
+    pub batch: u64,
+    pub inputs: Vec<String>,
+    /// Notes written by this batch.
+    pub written: Vec<String>,
+    pub failed: Vec<String>,
+    pub cancelled: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchEvent {
+    Started { batch: u64, inputs: Vec<String> },
+    Finished(BatchReport),
+}
+
+type BatchObserver = dyn Fn(BatchEvent) + Send + Sync;
+
+struct OpenBatch {
+    report: BatchReport,
+    remaining: usize,
+}
+
 type OpenLibraryFn = dyn Fn(&Path) -> anyhow::Result<Library> + Send + Sync;
 type ConvertFn = dyn Fn(&Path, &ConvertOptions, &Library) -> anyhow::Result<ConvertReport> + Send + Sync;
 type EmitBatchFn = dyn Fn(Vec<ConversionProgressEvent>) + Send + Sync;
@@ -275,6 +303,25 @@ struct QueueInner {
     started: bool,
     next_batch_id: u64,
     libraries: HashMap<PathBuf, ActiveLibrary>,
+    batches: HashMap<u64, OpenBatch>,
+}
+
+impl QueueInner {
+    /// Notes the end of one file, and hands over the report with the last one.
+    fn settle(&mut self, batch: u64, event: &ConversionProgressEvent) -> Option<BatchReport> {
+        let open = self.batches.get_mut(&batch)?;
+        match event.status {
+            FileProgressStatus::Written => open.report.written.extend(event.note.clone()),
+            FileProgressStatus::Error => open.report.failed.push(event.source.clone()),
+            FileProgressStatus::Cancelled => open.report.cancelled += 1,
+            _ => {}
+        }
+        open.remaining -= 1;
+        if open.remaining > 0 {
+            return None;
+        }
+        self.batches.remove(&batch).map(|open| open.report)
+    }
 }
 
 struct EventBatcher {
@@ -345,6 +392,45 @@ struct QueueShared {
     work_available: Notify,
     idle_notify: Notify,
     batcher: Arc<EventBatcher>,
+    observer: OnceLock<Box<BatchObserver>>,
+}
+
+impl QueueShared {
+    fn observe(&self, event: BatchEvent) {
+        if let Some(observer) = self.observer.get() {
+            observer(event);
+        }
+    }
+}
+
+/// Tells the live files about each batch as one `convert` job, like the CLI:
+/// 50 notes are one event, not 50.
+pub fn live_batches(writer: impl Fn() -> LiveWriter + Send + Sync + 'static) -> impl Fn(BatchEvent) + Send + Sync {
+    let app = generate_id();
+    move |event| {
+        let paths = |list: &[String]| -> Vec<String> {
+            list.iter().take(MAX_EVENT_PATHS).map(|path| live_abs_path(path)).collect()
+        };
+        let live = |batch: u64| writer().with_origin(JobOrigin::App).with_run_id(format!("{app}-{batch}"));
+        match event {
+            BatchEvent::Started { batch, inputs } => {
+                live(batch).job_started("convert", paths(&inputs), inputs.len());
+            }
+            BatchEvent::Finished(report) => {
+                let live = live(report.batch);
+                let (total, written) = (report.inputs.len(), paths(&report.written));
+                let ended = total - report.failed.len() - report.cancelled;
+                if !report.failed.is_empty() {
+                    let message = format!("{} of {total} file(s) failed", report.failed.len());
+                    live.job_failed("convert", paths(&report.failed), written, ended, total, message);
+                } else if report.cancelled > 0 && written.is_empty() {
+                    live.job_failed("convert", paths(&report.inputs), written, ended, total, "cancelled");
+                } else {
+                    live.job_done("convert", paths(&report.inputs), written, ended, total, None);
+                }
+            }
+        }
+    }
 }
 
 /// Shared FIFO conversion queue with a fixed worker pool and batched progress events.
@@ -367,12 +453,20 @@ impl ConversionQueue {
                     started: false,
                     next_batch_id: 1,
                     libraries: HashMap::new(),
+                    batches: HashMap::new(),
                 }),
                 work_available: Notify::new(),
                 idle_notify: Notify::new(),
                 batcher: Arc::new(EventBatcher::new(flush_interval, emit_batch)),
+                observer: OnceLock::new(),
             }),
         }
+    }
+
+    /// Tells `observer` when each batch starts and ends.
+    pub fn with_batch_observer(self, observer: impl Fn(BatchEvent) + Send + Sync + 'static) -> Self {
+        let _ = self.shared.observer.set(Box::new(observer));
+        self
     }
 
     /// Enqueue a batch using `folio_cli::Library::open` and `folio_cli::convert_file_in`.
@@ -412,6 +506,16 @@ impl ConversionQueue {
         let convert_dyn: Arc<ConvertFn> = convert_fn;
 
         let mut queued_events = Vec::with_capacity(items.len());
+        let inputs: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+
+        let batch_id = {
+            let mut inner = self.shared.inner.lock().unwrap();
+            let batch_id = inner.next_batch_id;
+            inner.next_batch_id += 1;
+            batch_id
+        };
+        // Before any file can end, so that the start is always told first.
+        self.shared.observe(BatchEvent::Started { batch: batch_id, inputs: inputs.clone() });
 
         // Lock order across the queue is strictly:
         //   inner -> batcher.buffer
@@ -420,8 +524,13 @@ impl ConversionQueue {
         // guarantees per-job Queued -> Converting -> terminal / Queued -> Cancelled order.
         {
             let mut inner = self.shared.inner.lock().unwrap();
-            let batch_id = inner.next_batch_id;
-            inner.next_batch_id += 1;
+            inner.batches.insert(
+                batch_id,
+                OpenBatch {
+                    remaining: inputs.len(),
+                    report: BatchReport { batch: batch_id, inputs, ..BatchReport::default() },
+                },
+            );
 
             let slot = match inner.libraries.get_mut(&dest_key) {
                 Some(active) => {
@@ -469,7 +578,7 @@ impl ConversionQueue {
     /// only those still waiting in the FIFO. Running jobs are never interrupted.
     /// Returns the number of jobs cancelled.
     pub fn cancel(&self, ids: Option<Vec<String>>) -> usize {
-        let (count, drained) = {
+        let (count, drained, reports) = {
             let mut inner = self.shared.inner.lock().unwrap();
             let removed: Vec<QueuedJob> = match ids {
                 None => inner.pending.drain(..).collect(),
@@ -493,16 +602,22 @@ impl ConversionQueue {
                 release_library(&mut inner.libraries, &job.dest_key);
             }
             let count = removed.len();
+            let mut reports = Vec::new();
             if count > 0 {
-                self.shared.batcher.push_many(
-                    removed
-                        .into_iter()
-                        .map(|job| ConversionProgressEvent::cancelled(job.id, job.path)),
-                );
+                let mut events = Vec::with_capacity(count);
+                for job in removed {
+                    let event = ConversionProgressEvent::cancelled(job.id, job.path);
+                    reports.extend(inner.settle(job.batch_id, &event));
+                    events.push(event);
+                }
+                self.shared.batcher.push_many(events);
             }
             let drained = inner.pending.is_empty() && inner.running == 0;
-            (count, drained)
+            (count, drained, reports)
         };
+        for report in reports {
+            self.shared.observe(BatchEvent::Finished(report));
+        }
 
         if count > 0 {
             self.shared.batcher.flush_immediately();
@@ -673,15 +788,19 @@ async fn run_worker(shared: Arc<QueueShared>) {
             Err(err) => ConversionProgressEvent::error(job.id, job.path, err),
         };
 
-        let drained = {
+        let (drained, report) = {
             let mut inner = shared.inner.lock().unwrap();
+            let report = inner.settle(job.batch_id, &event);
             shared.batcher.push(event);
             inner.running -= 1;
             job.library_slot.release_batch_job(job.batch_id);
             release_library(&mut inner.libraries, &job.dest_key);
-            inner.pending.is_empty() && inner.running == 0
+            (inner.pending.is_empty() && inner.running == 0, report)
         };
 
+        if let Some(report) = report {
+            shared.observe(BatchEvent::Finished(report));
+        }
         if drained {
             shared.batcher.flush_immediately();
             shared.idle_notify.notify_waiters();
@@ -1470,5 +1589,63 @@ mod tests {
         assert_eq!(final_status("b2-overwrite"), FileProgressStatus::Written);
         assert_eq!(final_status("b3-recreate"), FileProgressStatus::Written);
         assert!(first_note.is_file(), "deleted note must have been recreated");
+    }
+
+    #[tokio::test]
+    async fn each_batch_is_one_live_job_whatever_happens_to_its_files() {
+        use folio_cli::live::{JobPhase, LiveFile, LivePayload};
+
+        let dir = tempdir().unwrap();
+        let live_dir = dir.path().join("live");
+        let mut live = LiveFile::create_in(&live_dir).unwrap();
+        let queue = ConversionQueue::new(2, Duration::from_millis(20), Arc::new(|_| {}))
+            .with_batch_observer(live_batches(move || LiveWriter::in_dir(live_dir.clone())));
+        let convert = Arc::new(|pdf: &Path, _: &ConvertOptions, _: &Library| {
+            if pdf.ends_with("paper-3.pdf") {
+                anyhow::bail!("broken");
+            }
+            Ok(written_report(pdf, &format!("{}.md", pdf.display())))
+        });
+        queue.enqueue_with(make_items(4..=53), sample_options(dir.path()), Arc::new(Library::open), Arc::clone(&convert));
+        queue.enqueue_with(make_items(1..=3), sample_options(dir.path()), Arc::new(Library::open), Arc::clone(&convert));
+        queue.wait_idle().await;
+
+        let ends = |live: &mut LiveFile| -> Vec<(String, JobPhase, usize, usize)> {
+            live.poll_events()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    LivePayload::Job { origin: JobOrigin::App, phase, inputs, outputs, .. } => {
+                        Some((event.run, phase, inputs.len(), outputs.len()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // The last report is told right after the queue becomes idle.
+        let settle = Duration::from_millis(60);
+        tokio::time::sleep(settle).await;
+        let mut jobs = ends(&mut live);
+        assert_eq!(jobs.len(), 4, "{jobs:?}");
+        jobs.sort_by_key(|(_, phase, inputs, _)| (*phase != JobPhase::Started, *inputs));
+        assert_eq!((jobs[0].2, jobs[1].2), (3, 50));
+        // The failed batch names the file that failed and the notes it did write.
+        assert_eq!((jobs[2].1, jobs[2].2, jobs[2].3), (JobPhase::Failed, 1, 2));
+        assert_eq!((jobs[3].1, jobs[3].2, jobs[3].3), (JobPhase::Done, 50, 50));
+        assert_eq!((&jobs[0].0, &jobs[1].0), (&jobs[2].0, &jobs[3].0));
+
+        // All cancelled before starting: still told once.
+        let slow = Arc::new(|pdf: &Path, _: &ConvertOptions, _: &Library| {
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(written_report(pdf, "/n.md"))
+        });
+        queue.enqueue_with(make_items(1..=2), sample_options(dir.path()), Arc::new(Library::open), Arc::clone(&slow));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        queue.enqueue_with(make_items(7..=9), sample_options(dir.path()), Arc::new(Library::open), slow);
+        queue.cancel(Some(vec!["job-7".into(), "job-8".into(), "job-9".into()]));
+        queue.wait_idle().await;
+        tokio::time::sleep(settle).await;
+        let jobs = ends(&mut live);
+        assert_eq!(jobs.iter().filter(|j| j.1 == JobPhase::Failed).count(), 1);
+        assert_eq!(jobs.iter().filter(|j| j.1 == JobPhase::Done).count(), 1);
     }
 }

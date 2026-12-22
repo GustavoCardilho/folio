@@ -1,6 +1,6 @@
-//! End-to-end CLI tests for live events, `--json`, `app`, `automation`, and `skill`.
+//! End-to-end CLI tests for live events, `--json`, `app`, `workflow`, and `skill`.
 
-use folio_cli::live::{JobOrigin, JobPhase, LiveFile, LivePayload};
+use folio_cli::live::{FlowChange, JobOrigin, JobPhase, LiveFile, LivePayload};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -281,6 +281,7 @@ fn app_open_and_show_require_live_app_and_accept_all_design_tools() {
         "markdown-reader",
         "pdf-to-markdown",
         "automations",
+        "flows",
     ];
     for tool in tools {
         let show_out = folio_cmd(&live_dir, &cfg_dir)
@@ -377,209 +378,164 @@ fn skill_prints_embedded_markdown_and_json() {
     assert_eq!(json["content"], folio_cli::SKILL_MD);
 }
 
+/// A flow as an agent writes it: no version, id, positions or `main` outputs.
+fn flow(name: &str, trigger: Value) -> String {
+    json!({
+        "name": name,
+        "nodes": [
+            { "id": "t", "kind": trigger["kind"], "params": trigger["params"] },
+            { "id": "n", "kind": "pdf.number_pages" },
+            { "id": "s", "kind": "output.save_copy" }
+        ],
+        "edges": [{ "from": "t", "to": "n" }, { "from": "n", "to": "s" }]
+    })
+    .to_string()
+}
+
 #[test]
-fn automation_cli_all_four_triggers_agent_restrictions_and_two_process_safety() {
+fn workflow_cli_all_four_triggers_agent_restrictions_and_two_process_safety() {
     let dir = tempfile::tempdir().unwrap();
     let live_dir = dir.path().join("live");
     let cfg_dir = dir.path().join("cfg");
-    let watch_dir = dir.path().join("inbox");
-    fs::create_dir_all(&watch_dir).unwrap();
     let mut live_file = LiveFile::create_in(&live_dir).unwrap();
+    let call = |agent: bool, args: &[&str]| -> (bool, Value) {
+        let mut cmd = folio_cmd(&live_dir, &cfg_dir);
+        if agent {
+            cmd.env("FOLIO_AGENT", "1").env("FOLIO_ORIGIN", "chat");
+        }
+        let out = cmd.arg("workflow").args(args).output().unwrap();
+        (out.status.success(), parse_stdout_json(&out))
+    };
+    let refused = |agent: bool, args: &[&str], code: &str| {
+        let (ok, json) = call(agent, args);
+        assert!(!ok, "{args:?} was accepted");
+        assert_eq!(json["error"]["code"], code, "{json}");
+    };
 
-    // 1. Event trigger added by agent: created disabled, createdBy = "agent".
-    let added_event = folio_cmd(&live_dir, &cfg_dir)
-        .env("FOLIO_AGENT", "1")
-        .args([
-            "automation",
-            "add",
-            "--name",
-            "Number merged reports",
-            "--prompt",
-            "Add page numbers to the merged PDF",
-            "--on-event",
-            "done",
-            "--tool",
-            "merge",
-            "--name-contains",
-            "report",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        added_event.status.success(),
-        "{}",
-        String::from_utf8_lossy(&added_event.stderr)
+    // 1. The four triggers. An agent's flow is off, from the chat, and laid out.
+    let event = flow(
+        "Numerar",
+        json!({ "kind": "trigger.event", "params": { "tools": ["merge"], "outcome": "done", "nameContains": "report" } }),
     );
-    let ev_json = parse_stdout_json(&added_event);
-    assert_eq!(ev_json["ok"], true);
-    let id = ev_json["automation"]["id"].as_str().unwrap().to_string();
-    assert_eq!(ev_json["automation"]["enabled"], false);
-    assert_eq!(ev_json["automation"]["createdBy"], "agent");
-    assert_eq!(ev_json["automation"]["disabledReason"], json!(null));
-    assert_eq!(ev_json["automation"]["runs"], json!([]));
-    assert_eq!(
-        ev_json["automation"]["trigger"],
-        json!({
-            "type": "event",
-            "tools": ["merge"],
-            "outcome": "done",
-            "nameContains": "report"
-        })
-    );
+    let (ok, added) = call(true, &["add", "--json", &event.replace("{\"name\"", "{\"enabled\":true,\"name\"")]);
+    assert!(ok, "{added}");
+    assert_eq!(added["problems"], json!([]));
+    assert_eq!(added["flow"]["enabled"], false);
+    assert_eq!(added["flow"]["createdBy"], "chat");
+    assert_eq!(added["flow"]["edges"][0]["output"], "main");
+    assert!(added["flow"]["nodes"][1]["position"]["x"].as_f64() > Some(0.0));
+    let id = added["flow"]["id"].as_str().unwrap().to_string();
+    let triggers = [
+        json!({ "kind": "trigger.daily", "params": { "at": "09:00" } }),
+        json!({ "kind": "trigger.folder", "params": { "path": "~/Downloads" } }),
+        json!({ "kind": "trigger.manual", "params": {} }),
+    ];
+    for trigger in &triggers {
+        let (ok, json) = call(false, &["add", "--json", &flow("x", trigger.clone())]);
+        assert!(ok, "{json}");
+        assert_eq!(json["flow"]["createdBy"], "user");
+        assert_eq!(json["flow"]["nodes"][0]["params"], trigger["params"]);
+    }
 
-    // 2. Daily trigger.
-    let added_daily = folio_cmd(&live_dir, &cfg_dir)
-        .args([
-            "automation",
-            "add",
-            "--name",
-            "Morning inbox",
-            "--prompt",
-            "Convert new PDFs",
-            "--daily",
-            "09:00",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(added_daily.status.success());
-    assert_eq!(
-        parse_stdout_json(&added_daily)["automation"]["trigger"],
-        json!({ "type": "daily", "at": "09:00" })
-    );
+    // 2. Problems are listed; a broken flow can be saved but not turned on.
+    let broken = event.replace("pdf.number_pages", "pdf.nope");
+    let (ok, checked) = call(true, &["validate", "--json", &broken]);
+    assert!(ok);
+    assert_eq!(checked["valid"], false);
+    assert_eq!(checked["problems"][0]["code"], "unknown_step_kind");
+    assert_eq!(call(false, &["validate", &id, "--json"]).1["valid"], true);
+    let (_, saved) = call(false, &["add", "--json", &broken]);
+    let broken_id = saved["flow"]["id"].as_str().unwrap().to_string();
+    refused(false, &["enable", &broken_id, "--json"], "invalid_flow");
+    refused(false, &["add", "--json"], "invalid_args");
+    refused(false, &["add", "--json", "{nope"], "invalid_args");
+    refused(false, &["show", "missing", "--json"], "not_found");
 
-    // 3. Folder trigger.
-    let added_folder = folio_cmd(&live_dir, &cfg_dir)
-        .args([
-            "automation",
-            "add",
-            "--name",
-            "Watch inbox",
-            "--prompt",
-            "Convert PDF",
-            "--folder",
-        ])
-        .arg(&watch_dir)
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert!(added_folder.status.success());
-    let expected_watch = std::path::absolute(&watch_dir)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    assert_eq!(
-        parse_stdout_json(&added_folder)["automation"]["trigger"],
-        json!({ "type": "folder", "path": expected_watch })
-    );
+    // 3. An agent changes flows that are off, and nothing else.
+    let renamed = event.replace("Numerar", "Numerar tudo");
+    assert!(call(true, &["update", &id, "--json", &renamed]).0);
+    refused(true, &["enable", &id, "--json"], "forbidden");
+    refused(true, &["remove", &id, "--json"], "forbidden");
+    refused(true, &["run", &id, "--json"], "needs_user");
+    let (ok, enabled) = call(false, &["enable", &id, "--json"]);
+    assert!(ok);
+    assert_eq!(enabled["flow"]["enabled"], true);
+    refused(true, &["update", &id, "--json", &event], "forbidden");
+    let shown = call(false, &["show", &id, "--json"]).1;
+    assert_eq!(shown["flow"]["name"], "Numerar tudo");
+    assert_eq!(shown["runs"], json!([]));
 
-    // 4. Manual trigger.
-    let added_manual = folio_cmd(&live_dir, &cfg_dir)
-        .args([
-            "automation",
-            "add",
-            "--name",
-            "Ad hoc",
-            "--prompt",
-            "Summarise",
-            "--manual",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(added_manual.status.success());
-    assert_eq!(
-        parse_stdout_json(&added_manual)["automation"]["trigger"],
-        json!({ "type": "manual" })
-    );
-
-    // Agent cannot enable or remove.
-    let agent_enable = folio_cmd(&live_dir, &cfg_dir)
-        .env("FOLIO_AGENT", "1")
-        .args(["automation", "enable", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(!agent_enable.status.success());
-    assert_eq!(parse_stdout_json(&agent_enable)["error"]["code"], "forbidden");
-
-    let agent_remove = folio_cmd(&live_dir, &cfg_dir)
-        .env("FOLIO_AGENT", "1")
-        .args(["automation", "remove", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(!agent_remove.status.success());
-    assert_eq!(parse_stdout_json(&agent_remove)["error"]["code"], "forbidden");
-
-    // User can enable, show, list, disable, and remove.
-    let enabled = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "enable", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(enabled.status.success());
-    assert_eq!(parse_stdout_json(&enabled)["automation"]["enabled"], true);
-
-    let shown = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "show", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(shown.status.success());
-    assert_eq!(parse_stdout_json(&shown)["automation"]["id"], id);
-
-    // Agent IS allowed to disable.
-    let disabled = folio_cmd(&live_dir, &cfg_dir)
-        .env("FOLIO_AGENT", "1")
-        .args(["automation", "disable", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(disabled.status.success());
-    assert_eq!(parse_stdout_json(&disabled)["automation"]["enabled"], false);
-
-    // Two concurrent CLI processes adding automations must not lose either write.
-    let child1 = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "add", "--name", "P1", "--prompt", "Task 1", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let child2 = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "add", "--name", "P2", "--prompt", "Task 2", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let out1 = child1.wait_with_output().unwrap();
-    let out2 = child2.wait_with_output().unwrap();
-    assert!(out1.status.success());
-    assert!(out2.status.success());
-    assert_eq!(parse_stdout_json(&out1)["ok"], true);
-    assert_eq!(parse_stdout_json(&out2)["ok"], true);
-
-    let listed = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "list", "--json"])
-        .output()
-        .unwrap();
-    assert!(listed.status.success());
-    assert_eq!(
-        parse_stdout_json(&listed)["automations"]
-            .as_array()
-            .unwrap()
-            .len(),
-        6
-    );
-
-    // User removes the first automation.
-    let removed = folio_cmd(&live_dir, &cfg_dir)
-        .args(["automation", "remove", &id, "--json"])
-        .output()
-        .unwrap();
-    assert!(removed.status.success());
-    assert_eq!(parse_stdout_json(&removed)["removed"]["id"], id);
-
-    // Live file received `automations` refresh events from mutations.
+    // 4. Asking the app to run it.
+    live_file.poll_events();
+    let pdf = fixture("pt-one-column.pdf").canonicalize().unwrap();
+    let pdf = pdf.to_str().unwrap();
+    assert!(call(true, &["run", &id, pdf, "--json"]).0);
     let events = live_file.poll_events();
     assert!(
-        events.iter().any(|e| e.payload == LivePayload::Automations),
-        "expected automations live events, got {events:?}"
+        matches!(&events[0].payload, LivePayload::Run { origin: JobOrigin::Chat, flow, files }
+            if *flow == id && files.len() == 1),
+        "{events:?}"
     );
+    refused(false, &["run", &id, "missing.pdf", "--json"], "invalid_args");
+    let from_flow = folio_cmd(&live_dir, &cfg_dir)
+        .env("FOLIO_AGENT", "1")
+        .env("FOLIO_ORIGIN", "automation")
+        .args(["workflow", "run", &id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(parse_stdout_json(&from_flow)["error"]["code"], "forbidden");
+    let no_app = folio_cmd(&dir.path().join("nobody"), &cfg_dir)
+        .args(["workflow", "run", &id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(parse_stdout_json(&no_app)["error"]["code"], "no_app");
+
+    // An agent may turn one off.
+    assert_eq!(call(true, &["disable", &id, "--json"]).1["flow"]["enabled"], false);
+
+    // 5. Processes writing at once must not lose a flow. Files work as input too.
+    let file = dir.path().join("flow.json");
+    fs::write(&file, &event).unwrap();
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            folio_cmd(&live_dir, &cfg_dir)
+                .args(["workflow", "add", "--json", "--file"])
+                .arg(&file)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    assert_eq!(call(false, &["list", "--json"]).1["flows"].as_array().unwrap().len(), 5 + 6);
+
+    let (ok, removed) = call(false, &["remove", &id, "--json"]);
+    assert!(ok);
+    assert_eq!(removed["removed"]["id"], id);
+    let last = live_file.poll_events().pop().unwrap();
+    assert_eq!(
+        last.payload,
+        LivePayload::Flows { id: Some(id), change: Some(FlowChange::Removed) }
+    );
+}
+
+#[test]
+fn workflow_steps_prints_the_whole_catalogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = folio_cmd(&dir.path().join("live"), &dir.path().join("cfg"))
+        .args(["workflow", "steps", "--json"])
+        .output()
+        .unwrap();
+    let json = parse_stdout_json(&out);
+    assert_eq!(json["steps"].as_array().unwrap().len(), folio_flow::catalogue().len());
+    assert!(json["variables"].as_array().unwrap().contains(&json!("file.name")));
+}
+
+#[test]
+fn the_flow_in_the_skill_is_valid() {
+    let example = folio_cli::SKILL_MD.lines().find(|line| line.starts_with("{\"name\"")).unwrap();
+    let flow = folio_cli::flows::parse_flow(example).unwrap();
+    assert_eq!(folio_flow::validate(&flow), []);
 }

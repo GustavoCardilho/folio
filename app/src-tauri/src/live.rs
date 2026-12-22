@@ -14,12 +14,13 @@ use std::time::Duration;
 use folio_cli::live::{
     LiveEvent, LiveFile, LivePayload, LIVE_EVENT_VERSION, VALID_JOB_TOOLS, VALID_SHOW_TOOLS,
 };
+use folio_flow::is_valid_id;
 
 pub const LIVE_EVENTS_EVENT: &str = "live-events";
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 const MAX_RUN_ID_LEN: usize = 128;
-const MAX_EVENT_PATHS: usize = 2000;
+pub(crate) const MAX_EVENT_PATHS: usize = 2000;
 const MAX_MESSAGE_CHARS: usize = 2000;
 
 /// Validate one parsed live event before forwarding it to the UI.
@@ -79,7 +80,19 @@ pub fn validate_event(mut event: LiveEvent) -> Option<LiveEvent> {
                 }
             }
         }
-        LivePayload::Automations => {}
+        LivePayload::Flows { id, .. } => {
+            if id.as_deref().is_some_and(|id| !is_valid_id(id)) {
+                return None;
+            }
+        }
+        LivePayload::Run { flow, files, .. } => {
+            if !is_valid_id(flow)
+                || files.len() > MAX_EVENT_PATHS
+                || !files.iter().all(|f| is_existing_document(f))
+            {
+                return None;
+            }
+        }
     }
 
     Some(event)
@@ -111,7 +124,7 @@ fn is_document_ext(path: &Path) -> bool {
 
 /// Only existing `.pdf` or `.md` regular files (checking the canonical target
 /// too so a symlink cannot point at a script or arbitrary file).
-fn is_existing_document(raw: &str) -> bool {
+pub(crate) fn is_existing_document(raw: &str) -> bool {
     if !is_safe_abs_path(raw) {
         return false;
     }
@@ -312,6 +325,7 @@ mod tests {
             "markdown-reader",
             "pdf-to-markdown",
             "automations",
+            "flows",
         ] {
             assert!(
                 validate_event(LiveEvent::new(
@@ -339,6 +353,22 @@ mod tests {
                 tool: "protect-pdf".into(),
                 files: vec![abs(&script)],
             }
+        ))
+        .is_none());
+
+        // Flows: ids that could be paths and files that are not documents are refused.
+        let run = |flow: &str, file: String| {
+            validate_event(LiveEvent::new(
+                "r1",
+                LivePayload::Run { origin: JobOrigin::Cli, flow: flow.into(), files: vec![file] },
+            ))
+        };
+        assert!(run("a1b2", abs(&pdf)).is_some());
+        assert!(run("../a1b2", abs(&pdf)).is_none());
+        assert!(run("a1b2", abs(&script)).is_none());
+        assert!(validate_event(LiveEvent::new(
+            "r1",
+            LivePayload::Flows { id: Some("a/b".into()), change: None }
         ))
         .is_none());
 
@@ -435,7 +465,7 @@ mod tests {
             path: abs(&pdf),
             page: Some(1),
         });
-        writer.emit(LivePayload::Automations);
+        writer.emit(LivePayload::Flows { id: None, change: None });
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -455,7 +485,7 @@ mod tests {
             .collect();
         assert_eq!(flat.len(), 2);
         assert!(matches!(flat[0].payload, LivePayload::Open { page: Some(1), .. }));
-        assert_eq!(flat[1].payload, LivePayload::Automations);
+        assert_eq!(flat[1].payload, LivePayload::Flows { id: None, change: None });
 
         watcher.stop();
         assert!(!live_path.exists(), "live file must be deleted on stop");

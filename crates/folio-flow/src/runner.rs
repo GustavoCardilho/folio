@@ -583,6 +583,7 @@ where
                 inputs: Vec::new(),
                 outputs: out_summaries,
                 error_count: 0,
+                saved: BTreeMap::new(),
             });
             continue;
         }
@@ -669,6 +670,7 @@ where
                 }
 
                 // Persist results of `keep: true` steps and terminal ports.
+                let mut saved: BTreeMap<String, String> = BTreeMap::new();
                 if let Err(err) = persist_step_outputs(
                     node,
                     &ports,
@@ -677,6 +679,7 @@ where
                     &config.output_folder,
                     &mut persisted_sources,
                     &mut saved_files,
+                    &mut saved,
                 ) {
                     let msg = format!("failed to copy output to folder: {err}");
                     fail_step(&config.run_id, &node.id, &msg, &mut steps_record, &mut on_event);
@@ -706,6 +709,7 @@ where
                     inputs: input_summaries,
                     outputs: out_summaries,
                     error_count,
+                    saved,
                 });
             }
             NodeOutcome::Failed {
@@ -1588,6 +1592,7 @@ fn constrain_decide_ports(
     clean
 }
 
+#[allow(clippy::too_many_arguments)]
 fn persist_step_outputs(
     node: &FlowNode,
     ports: &BTreeMap<String, Vec<Item>>,
@@ -1596,6 +1601,7 @@ fn persist_step_outputs(
     output_folder: &Path,
     persisted_sources: &mut HashSet<PathBuf>,
     saved_files: &mut Vec<String>,
+    saved: &mut BTreeMap<String, String>,
 ) -> io::Result<()> {
     for (port, items) in ports {
         let is_terminal_port = !run_plan.has_outgoing_on(&node.id, port);
@@ -1603,6 +1609,10 @@ fn persist_step_outputs(
             continue;
         }
         for item in items {
+            // A text only names the file it is about; that file is not its result.
+            if item.kind == ItemKind::Text {
+                continue;
+            }
             let Some(src) = item.file_path() else {
                 continue;
             };
@@ -1615,7 +1625,9 @@ fn persist_step_outputs(
                 continue;
             }
             let dest = copy_without_overwrite(src, output_folder, None)?;
-            saved_files.push(dest.to_string_lossy().into_owned());
+            let dest = dest.to_string_lossy().into_owned();
+            saved.insert(src.to_string_lossy().into_owned(), dest.clone());
+            saved_files.push(dest);
         }
     }
     Ok(())
