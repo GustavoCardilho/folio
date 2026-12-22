@@ -103,14 +103,16 @@ fn attach_scripts(words: &mut [Word]) {
             if gap > near.size * 0.35 || gap < -near.size * 0.35 {
                 continue;
             }
-            let rise = near.run.baseline - own.baseline;
-            let is_script = own.size <= near.run.size * 0.85
-                && rise.abs() >= near.run.size * 0.1
-                && rise <= near.run.size * 0.85
-                && -rise <= near.run.size * 0.5;
+            // Measured from the host of `near`, if it is a script itself: a
+            // superscript may follow a subscript (`x_i^2`).
+            let rise = near.baseline - own.baseline;
+            let is_script = own.size <= near.size * 0.85
+                && rise.abs() >= near.size * 0.1
+                && rise <= near.size * 0.85
+                && -rise <= near.size * 0.5;
             let continues_script = attached[j]
                 && (own.size - near.run.size).abs() <= 0.5
-                && rise.abs() <= near.run.size * 0.15;
+                && (near.run.baseline - own.baseline).abs() <= near.run.size * 0.15;
             if (is_script || continues_script) && host.is_none_or(|(_, g)| gap.abs() < g) {
                 host = Some((j, gap.abs()));
             }
@@ -121,6 +123,75 @@ fn attach_scripts(words: &mut [Word]) {
             attached[i] = true;
         }
     }
+}
+
+/// Join glyphs that are only separate because they are on top of each other:
+/// the letters of a text set sideways, and three dots that draw a `⋮`. As they
+/// are, each would be a row.
+///
+/// The first of them becomes the whole. For every word the result says which
+/// one it is now part of, if any.
+pub fn join_stacked(words: &mut [Word]) -> Vec<Option<usize>> {
+    let mut part_of = vec![None; words.len()];
+    let mut order: Vec<usize> =
+        (0..words.len()).filter(|&w| words[w].run.text.chars().count() <= 2).collect();
+    // Letters set sideways share their horizontal extent: the font's height.
+    let key = |w: &Word| ((w.x0() * 2.0).round() as i32, (w.x1() * 2.0).round() as i32);
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&words[a], &words[b]);
+        key(a).cmp(&key(b)).then(a.run.bbox.y0.total_cmp(&b.run.bbox.y0))
+    });
+
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len() && {
+            let (above, below) = (&words[order[end - 1]], &words[order[end]]);
+            let step = below.run.bbox.y0 - above.run.bbox.y0;
+            // Closer than any two lines of text can be.
+            key(above) == key(below) && step > 0.0 && step <= below.size * 0.85
+        } {
+            end += 1;
+        }
+        let group = &order[start..end];
+        let dots = group.len() == 3 && group.iter().all(|&w| words[w].run.text == ".");
+        let letters =
+            group.iter().filter(|&&w| words[w].run.text.chars().all(char::is_alphabetic)).count();
+        if dots || (group.len() >= 4 && letters * 2 > group.len()) {
+            join_group(words, group, dots, &mut part_of);
+        }
+        start = end;
+    }
+    part_of
+}
+
+fn join_group(words: &mut [Word], group: &[usize], dots: bool, part_of: &mut [Option<usize>]) {
+    let bbox = group.iter().map(|&w| words[w].run.bbox).reduce(|a, b| a.union(&b));
+    let Some(bbox) = bbox else { return };
+    // The content stream has the letters in reading order.
+    let mut reading = group.to_vec();
+    reading.sort_by_key(|&w| words[w].source);
+    let mut text = String::new();
+    for (i, &w) in reading.iter().enumerate() {
+        if i > 0 {
+            let (a, b) = (&words[reading[i - 1]].run.bbox, &words[w].run.bbox);
+            let gap = (b.y0 - a.y1).max(a.y0 - b.y1);
+            if gap > words[w].size * 0.15 {
+                text.push(' ');
+            }
+        }
+        text.push_str(&words[w].run.text);
+    }
+    let whole = reading[0];
+    for &w in &reading[1..] {
+        part_of[w] = Some(whole);
+    }
+    let word = &mut words[whole];
+    word.run.text = if dots { "⋮".to_string() } else { text };
+    word.run.bbox = bbox;
+    // In the middle of the rows it stands beside.
+    word.baseline = (bbox.y0 + bbox.y1) * 0.5 + word.size * 0.3;
+    word.run.baseline = word.baseline;
 }
 
 /// Words that sit next to each other on one line, all in the same cell.
@@ -240,6 +311,13 @@ pub fn rule_between(vertical_rules: &[Rect], x0: f32, x1: f32, y: f32) -> bool {
     })
 }
 
+/// At least five words, most of them made of letters.
+pub fn is_phrase(text: &str) -> bool {
+    let words = text.split_whitespace().count();
+    let letters = |w: &&str| w.chars().filter(|c| c.is_alphabetic()).count() >= 2;
+    words >= 5 && text.split_whitespace().filter(letters).count() * 2 > words
+}
+
 /// True for a value of a numeric column: digits with the usual signs and units,
 /// or a dash standing for "no value".
 pub fn is_number(token: &str) -> bool {
@@ -334,6 +412,44 @@ mod tests {
         let words = split_words(&[odd]);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].run.text, "ação útil");
+    }
+
+    #[test]
+    fn joins_sideways_letters_and_vertical_dots() {
+        // Rotated letters: as wide as the font is tall, one advance apart.
+        let letter = |t: &str, y: f32| TextRun {
+            bbox: Rect::new(80.0, y, 90.0, y + 5.0),
+            baseline: y + 5.0,
+            ..run(t, 80.0, 90.0, y, 10.0)
+        };
+        // Read from bottom to top, as a label turned to the left.
+        let mut runs: Vec<TextRun> =
+            ["X", "S", "u", "m"].iter().enumerate().map(|(i, t)| letter(t, 140.0 - i as f32 * 5.0)).collect();
+        // A column of one digit numbers is not such a text.
+        runs.extend((0..4).map(|i| run("1", 200.0, 205.0, 100.0 + i as f32 * 11.0, 10.0)));
+        runs.extend((0..3).map(|i| run(".", 300.0, 302.5, 100.0 + i as f32 * 4.0, 10.0)));
+        let mut words = split_words(&runs);
+        let part_of = join_stacked(&mut words);
+        let left: Vec<&str> = words
+            .iter()
+            .zip(&part_of)
+            .filter(|(_, p)| p.is_none())
+            .map(|(w, _)| w.run.text.as_str())
+            .collect();
+        assert_eq!(left, ["XSum", "1", "1", "1", "1", "⋮"]);
+    }
+
+    #[test]
+    fn superscript_after_a_subscript_stays_on_the_line() {
+        let words = split_words(&[
+            run("IC", 100.0, 110.0, 50.0, 9.0),
+            run("95%", 110.2, 120.0, 52.9, 5.0),
+            run("b", 120.2, 123.0, 47.1, 5.0),
+            run("next", 160.0, 180.0, 50.0, 9.0),
+        ]);
+        let lines = build_lines(&words, &[0, 1, 2, 3], &[]);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(texts(&lines[0], &words), ["IC95%b", "next"]);
     }
 
     #[test]

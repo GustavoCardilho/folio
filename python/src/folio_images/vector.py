@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -249,11 +250,8 @@ def _has_adjacent_table_caption(c_bbox: Rect, text_blocks: list[TextBlock]) -> b
     return False
 
 
-def _full_width_levels(cluster: list[_DrawingItem], c_bbox: Rect) -> list[float]:
-    """Heights at which horizontal lines cross (nearly) the whole cluster.
-
-    Borders drawn cell by cell count as one line, and boxes contribute their edges.
-    """
+def _horizontal_edges(cluster: list[_DrawingItem]) -> list[tuple[float, float, float]]:
+    """`(y, x0, x1)` of every horizontal line, including the edges of boxes, by height."""
     edges: list[tuple[float, float, float]] = []
     for item in cluster:
         b = item.bbox
@@ -262,21 +260,21 @@ def _full_width_levels(cluster: list[_DrawingItem], c_bbox: Rect) -> list[float]
         elif item.is_stroked_box:
             edges.extend(((b.y0, b.x0, b.x1), (b.y1, b.x0, b.x1)))
     edges.sort()
+    return edges
 
-    levels: list[float] = []
-    start = 0
-    while start < len(edges):
-        end = start
-        while end < len(edges) and edges[end][0] - edges[start][0] <= 1.0:
-            end += 1
-        covered, reach = 0.0, float("-inf")
-        for _, x0, x1 in sorted(edges[start:end], key=lambda e: e[1]):
-            covered += max(0.0, x1 - max(x0, reach))
-            reach = max(reach, x1)
-        if covered >= ROW_STRIPE_WIDTH_RATIO * c_bbox.width:
-            levels.append(edges[start][0])
-        start = end
-    return levels
+
+def _covers(edges: list[tuple[float, float, float]], y: float, x0: float, x1: float) -> bool:
+    """True when lines at height `y` run along (nearly) all of `x0..x1`.
+
+    Borders drawn cell by cell count as one line.
+    """
+    start = bisect_left(edges, (y - CELL_EDGE_TOLERANCE,))
+    end = bisect_left(edges, (y + CELL_EDGE_TOLERANCE, float("inf")))
+    covered, reach = 0.0, x0
+    for _, e0, e1 in sorted(edges[start:end], key=lambda e: e[1]):
+        covered += max(0.0, min(e1, x1) - max(e0, reach))
+        reach = max(reach, min(e1, x1))
+    return covered >= ROW_STRIPE_WIDTH_RATIO * (x1 - x0)
 
 
 def _is_shaded_table(
@@ -287,31 +285,48 @@ def _is_shaded_table(
 ) -> bool:
     """True when the filled shapes are shaded cells of a table, not bars or boxes.
 
-    Shaded cells hold text, and either reach exactly from one rule of the table to
-    another, or touch each other in one or two flat colors (a highlighted column).
+    Shaded cells hold text, and one of these is true:
+
+    - Each reaches exactly from one rule to another. The rules only have to be as wide
+      as the cell: next to merged cells they do not cross the whole table.
+    - They touch each other in one or two flat colors (a highlighted column).
+    - A table caption is right next to them.
+
     Bars end anywhere between grid lines, and boxes of a diagram stand apart.
     """
-    centers = [(line.bbox.cx, line.bbox.cy) for blk in text_blocks for line in blk.lines]
-    with_text = sum(
-        any(d.bbox.x0 <= x <= d.bbox.x1 and d.bbox.y0 <= y <= d.bbox.y1 for x, y in centers) for d in filled
-    )
+    lines = [line.bbox for blk in text_blocks if not blk.is_table_caption for line in blk.lines]
+    lines.sort(key=lambda b: b.cy)
+    heights = [b.cy for b in lines]
+
+    def lines_inside(box: Rect) -> int:
+        near = lines[bisect_left(heights, box.y0) : bisect_right(heights, box.y1)]
+        return sum(box.x0 <= b.cx <= box.x1 for b in near)
+
+    # One rectangle each: a path with many holds the bars or areas of a chart.
+    if any(d.n_curves or d.n_diag_lines or d.item_count > 4 for d in filled):
+        return False
+    counts = [lines_inside(d.bbox) for d in filled]
+    with_text = sum(count > 0 for count in counts)
     if with_text * 2 < len(filled):
         return False
 
-    levels = _full_width_levels(cluster, c_bbox)
-    if len(levels) >= 3 and all(
-        min(abs(edge - level) for level in levels) <= CELL_EDGE_TOLERANCE
-        for d in filled
-        for edge in (d.bbox.y0, d.bbox.y1)
+    edges = _horizontal_edges(cluster)
+    levels = sorted({round(y) for y, _, _ in edges if _covers(edges, y, c_bbox.x0, c_bbox.x1)})
+    distinct = sum(b - a > 2 * CELL_EDGE_TOLERANCE for a, b in zip(levels, levels[1:])) + 1
+    if (
+        distinct >= 3
+        and all(_covers(edges, y, d.bbox.x0, d.bbox.x1) for d in filled for y in (d.bbox.y0, d.bbox.y1))
     ):
         return True
 
+    # Rows are as tall as their lines of text; a labelled bar is much taller.
+    if any(d.bbox.height > ROW_STRIPE_MAX_HEIGHT * max(count, 1) for d, count in zip(filled, counts)):
+        return False
     block = _cluster_bbox(filled)
-    return (
-        all(d.bbox.height <= ROW_STRIPE_MAX_HEIGHT for d in filled)
-        and len({d.fill for d in filled}) <= 2
-        and sum(d.bbox.area for d in filled) >= 0.95 * block.area
-    )
+    flat = len({d.fill for d in filled}) <= 2
+    if flat and sum(d.bbox.area for d in filled) >= 0.95 * block.area:
+        return True
+    return flat and with_text == len(filled) and _has_adjacent_table_caption(c_bbox, text_blocks)
 
 
 def _is_figure_cluster(
@@ -320,6 +335,7 @@ def _is_figure_cluster(
     pbounds: Rect,
     min_size: float,
     text_blocks: list[TextBlock],
+    fields: list[Rect] | None = None,
 ) -> bool:
     """Return True when a drawing cluster represents a chart/diagram rather than table/rules/borders."""
     if c_bbox.width < min_size or c_bbox.height < min_size:
@@ -353,7 +369,9 @@ def _is_figure_cluster(
     if n_diag_lines == 1 and (len(non_stripe_filled) >= 1 or len(stroked_boxes) >= 1 or n_hv_lines >= 2):
         return True
 
-    if non_stripe_filled:
+    # Boxes with fields to fill in are a paper form: as a picture it keeps its sense.
+    is_form = sum(c_bbox.expand(2.0).contains(f) for f in fields or []) >= 3
+    if non_stripe_filled and not is_form:
         boxes = set(non_stripe_filled)
         shaded = [d for d in cluster if d.is_filled_shape and d.bbox in boxes]
         if _is_shaded_table(cluster, c_bbox, shaded, text_blocks):
@@ -545,6 +563,10 @@ def extract_vector_candidates(
     if not items:
         return [], raster_candidates
 
+    try:
+        fields = [normalize_rect(w.rect, page) for w in page.widgets()]
+    except Exception:  # a damaged form is still a page
+        fields = []
     raw_clusters = _cluster_drawings(items, gap=CLUSTER_GAP)
 
     valid_bboxes: list[Rect] = []
@@ -552,7 +574,7 @@ def extract_vector_candidates(
 
     for cluster in raw_clusters:
         c_bbox = _cluster_bbox(cluster)
-        if _is_figure_cluster(cluster, c_bbox, pbounds, min_size, text_blocks):
+        if _is_figure_cluster(cluster, c_bbox, pbounds, min_size, text_blocks, fields):
             valid_bboxes.append(c_bbox)
         elif c_bbox.width < min_size or c_bbox.height < min_size:
             # Small nearby legend markers / tick marks that may belong to an adjacent chart.

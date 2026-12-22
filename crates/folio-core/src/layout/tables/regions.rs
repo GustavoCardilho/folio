@@ -3,7 +3,7 @@
 use crate::model::Rect;
 
 use super::super::lines::is_finite_rect;
-use super::words::{build_lines, Segment, TableLine, Word};
+use super::words::{build_lines, is_phrase, Segment, TableLine, Word};
 
 /// Rules of one table start and end at the same place, give or take this.
 const SAME_EXTENT: f32 = 1.5;
@@ -21,8 +21,13 @@ impl Rules {
     pub fn horizontal_in(&self, area: &Rect) -> Vec<Rect> {
         inside(&self.horizontal, area)
     }
+    /// Vertical rules that cross `area`, even if most of them is outside.
     pub fn vertical_in(&self, area: &Rect) -> Vec<Rect> {
-        inside(&self.vertical, area)
+        let crosses = |r: &&Rect| {
+            let x = (r.x0 + r.x1) * 0.5;
+            x >= area.x0 - 2.0 && x <= area.x1 + 2.0 && r.y1 > area.y0 && r.y0 < area.y1
+        };
+        self.vertical.iter().filter(crosses).copied().collect()
     }
 }
 
@@ -47,6 +52,62 @@ pub fn usable_rules(rules: &[Rect], figures: &[Rect]) -> Rules {
     Rules { horizontal, vertical }
 }
 
+/// Drop the rules that belong to the text and not to a table: underlines of
+/// links and headings, and fraction bars.
+///
+/// An underline hugs the baseline and ends with its text. The border of a cell
+/// leaves some padding, and a rule under a group of columns is wider than its
+/// label.
+pub fn without_underlines(rules: Rules, page: &PageWords) -> Rules {
+    let underlines = |r: &Rect| {
+        let y = (r.y0 + r.y1) * 0.5;
+        // No text is so large that its baseline is further than this.
+        page.between(y - 40.0, y + 1.0)
+            .filter(|w| {
+                let drop = y - w.run.baseline;
+                drop >= -w.size * 0.05
+                    && drop <= w.size * 0.3
+                    && w.x1() > r.x0 + 0.5
+                    && w.x0() < r.x1 - 0.5
+            })
+            .map(|w| (w.x0(), w.x1()))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .is_some_and(|(x0, x1)| r.x0 >= x0 - 1.0 && r.x1 <= x1 + 1.0)
+    };
+    let horizontal = rules.horizontal.iter().filter(|r| !underlines(r)).copied().collect();
+    Rules { horizontal, vertical: rules.vertical }
+}
+
+/// The words of a page, ordered from top to bottom to look them up by height.
+pub struct PageWords<'a> {
+    pub words: &'a [Word],
+    order: Vec<usize>,
+}
+
+impl<'a> PageWords<'a> {
+    pub fn new(words: &'a [Word]) -> Self {
+        let mut order: Vec<usize> = (0..words.len()).collect();
+        order.sort_by(|&a, &b| words[a].y().total_cmp(&words[b].y()));
+        Self { words, order }
+    }
+
+    fn indices(&self, y0: f32, y1: f32) -> &[usize] {
+        let start = self.order.partition_point(|&w| self.words[w].y() < y0);
+        let end = self.order.partition_point(|&w| self.words[w].y() <= y1);
+        self.order.get(start..end).unwrap_or_default()
+    }
+
+    fn between(&self, y0: f32, y1: f32) -> impl Iterator<Item = &'a Word> + '_ {
+        self.indices(y0, y1).iter().map(|&w| &self.words[w])
+    }
+
+    /// Indices of the words inside `area`.
+    pub fn inside(&self, area: &Rect) -> Vec<usize> {
+        let hits = self.indices(area.y0, area.y1).iter().copied();
+        hits.filter(|&w| contains(area, &self.words[w])).collect()
+    }
+}
+
 pub struct Region {
     pub bbox: Rect,
     /// Only one rule: the table needs more evidence.
@@ -60,24 +121,34 @@ pub fn contains(area: &Rect, word: &Word) -> bool {
 }
 
 /// Candidate regions, largest first.
-pub fn find(words: &[Word], rules: &Rules) -> Vec<Region> {
-    let mut regions: Vec<Region> = Vec::new();
+pub fn find(page: &PageWords, rules: &Rules) -> Vec<Region> {
+    let mut stacks: Vec<Vec<Rect>> = Vec::new();
     for group in same_extent(&rules.horizontal) {
         let mut stack: Vec<Rect> = vec![group[0]];
-        let mut stacks: Vec<Vec<Rect>> = Vec::new();
         for rule in &group[1..] {
             let previous = stack[stack.len() - 1];
-            if !same_table(words, &previous, rule, rules) {
+            if !same_table(page, &previous, rule, rules) {
                 stacks.push(std::mem::take(&mut stack));
             }
             stack.push(*rule);
         }
         stacks.push(stack);
-        for (i, stack) in stacks.iter().enumerate() {
-            let above = if i > 0 { bottom(&stacks[i - 1]) } else { f32::NEG_INFINITY };
-            let below = stacks.get(i + 1).map_or(f32::INFINITY, |s| s[0].y0);
-            regions.extend(grow(words, rules, stack, above, below));
+    }
+    let stacks = join_lone_rules(page, rules, stacks);
+
+    let mut regions: Vec<Region> = Vec::new();
+    for stack in &stacks {
+        let stack = without_titles(page, rules, stack);
+        let (Some(first), Some(last)) = (stack.first(), stack.last()) else { continue };
+        if is_algorithm(page, rules, first) {
+            continue;
         }
+        // Rows outside the rules reach no further than the next stack.
+        let across = |r: &Rect| r.x0 < first.x1 && r.x1 > first.x0;
+        let others = || stacks.iter().flatten().filter(|r| across(r));
+        let above = others().filter(|r| r.y1 < first.y0).map(|r| r.y1).fold(f32::NEG_INFINITY, f32::max);
+        let below = others().filter(|r| r.y0 > last.y1).map(|r| r.y0).fold(f32::INFINITY, f32::min);
+        regions.extend(grow(page, rules, stack, above, below));
     }
     let area = |r: &Region| r.bbox.width() * r.bbox.height();
     regions.sort_by(|a, b| a.weak.cmp(&b.weak).then(area(b).total_cmp(&area(a))));
@@ -105,40 +176,156 @@ fn same_extent(rules: &[Rect]) -> Vec<Vec<Rect>> {
     groups
 }
 
-fn lines_between(words: &[Word], rules: &Rules, x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<TableLine> {
+/// Word processors often draw the first or last rule of a table a little
+/// longer or shorter than the others. Such a rule is alone in its stack, and
+/// joins the nearest one if both cover nearly the same width.
+fn join_lone_rules(page: &PageWords, rules: &Rules, mut stacks: Vec<Vec<Rect>>) -> Vec<Vec<Rect>> {
+    let alike = |a: &Rect, b: &Rect| {
+        let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
+        shared >= (a.x1.max(b.x1) - a.x0.min(b.x0)) * 0.93
+    };
+    let mut i = 0;
+    while i < stacks.len() {
+        let [lone] = stacks[i][..] else {
+            i += 1;
+            continue;
+        };
+        // The stack that ends right above it, or else starts right below.
+        let upper = (0..stacks.len())
+            .filter(|&j| j != i && bottom(&stacks[j]) <= lone.y0 && alike(&stacks[j][0], &lone))
+            .max_by(|&a, &b| bottom(&stacks[a]).total_cmp(&bottom(&stacks[b])))
+            .filter(|&j| {
+                let last = stacks[j][stacks[j].len() - 1];
+                same_table(page, &last, &lone, rules)
+            });
+        let lower = || {
+            (0..stacks.len())
+                .filter(|&j| j != i && stacks[j][0].y0 >= lone.y1 && alike(&stacks[j][0], &lone))
+                .min_by(|&a, &b| stacks[a][0].y0.total_cmp(&stacks[b][0].y0))
+                .filter(|&j| same_table(page, &lone, &stacks[j][0], rules))
+        };
+        let Some(j) = upper.or_else(lower) else {
+            i += 1;
+            continue;
+        };
+        stacks[j].push(lone);
+        stacks[j].sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        stacks.remove(i);
+        // Another lone rule may have been waiting for this one.
+        i = 0;
+    }
+    stacks
+}
+
+fn lines_between(page: &PageWords, rules: &Rules, x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<TableLine> {
     let area = Rect::new(x0, y0, x1, y1);
-    let members: Vec<usize> = (0..words.len()).filter(|&w| contains(&area, &words[w])).collect();
-    build_lines(words, &members, &rules.vertical_in(&area))
+    build_lines(page.words, &page.inside(&area), &rules.vertical_in(&area))
 }
 
 /// Whether what lies between two rules can be part of one table.
-fn same_table(words: &[Word], upper: &Rect, lower: &Rect, rules: &Rules) -> bool {
+fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bool {
     let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
-    let lines = lines_between(words, rules, x0, x1, upper.y1, lower.y0);
+    let lines = lines_between(page, rules, x0, x1, upper.y1, lower.y0);
     let Some(size) = lines.iter().map(|l| l.size).reduce(f32::max) else {
         return lower.y0 - upper.y1 <= 12.0;
     };
     let mut y = upper.y1;
     for line in &lines {
-        if line.y - y > size * MAX_BLANK || leaves(words, line, x0, x1) || is_caption(words, line) {
+        if line.y - y > size * MAX_BLANK
+            || leaves(page, line, x0, x1)
+            || (is_caption(page.words, line) && !is_label(page.words, line, x0, x1))
+        {
             return false;
         }
         y = line.y;
     }
-    if lower.y0 - y > size * MAX_BLANK {
-        return false;
-    }
-    let prose = lines.iter().filter(|l| is_prose(l, x0, x1)).count();
-    prose < 3 || prose * 2 <= lines.len()
+    lower.y0 - y <= size * MAX_BLANK && !is_running_text(page.words, &lines, rules, upper, lower)
 }
 
-/// A line of text that fills the whole width.
-fn is_prose(line: &TableLine, x0: f32, x1: f32) -> bool {
-    matches!(&line.segments[..], [s] if s.words.len() >= 6 && s.width() >= (x1 - x0) * 0.8)
+/// Whether `line` is only `Figure 5`, and neither at the left side nor in the
+/// middle, where a caption would be: it is the label of a column.
+fn is_label(words: &[Word], line: &TableLine, x0: f32, x1: f32) -> bool {
+    let [only] = &line.segments[..] else { return false };
+    let text = only.text(words);
+    text.split_whitespace().count() <= 3
+        && !starts_table_caption(&text)
+        && only.x0 - x0 > line.size * 3.0
+        && (only.center() - (x0 + x1) * 0.5).abs() > line.size
+}
+
+/// Whether the lines between two rules are paragraphs. How wide they are says
+/// nothing: the text of a page is often narrower than the rules of its header.
+fn is_running_text(words: &[Word], lines: &[TableLine], rules: &Rules, upper: &Rect, lower: &Rect) -> bool {
+    if lines.len() < 3 {
+        return false;
+    }
+    let height = lower.y0 - upper.y1;
+    let framed = rules.vertical.iter().any(|r| {
+        let x = (r.x0 + r.x1) * 0.5;
+        x > upper.x0 + 3.0
+            && x < upper.x1 - 3.0
+            && r.y1.min(lower.y0) - r.y0.max(upper.y1) >= height * 0.8
+    });
+    if framed {
+        return false;
+    }
+    let split = lines.iter().filter(|l| l.segments.len() >= 2).count();
+    let sentences =
+        lines.iter().filter(|l| matches!(&l.segments[..], [s] if is_phrase(&s.text(words)))).count();
+    // No line has two cells, or so few that they cannot be the rows.
+    (split == 0 && sentences > 0) || (sentences * 2 > lines.len() && split * 6 < lines.len())
+}
+
+/// The rules of `stack` without those that only enclose a title above the
+/// table or a note below it: one or two lines of text and no second cell.
+fn without_titles<'s>(page: &PageWords, rules: &Rules, stack: &'s [Rect]) -> &'s [Rect] {
+    let is_title = |upper: &Rect, lower: &Rect, labelled: bool| {
+        let lines = lines_between(page, rules, upper.x0, upper.x1, upper.y1, lower.y0);
+        !lines.is_empty()
+            && lines.iter().all(|l| l.segments.len() == 1)
+            && (labelled || lines.iter().any(|l| is_phrase(&l.segments[0].text(page.words))))
+    };
+    let mut rest = stack;
+    while let [first, second, _, ..] = rest {
+        // "Tabela 2" alone above its rule, and the title itself below it.
+        let above = lines_between(page, rules, first.x0, first.x1, first.y0 - 30.0, first.y0);
+        let labelled = above.last().is_some_and(|l| {
+            first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l)
+        });
+        if !is_title(first, second, labelled) {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    while let [_, .., above, last] = rest {
+        // A source, a link or a note. In a box it is a merged row instead.
+        let area = Rect::new(above.x0, above.y1, above.x1, last.y0);
+        let boxed = rules
+            .vertical_in(&area)
+            .iter()
+            .any(|r| r.y1.min(area.y1) - r.y0.max(area.y0) >= area.height() * 0.8);
+        if boxed || !is_title(above, last, true) {
+            break;
+        }
+        rest = &rest[..rest.len() - 1];
+    }
+    rest
+}
+
+/// Whether the rules starting with `first` enclose an algorithm: its title is
+/// a caption, but what follows is a listing.
+fn is_algorithm(page: &PageWords, rules: &Rules, first: &Rect) -> bool {
+    let above = lines_between(page, rules, first.x0, first.x1, first.y0 - 30.0, first.y0);
+    above.last().is_some_and(|l| {
+        let title = l.segments[0].text(page.words).to_lowercase();
+        first.y0 - l.y <= l.size * 2.5
+            && title.starts_with("algor")
+            && is_caption(page.words, l)
+    })
 }
 
 /// Whether the text of `line` goes on past the sides of the region.
-fn leaves(words: &[Word], line: &TableLine, x0: f32, x1: f32) -> bool {
+fn leaves(page: &PageWords, line: &TableLine, x0: f32, x1: f32) -> bool {
     let (Some(first), Some(last)) = (line.segments.first(), line.segments.last()) else {
         return false;
     };
@@ -146,16 +333,20 @@ fn leaves(words: &[Word], line: &TableLine, x0: f32, x1: f32) -> bool {
     let near = line.size;
     first.x0 < x0 - line.size * 0.4
         || last.x1 > x1 + line.size * 0.4
-        || words.iter().any(|w| {
-            (w.y() - line.y).abs() <= 1.5
-                && ((w.x1() <= first.x0 && first.x0 - w.x1() <= near && w.x0() < x0)
-                    || (w.x0() >= last.x1 && w.x0() - last.x1 <= near && w.x1() > x1))
+        || page.between(line.y - 1.5, line.y + 1.5).any(|w| {
+            (w.x1() <= first.x0 && first.x0 - w.x1() <= near && w.x0() < x0)
+                || (w.x0() >= last.x1 && w.x0() - last.x1 <= near && w.x1() > x1)
         })
 }
 
 /// "Table 3: ...", "Tabela 3 - ...", "Quadro 3. ..." (also figures).
 pub fn is_caption(words: &[Word], line: &TableLine) -> bool {
-    line.segments.first().is_some_and(|s| starts_caption(&s.text(words)))
+    line.segments.first().is_some_and(|s| {
+        let text = s.text(words);
+        // `Figure 1a | Figure 1b` are the labels of two columns.
+        let alone = line.segments.len() == 1 || text.split_whitespace().count() >= 4;
+        starts_caption(&text) && (alone || text.trim_end().ends_with([':', '.']))
+    })
 }
 
 pub fn starts_caption(text: &str) -> bool {
@@ -190,24 +381,25 @@ pub fn starts_table_caption(text: &str) -> bool {
 
 /// The region of a stack of rules, with the rows that lie outside its first
 /// and last rule (a header without a rule above, a body without one below).
-fn grow(words: &[Word], rules: &Rules, stack: &[Rect], above: f32, below: f32) -> Option<Region> {
+fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32) -> Option<Region> {
     let first = stack.first()?;
-    let (x0, x1) = (first.x0, first.x1);
+    let x0 = stack.iter().map(|r| r.x0).fold(first.x0, f32::min);
+    let x1 = stack.iter().map(|r| r.x1).fold(first.x1, f32::max);
     let mut bbox = Rect::new(x0, first.y0, x1, bottom(stack));
 
     let tall = 200.0;
-    let upper = lines_between(words, rules, x0, x1, (bbox.y0 - tall).max(above), bbox.y0);
+    let upper = lines_between(page, rules, x0, x1, (bbox.y0 - tall).max(above), bbox.y0);
     let lower_end = if stack.len() == 1 { bbox.y1 + tall * 4.0 } else { bbox.y1 + tall * 2.0 };
-    let lower = lines_between(words, rules, x0, x1, bbox.y1, lower_end.min(below));
+    let lower = lines_between(page, rules, x0, x1, bbox.y1, lower_end.min(below));
 
-    let inner = lines_between(words, rules, x0, x1, bbox.y0, bbox.y1);
+    let inner = lines_between(page, rules, x0, x1, bbox.y0, bbox.y1);
     let start = if inner.is_empty() { &lower } else { &inner };
-    let up = adjacent_rows(words, upper.iter().rev(), start, bbox.y0, x0, x1);
+    let up = adjacent_rows(page, upper.iter().rev(), start, bbox.y0, x0, x1);
     if let Some(last) = up.last() {
         bbox.y0 = last.y - last.size;
     }
     let inside = if inner.is_empty() { &upper } else { &inner };
-    let down = adjacent_rows(words, lower.iter(), inside, bbox.y1, x0, x1);
+    let down = adjacent_rows(page, lower.iter(), inside, bbox.y1, x0, x1);
     if let Some(last) = down.last() {
         bbox.y1 = last.y + last.size * 0.6;
     }
@@ -221,7 +413,7 @@ fn grow(words: &[Word], rules: &Rules, stack: &[Rect], above: f32, below: f32) -
 
 /// Lines next to a rule that look like rows of its table, nearest first.
 fn adjacent_rows<'l>(
-    words: &[Word],
+    page: &PageWords,
     lines: impl Iterator<Item = &'l TableLine>,
     inside: &[TableLine],
     edge: f32,
@@ -240,8 +432,8 @@ fn adjacent_rows<'l>(
         if !close
             || !is_row
             || line.segments.iter().any(wordy)
-            || leaves(words, line, x0, x1)
-            || is_caption(words, line)
+            || leaves(page, line, x0, x1)
+            || is_caption(page.words, line)
         {
             break;
         }
