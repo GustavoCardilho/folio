@@ -1,5 +1,6 @@
 pub mod config;
 pub mod converter;
+pub mod live;
 pub mod merger;
 pub mod notes;
 pub mod obsidian;
@@ -23,6 +24,7 @@ use crate::notes::{NoteDocument, NoteError, NoteSummary};
 struct AppState {
     queue: ConversionQueue,
     merger: Merger,
+    live: Option<live::LiveWatcher>,
 }
 
 #[tauri::command]
@@ -205,9 +207,20 @@ pub fn run() {
             let emit = Arc::new(move |events: Vec<ConversionProgressEvent>| {
                 let _ = emit_app.emit(PROGRESS_EVENT, events);
             });
+            let live_app = app.handle().clone();
+            let live = match live::LiveWatcher::start(live::DEFAULT_POLL_INTERVAL, move |events| {
+                let _ = live_app.emit(live::LIVE_EVENTS_EVENT, events);
+            }) {
+                Ok(watcher) => Some(watcher),
+                Err(err) => {
+                    eprintln!("folio: live events disabled: {err}");
+                    None
+                }
+            };
             app.manage(AppState {
                 queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit),
                 merger: Merger::default(),
+                live,
             });
             Ok(())
         })
@@ -232,6 +245,13 @@ pub fn run() {
             open_pdf,
             reveal_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Folio desktop app");
+        .build(tauri::generate_context!())
+        .expect("error while building Folio desktop app")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(watcher) = &app_handle.state::<AppState>().live {
+                    watcher.stop();
+                }
+            }
+        });
 }
