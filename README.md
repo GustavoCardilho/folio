@@ -21,7 +21,7 @@ article.pdf  ──►  folio-pdf  ──►  Notes/Articles/Article Title.md
 
 - **Rust** reads the text: fonts, sizes, styles and positions, then rebuilds
   the article's structure (columns, reading order, headings, paragraphs,
-  footnotes, references).
+  tables, footnotes, references).
 - **Python** (PyMuPDF) reads the images: embedded pictures and vector
   charts, each paired with its caption.
 - Works on **Linux** and **Windows**, from the **command line** or a small
@@ -238,6 +238,10 @@ style, position) as JSON, which helps explain an odd conversion.
 
 ## Troubleshooting
 
+- **A table came out wrong**: tables become Markdown tables, with merged
+  headers repeated over each column. When Folio is not sure of the rows and
+  columns, it keeps the text as it is. Sideways tables are not rebuilt, and a
+  table that continues on the next page becomes two.
 - **Notes have no figures**: run `doctor`; the image engine needs `uv`. Folio
   still converts the text and prints a warning.
 - **`folio-pdf: command not found`**: open a new terminal. On Linux, make sure
