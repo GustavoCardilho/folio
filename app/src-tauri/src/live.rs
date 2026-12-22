@@ -228,7 +228,7 @@ impl Drop for LiveWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_cli::live::{JobPhase, LiveWriter};
+    use folio_cli::live::{JobOrigin, JobPhase, LiveWriter};
     use std::fs;
     use std::time::Instant;
 
@@ -298,15 +298,33 @@ mod tests {
             );
         }
 
-        // Valid and invalid show events.
-        assert!(validate_event(LiveEvent::new(
-            "r1",
-            LivePayload::Show {
-                tool: "protect-pdf".into(),
-                files: vec![abs(&pdf)],
-            }
-        ))
-        .is_some());
+        // Valid and invalid show events (including every 0.5 tool id).
+        for tool in [
+            "protect-pdf",
+            "unlock-pdf",
+            "split-pdf",
+            "rotate-pdf",
+            "organize-pdf",
+            "watermark-pdf",
+            "number-pages-pdf",
+            "merge-pdf",
+            "pdf-reader",
+            "markdown-reader",
+            "pdf-to-markdown",
+            "automations",
+        ] {
+            assert!(
+                validate_event(LiveEvent::new(
+                    "r1",
+                    LivePayload::Show {
+                        tool: tool.into(),
+                        files: vec![abs(&pdf)],
+                    }
+                ))
+                .is_some(),
+                "expected {tool} to be accepted"
+            );
+        }
         assert!(validate_event(LiveEvent::new(
             "r1",
             LivePayload::Show {
@@ -328,6 +346,7 @@ mod tests {
         assert!(validate_event(LiveEvent::new(
             "r1",
             LivePayload::Job {
+                origin: JobOrigin::Cli,
                 tool: "merge".into(),
                 phase: JobPhase::Started,
                 inputs: vec![abs(&pdf)],
@@ -341,6 +360,7 @@ mod tests {
         assert!(validate_event(LiveEvent::new(
             "r1",
             LivePayload::Job {
+                origin: JobOrigin::Cli,
                 tool: "rm-rf".into(),
                 phase: JobPhase::Started,
                 inputs: vec![],
@@ -354,6 +374,7 @@ mod tests {
         assert!(validate_event(LiveEvent::new(
             "r1",
             LivePayload::Job {
+                origin: JobOrigin::Cli,
                 tool: "merge".into(),
                 phase: JobPhase::Started,
                 inputs: vec!["relative.pdf".into()],

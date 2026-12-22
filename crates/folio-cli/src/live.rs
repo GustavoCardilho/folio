@@ -5,7 +5,7 @@
 //! appends one JSON line per event (`O_APPEND`) to every active live file; if
 //! no app is open, nothing is created or logged.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::hash_map::RandomState;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
@@ -25,17 +25,82 @@ pub const VALID_SHOW_TOOLS: &[&str] = &[
     "pdf-reader",
     "merge-pdf",
     "split-pdf",
+    "rotate-pdf",
+    "organize-pdf",
+    "watermark-pdf",
+    "number-pages-pdf",
     "protect-pdf",
+    "unlock-pdf",
     "automations",
 ];
 
-/// Tool names emitted in `job` live events.
-pub const VALID_JOB_TOOLS: &[&str] = &["convert", "merge", "split", "protect", "unlock"];
+/// Tool names emitted in `job` live events and matched by event triggers.
+pub const VALID_JOB_TOOLS: &[&str] = &[
+    "convert",
+    "merge",
+    "split",
+    "rotate",
+    "organize",
+    "watermark",
+    "number",
+    "protect",
+    "unlock",
+    "note",
+];
 
 /// Maximum bytes read per poll to bound memory if a file is corrupted externally.
 const MAX_POLL_READ_BYTES: usize = 1024 * 1024;
 /// Maximum length of a single line without a trailing newline before skipping.
 const MAX_INCOMPLETE_LINE_BYTES: usize = 256 * 1024;
+
+/// Where a Folio job originated. Used by triggers to prevent feedback loops:
+/// jobs with `Automation` origin never fire triggers, and unknown values fall
+/// back to `Automation` (the safe side).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOrigin {
+    App,
+    Cli,
+    Chat,
+    Automation,
+}
+
+impl JobOrigin {
+    /// Parse an origin string; any unknown value maps to [`JobOrigin::Automation`]
+    /// so unrecognized origins can never trigger automations.
+    pub fn parse_safe(value: &str) -> Self {
+        match value.trim() {
+            "app" => Self::App,
+            "cli" => Self::Cli,
+            "chat" => Self::Chat,
+            "automation" => Self::Automation,
+            _ => Self::Automation,
+        }
+    }
+
+    /// Read the origin from `FOLIO_ORIGIN`. Unset or empty defaults to
+    /// [`JobOrigin::Cli`]; any unknown value maps to [`JobOrigin::Automation`].
+    pub fn from_env() -> Self {
+        match std::env::var("FOLIO_ORIGIN") {
+            Ok(val) if !val.trim().is_empty() => Self::parse_safe(&val),
+            _ => Self::Cli,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for JobOrigin {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse_safe(&raw))
+    }
+}
+
+fn default_deserialized_origin() -> JobOrigin {
+    JobOrigin::Automation
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +115,8 @@ pub enum JobPhase {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LivePayload {
     Job {
+        #[serde(default = "default_deserialized_origin")]
+        origin: JobOrigin,
         tool: String,
         phase: JobPhase,
         #[serde(default)]
@@ -309,6 +376,7 @@ pub fn clean_stale_in(dir: &Path) -> usize {
 pub struct LiveWriter {
     dir: Option<PathBuf>,
     run: String,
+    origin: JobOrigin,
     progress_interval: Duration,
     last_progress: Mutex<Option<Instant>>,
 }
@@ -324,6 +392,7 @@ impl LiveWriter {
         Self {
             dir: live_dir(),
             run: generate_id(),
+            origin: JobOrigin::from_env(),
             progress_interval: DEFAULT_PROGRESS_INTERVAL,
             last_progress: Mutex::new(None),
         }
@@ -333,6 +402,7 @@ impl LiveWriter {
         Self {
             dir: Some(dir),
             run: generate_id(),
+            origin: JobOrigin::from_env(),
             progress_interval: DEFAULT_PROGRESS_INTERVAL,
             last_progress: Mutex::new(None),
         }
@@ -343,6 +413,11 @@ impl LiveWriter {
         self
     }
 
+    pub fn with_origin(mut self, origin: JobOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
     pub fn with_progress_interval(mut self, interval: Duration) -> Self {
         self.progress_interval = interval;
         self
@@ -350,6 +425,10 @@ impl LiveWriter {
 
     pub fn run_id(&self) -> &str {
         &self.run
+    }
+
+    pub fn origin(&self) -> JobOrigin {
+        self.origin
     }
 
     /// Whether at least one active live file is present.
@@ -403,6 +482,7 @@ impl LiveWriter {
             return 0;
         }
         self.emit(LivePayload::Job {
+            origin: self.origin,
             tool: tool.into(),
             phase: JobPhase::Progress,
             inputs,
@@ -415,6 +495,7 @@ impl LiveWriter {
 
     pub fn job_started(&self, tool: &str, inputs: Vec<String>, total: usize) -> usize {
         self.emit(LivePayload::Job {
+            origin: self.origin,
             tool: tool.to_string(),
             phase: JobPhase::Started,
             inputs,
@@ -446,6 +527,7 @@ impl LiveWriter {
         message: Option<String>,
     ) -> usize {
         self.emit(LivePayload::Job {
+            origin: self.origin,
             tool: tool.to_string(),
             phase: JobPhase::Done,
             inputs,
@@ -466,6 +548,7 @@ impl LiveWriter {
         message: impl Into<String>,
     ) -> usize {
         self.emit(LivePayload::Job {
+            origin: self.origin,
             tool: tool.to_string(),
             phase: JobPhase::Failed,
             inputs,
@@ -648,6 +731,7 @@ mod tests {
             run: "abc".into(),
             at: 1766400000000,
             payload: LivePayload::Job {
+                origin: JobOrigin::Cli,
                 tool: "merge".into(),
                 phase: JobPhase::Started,
                 inputs: vec![],
@@ -664,6 +748,7 @@ mod tests {
                 "run": "abc",
                 "at": 1766400000000u64,
                 "type": "job",
+                "origin": "cli",
                 "tool": "merge",
                 "phase": "started",
                 "inputs": [],
@@ -734,6 +819,40 @@ mod tests {
     }
 
     #[test]
+    fn origin_falls_back_to_automation_when_unknown_or_missing_in_json() {
+        assert_eq!(JobOrigin::parse_safe("app"), JobOrigin::App);
+        assert_eq!(JobOrigin::parse_safe("cli"), JobOrigin::Cli);
+        assert_eq!(JobOrigin::parse_safe("chat"), JobOrigin::Chat);
+        assert_eq!(JobOrigin::parse_safe("automation"), JobOrigin::Automation);
+        assert_eq!(JobOrigin::parse_safe("weird"), JobOrigin::Automation);
+        assert_eq!(JobOrigin::parse_safe(""), JobOrigin::Automation);
+
+        let unknown_origin = LiveEvent::parse_line(
+            r#"{"v":1,"run":"x","at":1,"type":"job","origin":"mystery","tool":"merge","phase":"done"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            unknown_origin.payload,
+            LivePayload::Job {
+                origin: JobOrigin::Automation,
+                ..
+            }
+        ));
+
+        let missing_origin = LiveEvent::parse_line(
+            r#"{"v":1,"run":"x","at":1,"type":"job","tool":"merge","phase":"done"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            missing_origin.payload,
+            LivePayload::Job {
+                origin: JobOrigin::Automation,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn parse_line_ignores_unknown_versions_types_and_bad_json() {
         assert!(LiveEvent::parse_line("").is_none());
         assert!(LiveEvent::parse_line("not json").is_none());
@@ -748,7 +867,6 @@ mod tests {
     #[test]
     fn live_file_creates_with_0600_cleans_stale_tails_complete_lines_and_deletes_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        // A PID that does not exist (very high PID unlikely to exist; verify first).
         let stale_pid = 4_000_000u32;
         assert!(!is_pid_alive(stale_pid));
         let stale = dir.path().join(format!("{stale_pid}-deadbeef.jsonl"));
@@ -768,14 +886,12 @@ mod tests {
                 assert_eq!(mode, 0o600);
             }
 
-            // Write an incomplete line (no trailing newline).
             {
                 let mut f = OpenOptions::new().append(true).open(&path).unwrap();
                 f.write_all(br#"{"v":1,"run":"r1","at":1,"type":"auto"#).unwrap();
             }
             assert!(live.poll_events().is_empty(), "incomplete line must wait");
 
-            // Finish the line and add a second line.
             {
                 let mut f = OpenOptions::new().append(true).open(&path).unwrap();
                 f.write_all(
@@ -802,20 +918,26 @@ mod tests {
     fn writer_appends_to_every_live_file_and_creates_nothing_when_none_open() {
         let dir = tempfile::tempdir().unwrap();
         let writer = LiveWriter::in_dir(dir.path().to_path_buf())
+            .with_origin(JobOrigin::Chat)
             .with_progress_interval(Duration::from_millis(50));
 
-        // No app open -> no file created, returns 0.
         assert_eq!(writer.emit(LivePayload::Automations), 0);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
-        // Two open apps -> both receive the event.
         let mut app1 = LiveFile::create_in(dir.path()).unwrap();
         let mut app2 = LiveFile::create_in(dir.path()).unwrap();
         assert_eq!(writer.job_started("merge", vec!["/a.pdf".into()], 2), 2);
-        assert_eq!(app1.poll_events().len(), 1);
+        let e1 = app1.poll_events();
+        assert_eq!(e1.len(), 1);
+        assert!(matches!(
+            e1[0].payload,
+            LivePayload::Job {
+                origin: JobOrigin::Chat,
+                ..
+            }
+        ));
         assert_eq!(app2.poll_events().len(), 1);
 
-        // Progress is throttled.
         assert_eq!(writer.job_progress("merge", vec![], vec![], 1, 2), 2);
         assert_eq!(writer.job_progress("merge", vec![], vec![], 2, 2), 0);
         std::thread::sleep(Duration::from_millis(60));

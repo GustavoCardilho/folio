@@ -129,7 +129,6 @@ fn run_batch(
 
     let stdout = Mutex::new(());
     let collected: Mutex<Vec<(usize, ConvertReport)>> = Mutex::new(Vec::new());
-    let outputs: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     std::thread::scope(|s| {
         for _ in 0..jobs.min(files.len()) {
@@ -149,7 +148,6 @@ fn run_batch(
                                 skipped.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                        outputs.lock().unwrap().push(abs_path_string(&r.note));
                         if !quiet_human {
                             let _lock = stdout.lock();
                             let tag = match r.status {
@@ -183,12 +181,13 @@ fn run_batch(
 
     let mut pairs = collected.into_inner().unwrap();
     pairs.sort_by_key(|(i, _)| *i);
-    let results = pairs.into_iter().map(|(_, r)| r).collect();
+    let results: Vec<ConvertReport> = pairs.into_iter().map(|(_, r)| r).collect();
+    let outputs: Vec<String> = results.iter().map(|r| abs_path_string(&r.note)).collect();
     BatchOutcome {
         written: written.into_inner(),
         skipped: skipped.into_inner(),
         failed: failed.into_inner(),
         results,
-        outputs: outputs.into_inner().unwrap(),
+        outputs,
     }
 }
