@@ -1018,3 +1018,65 @@ fn rows_below_a_header_alone_between_rules_are_found() {
     expected.extend(rows);
     assert_eq!(tables(&page(runs, rules)), [expected]);
 }
+
+#[test]
+fn a_header_of_many_lines_still_shows_its_columns() {
+    // The labels at the right come below the five lines of another one.
+    let mut runs = vec![run("Ano", 104.0, 212.0, 10.0)];
+    for (i, line) in ["PIB", "(índice:", "1995", "igual", "a 100)"].iter().enumerate() {
+        runs.push(centered(line, 170.0, 196.0 + i as f32 * 8.0));
+    }
+    runs.push(centered("Décimos de rendimento", 282.5, 204.0));
+    let xs = [225.0, 260.0, 295.0, 330.0];
+    for (i, x) in xs.iter().enumerate() {
+        runs.push(run(&format!("D{}", i + 1), *x, 230.0, 10.0));
+    }
+    for r in 0..4 {
+        let y = 248.0 + r as f32 * 14.0;
+        runs.push(run(&format!("201{r}"), 104.0, y, 10.0));
+        runs.push(centered("169,2", 170.0, y));
+        runs.extend(xs.iter().map(|x| run("286", *x, y, 10.0)));
+    }
+    let mut rules = [185.0, 235.0, 295.0].map(|y| hline(100.0, 360.0, y)).to_vec();
+    rules.push(hline(210.0, 360.0, 218.0));
+    rules.extend([135.0, 210.0].map(|x| vline(x, 185.0, 295.0)));
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0][0][2..], ["D1", "D2", "D3", "D4"].map(|d| format!("Décimos de rendimento {d}")));
+    assert_eq!(found[0][1], ["2010", "169,2", "286", "286", "286", "286"]);
+}
+
+#[test]
+fn a_value_and_its_error_around_a_row_are_one_cell() {
+    let xs = [104.0, 220.0, 300.0, 380.0];
+    let mut runs = cells(&[&["Variável", "Controle", "Tratado", "Diferença"]], &xs, 200.0, 14.0);
+    for (r, name) in ["Nota", "Renda", "Urbana"].iter().enumerate() {
+        let y = 220.0 + r as f32 * 26.0;
+        // The last row is level with the value, not between value and error.
+        let level = if r == 2 { y } else { y + 6.0 };
+        for (text, x) in [*name, "230,4", "229,3"].iter().zip(xs) {
+            runs.push(run(text, x, level, 10.0));
+        }
+        runs.push(run("1,1***", 380.0, y, 10.0));
+        runs.push(run("(10,91)", 380.0, y + 12.0, 10.0));
+    }
+    let rules = [188.0, 205.0, 290.0].map(|y| hline(100.0, 430.0, y)).to_vec();
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0].len(), 4, "{found:?}");
+    for (row, name) in found[0][1..].iter().zip(["Nota", "Renda", "Urbana"]) {
+        assert_eq!(*row, [name, "230,4", "229,3", "1,1*** (10,91)"]);
+    }
+}
+
+#[test]
+fn labels_at_the_left_of_their_groups_share_one_rule() {
+    let xs = [104.0, 220.0, 260.0, 300.0, 340.0];
+    let mut runs = cells(&[&["Setor", "2023", "", "", "2024"]], &xs, 200.0, 14.0);
+    runs.extend(cells(&[&["", "I", "II", "III", "I"]], &xs, 214.0, 14.0));
+    for (r, name) in ["PIB", "Serviços", "Consumo"].iter().enumerate() {
+        runs.extend(cells(&[&[*name, "1,2", "0,7", "0,1", "1,0"]], &xs, 232.0 + r as f32 * 14.0, 14.0));
+    }
+    let mut rules = [188.0, 219.0, 266.0].map(|y| hline(100.0, 370.0, y)).to_vec();
+    rules.push(hline(215.0, 370.0, 203.5));
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0][0], ["Setor", "2023 I", "2023 II", "2023 III", "2024 I"]);
+}

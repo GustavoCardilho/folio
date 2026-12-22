@@ -54,6 +54,8 @@ pub struct Grid<'a> {
     group_titles: bool,
     /// Smallest distance between two lines of values.
     row_pitch: Option<f32>,
+    /// Whether some row has a value and its error above and below its middle.
+    straddled: bool,
 }
 
 impl Cells {
@@ -99,6 +101,7 @@ impl<'a> Grid<'a> {
             full: Vec::new(),
             group_titles: false,
             row_pitch: None,
+            straddled: false,
         };
         grid.full = grid.full_rules();
         let bands = grid.bands();
@@ -110,6 +113,7 @@ impl<'a> Grid<'a> {
         split_joined_cells(&mut grid.lines, &grid.columns, words);
         grid.group_titles = grid.has_group_titles();
         grid.row_pitch = grid.find_row_pitch();
+        grid.straddled = (0..grid.lines.len()).any(|l| grid.is_straddled(l));
         grid
     }
 
@@ -156,7 +160,10 @@ impl<'a> Grid<'a> {
         }
 
         // The second band counts too: the first may hold only a spanning title.
-        let header: Vec<usize> = self.bands().into_iter().take(2).flatten().take(4).collect();
+        // A rule ends the first one, however many lines its labels wrap into.
+        let bands = self.bands();
+        let ruled = if bands.len() > 1 { bands[0].len() } else { 0 };
+        let header: Vec<usize> = bands.into_iter().take(2).flatten().take(ruled.max(4)).collect();
         let mut columns = Vec::new();
         for f in 0..=frames.len() {
             let x0 = if f == 0 { bbox.x0 - 5.0 } else { frames[f - 1] };
@@ -843,7 +850,16 @@ impl<'a> Grid<'a> {
             placed.iter().enumerate().any(|(j, o)| j != i && o.first <= *c && *c <= o.last)
         };
         if covered.iter().any(taken) {
-            return None;
+            // One rule under `2023` and `2024`, each at the left of its group:
+            // a group goes on until the next label. Centered labels would
+            // leave the first column under the rule free.
+            let under = |p: &&Placed| covered.contains(&p.first) && covered.contains(&p.last);
+            let labels: Vec<&Placed> = placed.iter().filter(under).collect();
+            let at = labels.iter().position(|p| std::ptr::eq(*p, &placed[i]))?;
+            let last = labels.get(at + 1).map_or(*covered.last()?, |next| next.first.saturating_sub(1));
+            let narrow = labels.iter().all(|p| p.first == p.last);
+            let from_the_left = labels[0].first == covered[0];
+            return (narrow && from_the_left).then_some((placed[i].first, last));
         }
         Some((*covered.first()?, *covered.last()?))
     }
@@ -939,7 +955,8 @@ impl<'a> Grid<'a> {
             if rest.is_empty() {
                 continue;
             }
-            let continues = label.is_empty() && previous.is_some_and(|p| self.continues(p, *l));
+            let continues = label.is_empty()
+                && previous.is_some_and(|p| self.continues(p, *l) || self.completes_row(p, *l));
             if !continues || rows.is_empty() {
                 rows.push(empty());
             }
@@ -1053,6 +1070,41 @@ impl<'a> Grid<'a> {
             })
             .collect();
         cells.windows(2).all(|w| self.wraps(w[0].1, w[1].1, column, w[1].0))
+    }
+
+    /// Whether the lines from `top` are a row with one cell of two lines, a
+    /// value over its `(error)`, and the others centered beside it.
+    fn is_straddled(&self, top: usize) -> bool {
+        let Some([value, row, error]) = self.lines.get(top..top + 3) else { return false };
+        let ([v], [e]) = (&self.place(value)[..], &self.place(error)[..]) else { return false };
+        let beside = self.place(row);
+        v.first > 0
+            && (v.first, v.last) == (e.first, e.last)
+            && is_number(&v.segment.text(self.words).replace(' ', ""))
+            && is_error(&e.segment.text(self.words))
+            && beside.len() >= 2
+            && beside[0].first == 0
+            && beside.iter().all(|p| p.last < v.first || p.first > v.last)
+            && error.baseline - value.baseline <= value.size.max(row.size) * 3.0
+    }
+
+    /// Whether `line` is of the same row as `previous` in a table that sets the
+    /// error of a value under it, inside the cell: some row has to show that by
+    /// being centered. In others the errors are rows of their own.
+    fn completes_row(&self, previous: usize, line: usize) -> bool {
+        if !self.straddled {
+            return false;
+        }
+        let starts = |l: usize| self.is_straddled(l);
+        if starts(previous) || (previous > 0 && starts(previous - 1)) {
+            return true;
+        }
+        // `PIB  36.127  7.336***` and then only `(122,1)`.
+        let [error] = &self.place(&self.lines[line])[..] else { return false };
+        let above = self.place(&self.lines[previous]);
+        error.first > 0
+            && is_error(&error.segment.text(self.words))
+            && above.iter().any(|p| (p.first, p.last) == (error.first, error.last))
     }
 
     /// Whether `line` holds the rest of the wrapped cells of `previous`.
@@ -1319,6 +1371,13 @@ fn side_by_side(segments: Vec<&Segment>, all: &[Word]) -> Cell {
         }
     }
     cell
+}
+
+/// A number in parentheses or brackets: an error or a test statistic.
+fn is_error(text: &str) -> bool {
+    let text = text.trim();
+    let inner = text.strip_prefix(['(', '[']).and_then(|t| t.strip_suffix([')', ']']));
+    inner.is_some_and(|t| is_number(&t.replace(' ', "")))
 }
 
 /// Add a line to `cell`. What follows a hyphen on the same height is no new
