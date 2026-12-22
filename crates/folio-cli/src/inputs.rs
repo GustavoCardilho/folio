@@ -1,5 +1,6 @@
 //! Expands what the user picked (files and folders) into PDFs to convert.
 
+use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,21 +73,62 @@ pub fn expand(paths: &[PathBuf]) -> Expansion {
     Expansion { pdfs, ignored }
 }
 
+/// Compares paths the way people number files: "cap 2" before "cap 10".
+pub fn natural_cmp(a: &Path, b: &Path) -> Ordering {
+    let (left, right) = (a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase());
+    let (mut x, mut y) = (left.as_str(), right.as_str());
+    loop {
+        let (Some(first), Some(second)) = (x.chars().next(), y.chars().next()) else {
+            // Equal but for case or zeros: any order, as long as it is stable.
+            return x.len().cmp(&y.len()).then_with(|| a.cmp(b));
+        };
+        let order = if first.is_ascii_digit() && second.is_ascii_digit() {
+            let (n, m) = (take_number(&mut x), take_number(&mut y));
+            n.len().cmp(&m.len()).then_with(|| n.cmp(m))
+        } else {
+            x = &x[first.len_utf8()..];
+            y = &y[second.len_utf8()..];
+            // A folder's files come before those of "folder 2".
+            let rank = |c: char| if std::path::is_separator(c) { '\0' } else { c };
+            rank(first).cmp(&rank(second))
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
+/// Takes the digits `text` starts with, without leading zeros.
+fn take_number<'a>(text: &mut &'a str) -> &'a str {
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, rest) = text.split_at(end);
+    *text = rest;
+    digits.trim_start_matches('0')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
 
     fn temp_dir(label: &str) -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "folio-inputs-{label}-{}-{}",
             std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn sorts_numbers_by_value() {
+        let sorted = ["a/cap 1.pdf", "a/Cap 2.pdf", "a/cap 010.pdf", "a/cap 10b.pdf", "a 2/x.pdf", "é.pdf"];
+        let mut paths: Vec<PathBuf> = sorted.iter().rev().map(PathBuf::from).collect();
+        paths.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(paths, sorted.map(PathBuf::from));
     }
 
     #[test]

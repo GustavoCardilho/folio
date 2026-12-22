@@ -1072,6 +1072,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "folio-cli",
+ "folio-pdf",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -1091,10 +1092,13 @@ dependencies = [
  "anyhow",
  "clap",
  "folio-core",
+ "folio-pdf",
  "folio-text",
+ "mupdf",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "toml 0.8.23",
  "ureq",
 ]
@@ -1106,6 +1110,16 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "folio-pdf"
+version = "0.2.0"
+dependencies = [
+ "mupdf",
+ "same-file",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

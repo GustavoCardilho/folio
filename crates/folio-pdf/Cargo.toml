@@ -1,0 +1,12 @@
+[package]
+name = "folio-pdf"
+description = "PDF tools for Folio: PDF in, PDF out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mupdf.workspace = true
+same-file = "1"
+tempfile = "3"
+thiserror.workspace = true
