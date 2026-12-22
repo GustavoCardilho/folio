@@ -333,6 +333,10 @@ fn join_justified(lines: &mut [TableLine], all: &[Word]) {
             .filter(|l| l.baseline != lines[i].baseline)
             .flat_map(|l| &l.segments)
             .collect();
+        // Alone between two rules, nothing tells it from a row of labels.
+        if others.is_empty() {
+            continue;
+        }
         // The ends of the line meet the sides of the column in any text.
         let inner = &lines[i].segments[1..lines[i].segments.len() - 1];
         let aligned = inner.iter().filter(|s| others.iter().any(|o| near(s, o))).count();
