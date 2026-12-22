@@ -353,7 +353,8 @@ impl FlowEngine {
         Ok(FlowDetails {
             problems: validate(&flow),
             disabled_reason: state.disabled_reason,
-            last_run: self.runs(&flow.id)?.first().map(RunBrief::from),
+            // A damaged history must not hide the flow, nor the others.
+            last_run: self.runs(&flow.id).ok().and_then(|runs| runs.first().map(RunBrief::from)),
             flow,
         })
     }

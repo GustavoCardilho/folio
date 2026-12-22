@@ -602,3 +602,16 @@ fn events_and_errors_have_the_shape_the_pages_read() {
     assert_eq!(decide["outputs"]["fallback_id"], "unknown");
     assert!(commands::flow_templates().iter().all(|t| t.flow.id.is_empty()));
 }
+
+#[test]
+fn a_damaged_history_does_not_hide_the_flows() {
+    let bench = Bench::new("");
+    let step = |id: &'static str| [("t", "trigger.manual", json!({})), (id, "output.notify", json!({ "message": "oi" }))];
+    let broken = bench.flow(&step("n"), "t>n");
+    let fine = bench.flow(&step("m"), "t>m");
+    let runs = bench.dir.join("cfg/flow-runs");
+    fs::create_dir_all(&runs).unwrap();
+    fs::write(runs.join(format!("{broken}.json")), "{ not json").unwrap();
+    let listed: Vec<String> = bench.engine.list().unwrap().into_iter().map(|f| f.flow.id).collect();
+    assert_eq!(listed, [broken, fine]);
+}
