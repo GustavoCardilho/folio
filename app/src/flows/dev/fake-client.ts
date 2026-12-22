@@ -1,19 +1,21 @@
-import type { FlowCommandError, FlowsClient } from "../client";
+import type { FlowCommandError } from "../api";
+import type { FlowsClient } from "../client";
 import { choicesOf, indexCatalogue, incomingKinds, outputPorts, readingOrder, uniqueId } from "../graph";
-import { applyNotice, type RunMap } from "../runs";
+import { applyEvent, type RunMap } from "../runs";
 import type {
   Flow,
   FlowDetails,
   FlowNode,
-  FlowNotice,
+  FlowEvent,
   FlowTemplate,
   ItemSummary,
-  PauseAnswer,
+  FlowAnswer,
   StepSpec,
-  StoredRun,
-  ValidationProblem,
+  FlowRun,
+  FlowProblem,
   WaitingRun,
 } from "../types";
+import { VARIABLE_WORDS } from "../wording";
 import catalogueJson from "./catalogue.json";
 import templatesJson from "./templates.json";
 
@@ -24,14 +26,14 @@ import templatesJson from "./templates.json";
 const steps = catalogueJson as unknown as StepSpec[];
 const catalogue = indexCatalogue(steps);
 
-function fail(code: string, problems?: ValidationProblem[]): never {
+function fail(code: string, problems?: FlowProblem[]): never {
   const error: FlowCommandError = { code, detail: null, problems };
   throw error;
 }
 
 /** Only the problems people meet most; the real ones come from Rust. */
-export function fakeValidate(flow: Flow): ValidationProblem[] {
-  const problems: ValidationProblem[] = [];
+export function fakeValidate(flow: Flow): FlowProblem[] {
+  const problems: FlowProblem[] = [];
   const triggers = flow.nodes.filter((n) => catalogue.get(n.kind)?.group === "trigger");
   if (triggers.length === 0) problems.push({ code: "missing_trigger", field: "nodes" });
   for (const extra of triggers.slice(1)) problems.push({ code: "multiple_triggers", nodeId: extra.id });
@@ -96,16 +98,16 @@ export function bigFlow(count = 60): Flow {
 export function createFakeClient(speed = 700): FlowsClient {
   const templates = templatesJson as unknown as FlowTemplate[];
   const flows = new Map<string, Flow>();
-  const history = new Map<string, StoredRun[]>();
-  const handlers = new Set<(notice: FlowNotice) => void>();
-  const pauses = new Map<string, { run: WaitingRun; resolve: (answer: PauseAnswer | null) => void }>();
+  const history = new Map<string, FlowRun[]>();
+  const handlers = new Set<(event: FlowEvent) => void>();
+  const pauses = new Map<string, { run: WaitingRun; resolve: (answer: FlowAnswer | null) => void }>();
   const cancelled = new Set<string>();
   let live: RunMap = {};
   let seq = 0;
 
-  const emit = (notice: FlowNotice) => {
-    live = applyNotice(live, notice);
-    for (const handler of [...handlers]) handler(notice);
+  const emit = (event: FlowEvent) => {
+    live = applyEvent(live, event);
+    for (const handler of [...handlers]) handler(event);
   };
   const changed = (id: string, change: "added" | "saved" | "enabled" | "disabled" | "removed") =>
     emit({ type: "flows_changed", flow_id: id, change, created_by: flows.get(id)?.createdBy ?? null, own: true });
@@ -130,15 +132,15 @@ export function createFakeClient(speed = 700): FlowsClient {
   const need = (id: string) => flows.get(id) ?? fail("not_found");
   const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-  const asked = typeof location === "undefined" ? "" : (new URLSearchParams(location.search).get("flows") ?? "");
-  if (asked !== "empty") {
+  const wanted = typeof location === "undefined" ? "" : (new URLSearchParams(location.search).get("flows") ?? "");
+  if (wanted !== "empty") {
     for (const [i, slug] of ["downloads-triage", "prepare-for-sharing", "split-large-pdfs"].entries()) {
       const flow = structuredClone(templates.find((t) => t.slug === slug)!.flow);
       flow.id = `exemplo-${i + 1}`;
       flow.enabled = i === 0;
       flows.set(flow.id, flow);
     }
-    if (asked === "big") flows.set("grande", bigFlow());
+    if (wanted === "big") flows.set("grande", bigFlow());
   }
 
   async function play(flow: Flow, runId: string, files: string[], test: boolean) {
@@ -173,14 +175,14 @@ export function createFakeClient(speed = 700): FlowsClient {
           node.kind === "logic.approval"
             ? ({ kind: "approval", pause_id: `p${(seq += 1)}`, ...step, message: String(node.params.message ?? "").replace("{{count}}", String(inputs.length)), items: inputs } as const)
             : ({ kind: "password", pause_id: `p${(seq += 1)}`, ...step, password_kind: spec.requiresPassword!, file } as const);
-        const { kind: _, ...notice } = request;
+        const { kind: _, ...asked } = request;
         const run = { flowId: flow.id, flowName: flow.name, test, request };
-        const answer = await new Promise<PauseAnswer | null>((resolve) => {
+        const answer = await new Promise<FlowAnswer | null>((resolve) => {
           pauses.set(request.pause_id, { run, resolve });
           emit(
             request.kind === "approval"
-              ? ({ type: "step_needs_approval", ...notice } as FlowNotice)
-              : ({ type: "step_needs_password", ...notice } as FlowNotice),
+              ? ({ type: "step_needs_approval", ...asked } as FlowEvent)
+              : ({ type: "step_needs_password", ...asked } as FlowEvent),
           );
         });
         pauses.delete(request.pause_id);
@@ -211,7 +213,7 @@ export function createFakeClient(speed = 700): FlowsClient {
       });
       if (node.kind.startsWith("output.save")) saved.push(...inputs.map((item) => `/home/ana/Folio/${item.name}`));
       if (node.kind === "output.notify") {
-        emit({ type: "notify", ...step, flow_id: flow.id, message: `Terminei: ${inputs.length} arquivo(s).`, tone: String(node.params.tone ?? "success") });
+        emit({ type: "notify", ...step, flow_id: flow.id, message: `Terminei: ${inputs.length} arquivo(s).`, tone: "success" });
       }
       emit({ type: "step_done", ...step, inputs, outputs, error_count: 0 });
       for (const [port, items] of Object.entries(outputs)) out.set(`${node.id}:${port}`, items);
@@ -219,7 +221,7 @@ export function createFakeClient(speed = 700): FlowsClient {
     const status = cancelled.has(runId) ? "cancelled" : failed ? "failed" : "succeeded";
     emit({ type: "run_finished", ...base, flow_id: flow.id, status, at_ms: Date.now(), saved_files: saved, error: failed });
     if (!test) {
-      const run: StoredRun = { ...live[runId].record, trigger: { kind: "manual", files }, answers: {} };
+      const run: FlowRun = { ...live[runId].record, trigger: { kind: "manual", files }, answers: {} };
       history.set(flow.id, [run, ...(history.get(flow.id) ?? [])].slice(0, 20));
     }
   }
@@ -234,7 +236,7 @@ export function createFakeClient(speed = 700): FlowsClient {
   };
 
   return {
-    catalogue: async () => steps,
+    catalogue: async () => ({ steps, variables: Object.keys(VARIABLE_WORDS) }),
     templates: async () => templates.map((t) => ({ slug: t.slug, flow: { ...structuredClone(t.flow), id: "" } })),
     list: async () => [...flows.values()].map(details),
     get: async (id) => details(need(id)),
@@ -266,8 +268,8 @@ export function createFakeClient(speed = 700): FlowsClient {
       changed(id, enabled ? "enabled" : "disabled");
       return details(need(id));
     },
-    run: async (id, files) => launch(id, files, false),
-    test: async (id, files) => ({ runId: launch(id, files, true), folder: "/tmp/folio-flow-test" }),
+    run: async (id, files = []) => launch(id, files, false),
+    test: async (id, files = []) => ({ runId: launch(id, files, true), folder: "/tmp/folio-flow-test" }),
     openTestFolder: async () => {},
     cancel: async (runId) => {
       cancelled.add(runId);
@@ -283,11 +285,11 @@ export function createFakeClient(speed = 700): FlowsClient {
     runs: async (id) => [
       ...Object.values(live)
         .filter((v) => v.record.flowId === id && !v.test && !v.record.finishedAtMs)
-        .map((v) => ({ ...v.record, trigger: { kind: "manual", files: [] }, answers: {} })),
+        .map((v) => ({ ...v.record, trigger: { kind: "manual" as const, files: [] }, answers: {} })),
       ...(history.get(id) ?? []),
     ],
     setDefaultAgent: async () => {},
-    onNotice: async (handler) => {
+    onEvent: async (handler) => {
       handlers.add(handler);
       return () => handlers.delete(handler);
     },

@@ -6,7 +6,7 @@ import {
   type FlowEdge,
   type FlowNode,
   type ItemKind,
-  type OutputKind,
+  type OutputProduces,
   type Params,
   type Position,
   type StepSpec,
@@ -43,8 +43,8 @@ export function choicesOf(params: Params, param = "choices"): Choice[] {
   const raw = params[param];
   if (!Array.isArray(raw)) return [];
   return raw.filter(
-    (entry): entry is Choice =>
-      typeof entry === "object" && entry !== null && typeof entry.id === "string" && typeof entry.label === "string",
+    (entry: Partial<Choice> | null): entry is Choice =>
+      typeof entry === "object" && typeof entry?.id === "string" && typeof entry.label === "string",
   );
 }
 
@@ -63,7 +63,7 @@ export function outputPorts(catalogue: Catalogue, node: FlowNode, incoming: read
   const spec = catalogue.get(node.kind);
   if (!spec) return [];
   const through = incoming.length > 0 ? [...incoming] : ALL_KINDS;
-  const kinds = (produces: OutputKind) => (produces.kind === "fixed" ? produces.types : through);
+  const kinds = (produces: OutputProduces) => (produces.kind === "fixed" ? produces.types : through);
   const ports: Port[] = [];
   const { outputs } = spec;
   if (outputs.mode === "fixed") {
@@ -218,7 +218,7 @@ export function newNode(spec: StepSpec, id: string, position: Position): FlowNod
   const params: Params = {};
   for (const param of spec.params) {
     if (param.default === null) continue;
-    params[param.name] = Array.isArray(param.default) ? [] : param.default;
+    params[param.name] = structuredClone(param.default);
   }
   // A question needs two answers at least; empty ones ask to be filled in.
   if (spec.outputs.mode === "dynamic_choices") {
@@ -368,7 +368,7 @@ export function patchStep(flow: Flow, id: string, patch: NodePatch): Flow {
   return { ...flow, nodes, edges };
 }
 
-export function setParam(catalogue: Catalogue, flow: Flow, id: string, name: string, value: Params[string]): Flow {
+export function setParam(catalogue: Catalogue, flow: Flow, id: string, name: string, value: unknown): Flow {
   const node = flow.nodes.find((n) => n.id === id);
   if (!node) return flow;
   const params = { ...node.params };
@@ -444,9 +444,7 @@ function renameSteps(params: Params, renamed: ReadonlyMap<string, string>): Para
         ? value.replace(/\{\{step\.([\w-]+)\}\}/g, (whole, id: string) =>
             renamed.has(id) ? `{{step.${renamed.get(id)}}}` : whole,
           )
-        : Array.isArray(value)
-          ? ([...value] as typeof value)
-          : value,
+        : structuredClone(value),
     ]),
   );
 }

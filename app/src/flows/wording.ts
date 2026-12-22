@@ -104,7 +104,9 @@ const list = (params: Params, name: string): string[] => {
 const labels = (params: Params, name: string): string[] => {
   const value = params[name];
   if (!Array.isArray(value)) return [];
-  return value.flatMap((v) => (typeof v === "object" && v !== null && v.label.trim() ? [v.label.trim()] : []));
+  return value.flatMap((v: { label?: unknown } | null) =>
+    typeof v?.label === "string" && v.label.trim() ? [v.label.trim()] : [],
+  );
 };
 const short = (value: string, max = 90): string => {
   const line = value.replace(/\s+/g, " ").trim();

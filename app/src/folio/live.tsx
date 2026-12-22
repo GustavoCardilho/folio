@@ -51,7 +51,7 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { openDocument, chatAlone } = usePanel();
-  const { openTool, hasUnsavedWork } = useNavigation();
+  const { navigate, openTool, hasUnsavedWork } = useNavigation();
   const { openNote, refreshLibrary } = useReader();
   const { openPdfInReader, refreshRecentFromPath } = usePdfReader();
   const { syncExternalConvert } = useConverter();
@@ -129,6 +129,18 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
+        if (event.tool === "flows") {
+          if (!hasUnsavedWork()) navigate("flows");
+          else {
+            say({
+              tone: "info",
+              pageOffer: true,
+              text: "Quer ver seus fluxos?",
+              actions: [{ label: "Abrir Fluxos", onSelect: () => navigate("flows") }],
+            });
+          }
+          return;
+        }
         const tool = findTool(event.tool);
         if (!tool) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
@@ -181,6 +193,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       executeShow,
       hasUnsavedWork,
       isRunning,
+      navigate,
       playSound,
       recordChatJobOutputs,
       refreshLibrary,

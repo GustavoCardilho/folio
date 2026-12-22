@@ -1,6 +1,6 @@
 import type {
   FlowEdge,
-  FlowNotice,
+  FlowEvent,
   ItemSummary,
   RunRecord,
   RunStatus,
@@ -64,58 +64,58 @@ function withCopies(items: ItemSummary[], saved: Record<string, string>): ItemSu
   return items.map((item) => (item.file && saved[item.file] ? { ...item, file: saved[item.file] } : item));
 }
 
-export function applyNotice(runs: RunMap, notice: FlowNotice, now = Date.now()): RunMap {
-  if (notice.type === "run_queued") {
-    const view = newView(notice.run_id, notice.flow_id, now);
-    return { ...runs, [notice.run_id]: { ...view, name: notice.name, test: notice.test, queued: true } };
+export function applyEvent(runs: RunMap, event: FlowEvent, now = Date.now()): RunMap {
+  if (event.type === "run_queued") {
+    const view = newView(event.run_id, event.flow_id, now);
+    return { ...runs, [event.run_id]: { ...view, name: event.name, test: event.test, queued: true } };
   }
-  if (notice.type === "run_dropped") {
-    const { [notice.run_id]: gone, ...rest } = runs;
+  if (event.type === "run_dropped") {
+    const { [event.run_id]: gone, ...rest } = runs;
     return gone ? rest : runs;
   }
-  if (notice.type === "run_started") {
-    const known = runs[notice.run_id] ?? newView(notice.run_id, notice.flow_id, notice.at_ms);
+  if (event.type === "run_started") {
+    const known = runs[event.run_id] ?? newView(event.run_id, event.flow_id, event.at_ms);
     return {
       ...runs,
-      [notice.run_id]: { ...known, queued: false, record: { ...known.record, startedAtMs: notice.at_ms } },
+      [event.run_id]: { ...known, queued: false, record: { ...known.record, startedAtMs: event.at_ms } },
     };
   }
-  if (!("run_id" in notice)) return runs;
-  const view = runs[notice.run_id];
+  if (!("run_id" in event)) return runs;
+  const view = runs[event.run_id];
   // The page opened in the middle of this run: `flow_runs` tells about it.
   if (!view) return runs;
-  const next = applyToRun(view, notice);
-  return next === view ? runs : { ...runs, [notice.run_id]: next };
+  const next = applyToRun(view, event);
+  return next === view ? runs : { ...runs, [event.run_id]: next };
 }
 
-function applyToRun(view: RunView, notice: FlowNotice): RunView {
-  switch (notice.type) {
+function applyToRun(view: RunView, event: FlowEvent): RunView {
+  switch (event.type) {
     case "step_waiting":
-      return patchStepRecord(view, notice.node_id, { status: "waiting" });
+      return patchStepRecord(view, event.node_id, { status: "waiting" });
     case "step_running": {
-      const { done, total } = notice;
-      const next = patchStepRecord(view, notice.node_id, { status: "running" });
-      return { ...next, progress: { ...view.progress, [notice.node_id]: { done, total } } };
+      const { done, total } = event;
+      const next = patchStepRecord(view, event.node_id, { status: "running" });
+      return { ...next, progress: { ...view.progress, [event.node_id]: { done, total } } };
     }
     case "step_needs_approval":
-      return patchStepRecord(view, notice.node_id, { status: "needs_approval", inputs: notice.items });
+      return patchStepRecord(view, event.node_id, { status: "needs_approval", inputs: event.items });
     case "step_needs_password":
-      return patchStepRecord(view, notice.node_id, { status: "needs_password" });
+      return patchStepRecord(view, event.node_id, { status: "needs_password" });
     case "step_done": {
-      const saved = notice.saved ?? {};
-      return patchStepRecord(view, notice.node_id, {
+      const saved = event.saved ?? {};
+      return patchStepRecord(view, event.node_id, {
         status: "done",
-        inputs: withCopies(notice.inputs, saved),
+        inputs: withCopies(event.inputs, saved),
         outputs: Object.fromEntries(
-          Object.entries(notice.outputs).map(([port, items]) => [port, withCopies(items, saved)]),
+          Object.entries(event.outputs).map(([port, items]) => [port, withCopies(items, saved)]),
         ),
-        errorCount: notice.error_count,
+        errorCount: event.error_count,
       });
     }
     case "step_skipped":
-      return patchStepRecord(view, notice.node_id, { status: "skipped" });
+      return patchStepRecord(view, event.node_id, { status: "skipped" });
     case "step_failed":
-      return patchStepRecord(view, notice.node_id, { status: "failed", error: notice.error });
+      return patchStepRecord(view, event.node_id, { status: "failed", error: event.error });
     case "run_finished": {
       const steps = Object.fromEntries(
         Object.entries(view.record.steps).map(([id, step]) => [
@@ -131,10 +131,10 @@ function applyToRun(view: RunView, notice: FlowNotice): RunView {
         record: {
           ...view.record,
           steps,
-          status: notice.status,
-          finishedAtMs: notice.at_ms,
-          savedFiles: notice.saved_files,
-          error: notice.error ?? undefined,
+          status: event.status,
+          finishedAtMs: event.at_ms,
+          savedFiles: event.saved_files,
+          error: event.error ?? undefined,
         },
       };
     }
@@ -177,27 +177,27 @@ export function changedSince(record: RunRecord, nodeIds: readonly string[]): boo
   return Object.keys(record.steps).some((id) => !now.has(id));
 }
 
-export function waitingFrom(notice: FlowNotice, runs: RunMap): WaitingRun | null {
-  if (notice.type !== "step_needs_approval" && notice.type !== "step_needs_password") return null;
-  const view = runs[notice.run_id];
+export function waitingFrom(event: FlowEvent, runs: RunMap): WaitingRun | null {
+  if (event.type !== "step_needs_approval" && event.type !== "step_needs_password") return null;
+  const view = runs[event.run_id];
   if (!view) return null;
-  const { run_id, node_id, pause_id } = notice;
+  const { run_id, node_id, pause_id } = event;
   const base = { flowId: view.record.flowId, flowName: view.name, test: view.test };
-  return notice.type === "step_needs_approval"
-    ? { ...base, request: { kind: "approval", run_id, node_id, pause_id, message: notice.message, items: notice.items } }
+  return event.type === "step_needs_approval"
+    ? { ...base, request: { kind: "approval", run_id, node_id, pause_id, message: event.message, items: event.items } }
     : {
         ...base,
-        request: { kind: "password", run_id, node_id, pause_id, password_kind: notice.password_kind, file: notice.file },
+        request: { kind: "password", run_id, node_id, pause_id, password_kind: event.password_kind, file: event.file },
       };
 }
 
 /** A pause is over as soon as its step says anything else. */
-export function settleWaiting(waiting: WaitingRun[], notice: FlowNotice): WaitingRun[] {
-  if (!("run_id" in notice)) return waiting;
+export function settleWaiting(waiting: WaitingRun[], event: FlowEvent): WaitingRun[] {
+  if (!("run_id" in event)) return waiting;
   const next = waiting.filter(({ request }) => {
-    if (request.run_id !== notice.run_id) return true;
-    if (notice.type === "run_finished" || notice.type === "run_dropped") return false;
-    return !("node_id" in notice && notice.node_id === request.node_id);
+    if (request.run_id !== event.run_id) return true;
+    if (event.type === "run_finished" || event.type === "run_dropped") return false;
+    return !("node_id" in event && event.node_id === request.node_id);
   });
   return next.length === waiting.length ? waiting : next;
 }

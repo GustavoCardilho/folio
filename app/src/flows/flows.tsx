@@ -16,15 +16,14 @@ import { usePanel } from "@/panel/panel";
 import { usePreferences } from "@/settings/preferences";
 import { errorDetail, errorText, flowsClient, type FlowsClient } from "./client";
 import { indexCatalogue, type Catalogue } from "./graph";
-import { applyNotice, forgetOld, settleWaiting, viewOfRecord, waitingFrom, type RunMap } from "./runs";
+import { applyEvent, forgetOld, settleWaiting, viewOfRecord, waitingFrom, type RunMap } from "./runs";
 import type {
   Flow,
   FlowDetails,
-  FlowNotice,
+  FlowEvent,
   FlowTemplate,
-  PauseAnswer,
-  StoredRun,
-  TestRun,
+  FlowAnswer,
+  FlowRun,
   WaitingRun,
 } from "./types";
 
@@ -40,14 +39,14 @@ interface FlowsValue {
   setEnabled: (id: string, enabled: boolean) => Promise<FlowDetails | null>;
   remove: (id: string) => Promise<boolean>;
   run: (id: string, files: string[]) => Promise<string | null>;
-  test: (id: string, files: string[]) => Promise<TestRun | null>;
+  test: (id: string, files: string[]) => Promise<{ runId: string; folder: string } | null>;
   cancel: (runId: string) => void;
   /** Rejects, so the form can say why and keep the question open. */
-  answer: (runId: string, pauseId: string, answer: PauseAnswer) => Promise<void>;
+  answer: (runId: string, pauseId: string, answer: FlowAnswer) => Promise<void>;
   /** Show a run that started before this page did. */
-  adoptRuns: (runs: StoredRun[]) => void;
-  /** Hear every notice as it arrives; returns how to stop. */
-  listen: (handler: (notice: FlowNotice) => void) => () => void;
+  adoptRuns: (runs: FlowRun[]) => void;
+  /** Hear every event as it arrives; returns how to stop. */
+  listen: (handler: (event: FlowEvent) => void) => () => void;
   withClient: <T>(ask: (client: FlowsClient) => Promise<T>) => Promise<T>;
 }
 
@@ -82,7 +81,7 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [live, setLive] = useState<RunsValue>({ runs: {}, waiting: [] });
 
-  // Notices come faster than React draws: the ref is the truth, state its picture.
+  // Events come faster than React draws: the ref is the truth, state its picture.
   const liveRef = useRef(live);
   const frame = useRef<number | null>(null);
   const commit = useCallback((next: RunsValue) => {
@@ -95,7 +94,7 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
   }, []);
   const viewRef = useRef(view);
   viewRef.current = view;
-  const listeners = useRef(new Set<(notice: FlowNotice) => void>());
+  const listeners = useRef(new Set<(event: FlowEvent) => void>());
   /** Runs that already said something for themselves. */
   const spoke = useRef(new Set<string>());
 
@@ -117,14 +116,14 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
     }
   }, [withClient]);
 
-  const handleNotice = useCallback(
-    (notice: FlowNotice) => {
-      const runs = forgetOld(applyNotice(liveRef.current.runs, notice));
-      let waiting = settleWaiting(liveRef.current.waiting, notice);
-      const asks = waitingFrom(notice, runs);
+  const handleEvent = useCallback(
+    (event: FlowEvent) => {
+      const runs = forgetOld(applyEvent(liveRef.current.runs, event));
+      let waiting = settleWaiting(liveRef.current.waiting, event);
+      const asks = waitingFrom(event, runs);
       if (asks) waiting = [...waiting, asks];
       commit({ runs, waiting });
-      for (const listener of [...listeners.current]) listener(notice);
+      for (const listener of [...listeners.current]) listener(event);
 
       const watching = (flowId: string) => viewRef.current === flowView(flowId);
       const open = (flowId: string, label: string) => ({ label, onSelect: () => navigate(flowView(flowId)) });
@@ -138,11 +137,11 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
           actions: [{ label: "Responder", onSelect: () => navigate("flows") }],
         });
       }
-      switch (notice.type) {
+      switch (event.type) {
         case "flows_changed": {
           void reload();
-          if (notice.change !== "added" || notice.created_by !== "chat" || !notice.flow_id || notice.own) break;
-          const id = notice.flow_id;
+          if (event.change !== "added" || event.created_by !== "chat" || !event.flow_id || event.own) break;
+          const id = event.flow_id;
           if (hasUnsavedWork()) {
             say({
               tone: "success",
@@ -158,44 +157,44 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
           void reload();
           say({
             tone: "warning",
-            text: `Desliguei o fluxo ${notice.name}: ele ${DISABLED_WORDS[notice.reason]}.`,
-            actions: [open(notice.flow_id, "Ver o fluxo")],
+            text: `Desliguei o fluxo ${event.name}: ele ${DISABLED_WORDS[event.reason]}.`,
+            actions: [open(event.flow_id, "Ver o fluxo")],
           });
           break;
         case "run_refused":
-          say({ tone: "error", text: errorText({ code: notice.code }), actions: [open(notice.flow_id, "Ver o fluxo")] });
+          say({ tone: "error", text: errorText({ code: event.code }), actions: [open(event.flow_id, "Ver o fluxo")] });
           break;
         case "notify": {
-          spoke.current.add(notice.run_id);
+          spoke.current.add(event.run_id);
           const tones: readonly string[] = ["info", "success", "celebrate", "warning"];
-          say({ tone: tones.includes(notice.tone) ? (notice.tone as FolioTone) : "info", text: notice.message });
+          say({ tone: tones.includes(event.tone) ? (event.tone as FolioTone) : "info", text: event.message });
           break;
         }
         case "open_panel": {
-          const kind = documentKindForPath(notice.path);
-          if (kind) openDocument({ kind, path: notice.path, ...(kind === "pdf" && notice.page ? { page: notice.page } : {}) });
+          const kind = documentKindForPath(event.path);
+          if (kind) openDocument({ kind, path: event.path, ...(kind === "pdf" && event.page ? { page: event.page } : {}) });
           break;
         }
         case "run_finished": {
-          const run = runs[notice.run_id];
-          const quiet = spoke.current.delete(notice.run_id) || watching(notice.flow_id);
+          const run = runs[event.run_id];
+          const quiet = spoke.current.delete(event.run_id) || watching(event.flow_id);
           void reload();
-          if (run?.test || notice.status === "cancelled" || notice.status === "interrupted") break;
+          if (run?.test || event.status === "cancelled" || event.status === "interrupted") break;
           const name = run?.name ? ` ${run.name}` : "";
-          if (notice.status !== "succeeded") {
-            if (watching(notice.flow_id)) break;
+          if (event.status !== "succeeded") {
+            if (watching(event.flow_id)) break;
             say({
               tone: "error",
               text: `O fluxo${name} não terminou.`,
-              detail: notice.error ?? undefined,
-              actions: [open(notice.flow_id, "Ver o que houve")],
+              detail: event.error ?? undefined,
+              actions: [open(event.flow_id, "Ver o que houve")],
             });
           } else if (!quiet) {
-            const files = notice.saved_files.length;
+            const files = event.saved_files.length;
             say({
               tone: "success",
               text: `O fluxo${name} terminou${files > 0 ? `: ${count(files, "arquivo salvo", "arquivos salvos")}` : ""}. ✨`,
-              actions: [open(notice.flow_id, "Ver")],
+              actions: [open(event.flow_id, "Ver")],
             });
           }
           break;
@@ -204,19 +203,19 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
     },
     [commit, hasUnsavedWork, navigate, openDocument, reload, say],
   );
-  const handleRef = useRef(handleNotice);
-  handleRef.current = handleNotice;
+  const handleRef = useRef(handleEvent);
+  handleRef.current = handleEvent;
 
   useEffect(() => {
     let stop: (() => void) | undefined;
     let gone = false;
     void withClient(async (client) => {
-      const unlisten = await client.onNotice((notice) => handleRef.current(notice));
+      const unlisten = await client.onEvent((event) => handleRef.current(event));
       if (gone) return unlisten();
       stop = unlisten;
       const [steps, ready, waiting] = await Promise.all([client.catalogue(), client.templates(), client.waiting()]);
       if (gone) return;
-      setCatalogue(indexCatalogue(steps));
+      setCatalogue(indexCatalogue(steps.steps));
       setTemplates(ready);
       const known = new Set(liveRef.current.waiting.map((w) => w.request.pause_id));
       commit({

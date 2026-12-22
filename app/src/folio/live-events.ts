@@ -40,18 +40,10 @@ export interface LiveShowEvent {
   files: string[];
 }
 
-export interface LiveAutomationsEvent {
-  v: number;
-  run: string;
-  at: number;
-  type: "automations";
-}
-
 export type LiveEvent =
   | LiveJobEvent
   | LiveOpenEvent
-  | LiveShowEvent
-  | LiveAutomationsEvent;
+  | LiveShowEvent;
 
 export interface LiveJobState {
   run: string;
