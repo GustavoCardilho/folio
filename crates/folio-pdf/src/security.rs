@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 
 use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
 
-use crate::copy;
 use crate::error::ToolError;
 use crate::forms;
 use crate::io;
@@ -115,7 +114,7 @@ fn run_protect(
     stop_if(cancel)?;
     let temporary = io::temporary_file(&target, output, "protect").map_err(ToolError::from_io)?;
 
-    pad_empty_page_streams(&source.doc, pages);
+    pad_empty_streams(&source.doc);
     let options = aes256_options(new_password)?;
     io::save_with_options(&source.doc, &temporary, options)
         .map_err(|err| ToolError::write_failed(output, err))?;
@@ -253,7 +252,7 @@ pub(crate) fn save_preserving_protection(
 ) -> Result<(), ToolError> {
     match reencrypt_password {
         Some(pw) => {
-            pad_empty_page_streams(doc, expected_pages);
+            pad_empty_streams(doc);
             let options = aes256_options(pw)?;
             io::save_with_options(doc, temporary, options)
                 .map_err(|err| ToolError::write_failed(output, err))?;
@@ -265,25 +264,19 @@ pub(crate) fn save_preserving_protection(
 
 /// Workaround for an upstream MuPDF AES-256 bug: `pdf_encrypted_len` returns 32
 /// for a 0-byte stream while `pdf_encrypt_data` writes 0 bytes, leaving a
-/// corrupted `/Length 32` empty stream. Padding 0-byte page content streams
-/// with a single space keeps them a valid PDF no-op of non-zero length.
-fn pad_empty_page_streams(doc: &PdfDocument, pages: u32) {
-    let Ok(count) = i32::try_from(pages) else { return };
-    for idx in 0..count {
-        let Ok(page) = doc.find_page(idx) else { continue };
-        let Ok(Some(contents)) = copy::get(&page, "Contents") else { continue };
-        let mut streams = if contents.is_array().unwrap_or(false) {
-            copy::items(&contents).unwrap_or_default()
-        } else {
-            vec![contents]
-        };
-        for stream in &mut streams {
-            if stream.is_indirect().unwrap_or(false)
-                && stream.is_stream().unwrap_or(false)
-                && stream.read_raw_stream().is_ok_and(|raw| raw.is_empty())
-            {
-                let _ = stream.write_stream_string(" ");
-            }
+/// corrupted `/Length 32` empty stream. A single space is as empty to a page or
+/// a drawing, and has a length that is written right.
+fn pad_empty_streams(doc: &PdfDocument) {
+    let count = doc.count_objects().ok().and_then(|count| i32::try_from(count).ok()).unwrap_or(0);
+    for num in 1..count {
+        let Ok(mut object) = doc.new_indirect(num, 0) else { continue };
+        if !object.is_stream().unwrap_or(false) {
+            continue;
+        }
+        // Reading only those that say they are empty keeps big files fast.
+        let length = object.get_dict("Length").ok().flatten().and_then(|length| length.as_int().ok());
+        if length.unwrap_or(0) <= 0 && object.read_raw_stream().is_ok_and(|raw| raw.is_empty()) {
+            let _ = object.write_stream_string(" ");
         }
     }
 }

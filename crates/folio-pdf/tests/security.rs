@@ -406,3 +406,40 @@ fn info_reports_restricted_with_owner_password_and_hides_encrypted_metadata() {
         Err(ToolError::WrongPassword(_))
     ));
 }
+
+#[test]
+fn empty_streams_outside_pages_stay_whole_when_protected() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("form.pdf");
+    let output = dir.path().join("locked.pdf");
+    // An unchecked box usually looks like this: an empty drawing.
+    let mut doc = PdfDocument::new();
+    doc.new_page((200.0, 200.0)).unwrap();
+    let mut look = doc.new_dict().unwrap();
+    look.dict_put("Type", mupdf::pdf::PdfObject::new_name("XObject").unwrap()).unwrap();
+    let empty = mupdf::Buffer::from_bytes(b"").unwrap();
+    let look = doc.add_stream(&empty, Some(&look), false).unwrap();
+    doc.catalog().unwrap().dict_put("Look", look).unwrap();
+    doc.save(input.to_str().unwrap()).unwrap();
+
+    protect(&input, None, "segredo", &output, false, &AtomicBool::new(false)).unwrap();
+
+    // The declared length of every stream leads to its `endstream`.
+    let data = fs::read(&output).unwrap();
+    let find = |from: usize, needle: &[u8]| {
+        data[from..].windows(needle.len()).position(|w| w == needle).map(|at| from + at)
+    };
+    let mut at = 0;
+    let mut streams = 0;
+    while let Some(start) = find(at, b"stream\n") {
+        let dict_start = data[..start].windows(4).rposition(|w| w == b" obj").unwrap();
+        let dict = String::from_utf8_lossy(&data[dict_start..start]).into_owned();
+        let length: usize = dict.split("/Length ").nth(1).unwrap()
+            .chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+        let end = start + b"stream\n".len() + length;
+        assert!(data[end..].starts_with(b"\nendstream") || data[end..].starts_with(b"endstream"), "{dict}");
+        streams += 1;
+        at = find(end, b"endstream").unwrap() + b"endstream".len();
+    }
+    assert!(streams >= 1);
+}
