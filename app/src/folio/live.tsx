@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { FLOWS_PAGE_READY, openFlowsPage } from "@/agents/flows-link";
 import { useNavigation } from "@/app/navigation";
 import { usePanel } from "@/panel/panel";
 import { useReader } from "@/tools/markdown-reader/reader";
@@ -26,6 +27,7 @@ import {
   resolveLiveAction,
   settleChatJobs,
   shouldRefreshFromLiveEvent,
+  systemPageForShow,
   type LiveEvent,
   type LiveJobState,
   type LiveOpenEvent,
@@ -51,7 +53,7 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { openDocument, chatAlone } = usePanel();
-  const { openTool, hasUnsavedWork } = useNavigation();
+  const { navigate, openTool, hasUnsavedWork } = useNavigation();
   const { openNote, refreshLibrary } = useReader();
   const { openPdfInReader, refreshRecentFromPath } = usePdfReader();
   const { syncExternalConvert } = useConverter();
@@ -87,6 +89,15 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
 
   const executeShow = useCallback(
     (event: LiveShowEvent) => {
+      const page = systemPageForShow(event.tool);
+      if (page === "triggers") {
+        navigate("agents:triggers");
+        return;
+      }
+      if (page === "flows") {
+        openFlowsPage(navigate);
+        return;
+      }
       if (event.tool === "markdown-reader" && event.files[0]) {
         openNote(event.files[0]);
         return;
@@ -99,7 +110,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       if (!tool) return;
       openTool(tool.id, event.files);
     },
-    [openNote, openPdfInReader, openTool],
+    [navigate, openNote, openPdfInReader, openTool],
   );
 
   /** Running jobs whose card was put away: only their result shows again. */
@@ -129,8 +140,11 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
-        const tool = findTool(event.tool);
-        if (!tool) return;
+        const page = systemPageForShow(event.tool);
+        if (page === "flows" && !FLOWS_PAGE_READY) return;
+        const name =
+          page === "triggers" ? "Gatilhos" : page === "flows" ? "Fluxos" : findTool(event.tool)?.name;
+        if (!name) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
           executeShow(event);
@@ -138,10 +152,10 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
           say({
             tone: "info",
             pageOffer: true,
-            text: `Quer ir para ${tool.name}? O que você começou nesta página vai se perder.`,
+            text: `Quer ir para ${name}? O que você começou nesta página vai se perder.`,
             actions: [
               {
-                label: `Abrir ${tool.name}`,
+                label: `Abrir ${name}`,
                 onSelect: () => executeShow(event),
               },
             ],

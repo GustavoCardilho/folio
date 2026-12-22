@@ -40,6 +40,7 @@ import {
   deserializeChats,
   documentKindForPath,
   markRunningTurnStopped,
+  openChatFromAnswer,
   openNewChat,
   recapForNextTurn,
   resolveMascotState,
@@ -47,6 +48,7 @@ import {
   serializeChats,
   startChatTurn,
   switchChatAgent,
+  type AnswerToContinue,
   type ChatSession,
   type ChatState,
   type StartTurnInput,
@@ -104,6 +106,8 @@ export interface ChatStatusValue {
 export interface ChatActionsValue {
   /** Open the chat panel with `path` attached and ready for a question. */
   askFolioWithFile: (path: string, initialPrompt?: string) => void;
+  /** Open the chat on an answer a rule got, ready for the next question. */
+  continueFromAnswer: (from: AnswerToContinue) => void;
   /** Called by live events when a chat-origin CLI job finishes with output files. */
   recordChatJobOutputs: (paths: readonly string[]) => void;
   /** Called by the PDF viewers, so questions go with the page the user sees. */
@@ -446,6 +450,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [playSound, setChatOpen],
   );
 
+  const continueFromAnswer = useCallback(
+    (from: AnswerToContinue) => {
+      commit(openChatFromAnswer(stateRef.current, from));
+      setHasProblem(false);
+      setDraft("");
+      // The agent may only read the files that go with a question.
+      setAttachments([...new Set([...from.files, ...from.outputs])]);
+      setChatOpen(true);
+      setFocusComposerSeq((n) => n + 1);
+      playSound("click");
+    },
+    [commit, playSound, setChatOpen],
+  );
+
   const recordChatJobOutputs = useCallback((paths: readonly string[]) => {
     commit(attachChatOutputs(stateRef.current, paths));
   }, [commit]);
@@ -734,8 +752,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [isRunning, mascotState, unreadReplies],
   );
   const actions = useMemo<ChatActionsValue>(
-    () => ({ askFolioWithFile, recordChatJobOutputs, reportVisiblePage, setHasActiveLiveJob }),
-    [askFolioWithFile, recordChatJobOutputs, reportVisiblePage],
+    () => ({
+      askFolioWithFile,
+      continueFromAnswer,
+      recordChatJobOutputs,
+      reportVisiblePage,
+      setHasActiveLiveJob,
+    }),
+    [askFolioWithFile, continueFromAnswer, recordChatJobOutputs, reportVisiblePage],
   );
 
   return (
