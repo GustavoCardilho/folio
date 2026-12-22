@@ -13,7 +13,7 @@ import {
   revealFile,
   watermarkPdf,
 } from "@/api";
-import { useIncomingFiles, useNavigation } from "@/app/navigation";
+import { useIncomingFiles, useNavigation, useWorkInProgress } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Lock } from "@/components/animate-ui/icons/lock";
 import { Stamp } from "@/components/animate-ui/icons/stamp";
@@ -201,6 +201,8 @@ export function WatermarkPdfPage() {
   useIncomingFiles(WATERMARK_TOOL_ID, (files) => {
     if (files[0]) void openFile(files[0]);
   });
+
+  useWorkInProgress((loadState.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void openFile(path), setIsDragging, running);
 

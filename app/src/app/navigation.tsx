@@ -78,6 +78,11 @@ export interface NavigationGuardMessage {
   description: string;
   stayLabel?: string;
   leaveLabel?: string;
+  /**
+   * Work that is cheap to redo (a loaded file and its options): leaving does not
+   * ask, but nothing outside the user's own clicks may replace the page.
+   */
+  quiet?: boolean;
 }
 
 export interface NavigationValue {
@@ -91,6 +96,8 @@ export interface NavigationValue {
   consumeToolFiles: (toolId: string) => string[] | null;
   /** Register an active unsaved-changes guard; returns an unregister callback. */
   setGuard: (guard: NavigationGuardMessage | null) => void;
+  /** Whether the current page holds work that leaving would lose. */
+  hasUnsavedWork: () => boolean;
 }
 
 const NavigationContext = createContext<NavigationValue | null>(null);
@@ -115,6 +122,7 @@ export function NavigationProvider({
   const setGuard = useCallback((guard: NavigationGuardMessage | null) => {
     guardRef.current = guard;
   }, []);
+  const hasUnsavedWork = useCallback(() => guardRef.current !== null, []);
 
   const commitNavigate = useCallback((view: ViewId) => {
     setState((prev) => {
@@ -126,7 +134,7 @@ export function NavigationProvider({
 
   const navigate = useCallback(
     (view: ViewId) => {
-      if (guardRef.current && view !== stateRef.current.view) {
+      if (guardRef.current && !guardRef.current.quiet && view !== stateRef.current.view) {
         setPendingLeave({
           message: guardRef.current,
           proceed: () => {
@@ -154,7 +162,11 @@ export function NavigationProvider({
   const openTool = useCallback(
     (id: string, files?: readonly string[]) => {
       const targetView = toolView(id);
-      if (guardRef.current && targetView !== stateRef.current.view) {
+      if (
+        guardRef.current &&
+        !guardRef.current.quiet &&
+        targetView !== stateRef.current.view
+      ) {
         setPendingLeave({
           message: guardRef.current,
           proceed: () => {
@@ -185,8 +197,9 @@ export function NavigationProvider({
       pendingFiles: state.pendingFiles,
       consumeToolFiles,
       setGuard,
+      hasUnsavedWork,
     }),
-    [state.view, state.pendingFiles, navigate, openTool, consumeToolFiles, setGuard],
+    [state.view, state.pendingFiles, navigate, openTool, consumeToolFiles, setGuard, hasUnsavedWork],
   );
   return (
     <NavigationContext.Provider value={value}>
@@ -251,6 +264,21 @@ export function useNavigationGuard(when: boolean, message: NavigationGuardMessag
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
   }, [when, title, description, stayLabel, leaveLabel, setGuard]);
+}
+
+const QUIET_GUARD: NavigationGuardMessage = { title: "", description: "", quiet: true };
+
+/**
+ * Mark the page as holding work in progress, so live `show` events are offered
+ * instead of replacing it. Unlike `useNavigationGuard`, leaving never asks.
+ */
+export function useWorkInProgress(when: boolean): void {
+  const { setGuard } = useNavigation();
+  useEffect(() => {
+    if (!when) return;
+    setGuard(QUIET_GUARD);
+    return () => setGuard(null);
+  }, [when, setGuard]);
 }
 
 export function useNavigation(): NavigationValue {

@@ -132,6 +132,40 @@ const STROKE = { fill: "none", stroke: INK, strokeWidth: 1.3, strokeLinecap: "ro
 
 function Face({ expression, blinks }: { expression: MascotExpression; blinks: boolean }) {
   switch (expression) {
+    case "resting":
+      return (
+        <>
+          <Eyes dy={0.3} blinks={blinks} />
+          <path d="M13.9 20.6q2.1 1.7 4.2 0" {...STROKE} />
+        </>
+      );
+    case "listening":
+      return (
+        <>
+          {/* Attentive, slightly perked eyes with a warm open grin */}
+          <Eyes dx={-0.35} dy={-0.25} blinks={blinks} />
+          <circle cx="11.9" cy="15.4" r="0.5" fill={PAPER} />
+          <circle cx="18.7" cy="15.4" r="0.5" fill={PAPER} />
+          <path d="M13.2 20.1q2.8 2.9 5.6 0" {...STROKE} />
+        </>
+      );
+    case "working":
+      return (
+        <>
+          {/* Focused brows and a tiny animated spark dot */}
+          <path d="M11 13.7l2.6.6M21 13.7l-2.6.6" {...STROKE} />
+          <Eyes dy={0.3} blinks={blinks} />
+          <path d="M14.2 21.4q1.8.8 3.6 0" {...STROKE} />
+          <motion.circle
+            cx="26.5"
+            cy="8"
+            r="1.6"
+            fill="var(--warning)"
+            animate={blinks ? { opacity: [0.35, 1, 0.35], scale: [0.8, 1.15, 0.8] } : { opacity: 0.9 }}
+            transition={{ duration: 1.1, repeat: Infinity, ease: "easeInOut" }}
+          />
+        </>
+      );
     case "celebrating":
       return (
         <>
@@ -205,6 +239,13 @@ function react(play: Play, expression: MascotExpression) {
     case "thinking":
       play(body, { rotate: [0, -6, 0] }, { duration: 0.6, ease: "easeInOut" });
       return;
+    case "working":
+      play(body, { y: [0, -2, 0, -1.5, 0] }, { duration: 0.55, ease: "easeInOut" });
+      return;
+    case "listening":
+      play(body, { rotate: [0, 4, 0] }, { duration: 0.4, ease: "easeOut" });
+      return;
+    case "resting":
     case "talking":
       return;
     default:

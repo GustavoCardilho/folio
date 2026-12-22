@@ -10,10 +10,13 @@ import {
   MIN_PAGE_WIDTH,
   popPanelNoteHistory,
   pushPanelNoteHistory,
+  resolveCloseDocument,
   resolveOpenDocument,
   resolveSetChatOpen,
-  resolveWidthShrink,
+  resolveSidebarToggle,
+  resolveWorkspace,
   sanitizePanelSizes,
+  visiblePanels,
 } from "./layout";
 
 describe("sanitizePanelSizes", () => {
@@ -48,62 +51,63 @@ describe("coexistence and replacement rules", () => {
     expect(canCoexist(1664)).toBe(true);
   });
 
-  test("opening document replaces chat when the page would get under 420px", () => {
-    const doc = { kind: "note" as const, path: "/notes/a.md" };
-    const narrow = resolveOpenDocument(
-      { document: null, chatOpen: true, lastOpened: "chat" },
-      doc,
-      760,
-    );
-    expect(narrow).toEqual({ document: doc, chatOpen: false, lastOpened: "document" });
+  const doc = { kind: "pdf" as const, path: "/docs/a.pdf", page: 2 };
+  const free = { open: true, pinned: false };
+  const both = { document: doc, chatOpen: true, lastOpened: "document" as const };
 
-    const wide = resolveOpenDocument(
-      { document: null, chatOpen: true, lastOpened: "chat" },
-      doc,
-      1664,
-    );
-    expect(wide).toEqual({ document: doc, chatOpen: true, lastOpened: "document" });
+  test("opening a document never closes the chat, nor the other way round", () => {
+    const chat = { document: null, chatOpen: true, lastOpened: "chat" as const };
+    expect(resolveOpenDocument(chat, doc)).toEqual(both);
+    const alone = { document: doc, chatOpen: false, lastOpened: "document" as const };
+    expect(resolveSetChatOpen(alone, true)).toEqual({ ...both, lastOpened: "chat" });
+    expect(resolveSetChatOpen(both, false)).toEqual(alone);
+    expect(resolveCloseDocument(both)).toEqual(chat);
   });
 
-  test("opening chat replaces document when the page would get under 420px", () => {
-    const doc = { kind: "pdf" as const, path: "/docs/a.pdf", page: 2 };
-    const narrow = resolveSetChatOpen(
-      { document: doc, chatOpen: false, lastOpened: "document" },
-      true,
-      1024,
-    );
-    expect(narrow).toEqual({ document: null, chatOpen: true, lastOpened: "chat" });
-
-    const wide = resolveSetChatOpen(
-      { document: doc, chatOpen: false, lastOpened: "document" },
-      true,
-      1664,
-    );
-    expect(wide).toEqual({ document: doc, chatOpen: true, lastOpened: "chat" });
+  test("collapses the sidebar first, only while both are open", () => {
+    expect(resolveWorkspace(1280, free, true, true)).toEqual({
+      mode: "columns",
+      sidebarOpen: false,
+      contentWidth: 1232,
+    });
+    expect(resolveWorkspace(1280, free, false, true).sidebarOpen).toBe(true);
+    expect(resolveWorkspace(1296, free, true, true)).toEqual({
+      mode: "columns",
+      sidebarOpen: true,
+      contentWidth: 1040,
+    });
   });
 
-  test("closing chat preserves an open document", () => {
-    const doc = { kind: "note" as const, path: "/notes/a.md" };
-    const next = resolveSetChatOpen(
-      { document: doc, chatOpen: true, lastOpened: "chat" },
-      false,
-      1664,
-    );
-    expect(next).toEqual({ document: doc, chatOpen: false, lastOpened: "document" });
+  test("respects the sidebar the user chose meanwhile", () => {
+    const reopened = resolveSidebarToggle(true, true);
+    expect(resolveWorkspace(1280, reopened, true, true)).toEqual({
+      mode: "cover",
+      sidebarOpen: true,
+      contentWidth: 1024,
+    });
+    const closed = resolveSidebarToggle(false, true);
+    expect(resolveWorkspace(1280, closed, true, false).sidebarOpen).toBe(false);
   });
 
-  test("shrinking the window below threshold keeps the most recently opened column", () => {
-    const doc = { kind: "note" as const, path: "/notes/a.md" };
-    expect(
-      resolveWidthShrink({ document: doc, chatOpen: true, lastOpened: "document" }, 760),
-    ).toEqual({ document: doc, chatOpen: false, lastOpened: "document" });
+  test("then the document covers the page, and the chat stays", () => {
+    expect(resolveWorkspace(1087, free, true, true).mode).toBe("cover");
+    expect(resolveWorkspace(808, free, true, true).mode).toBe("cover");
+    expect(resolveWorkspace(760, free, true, true).mode).toBe("cover");
+    expect(visiblePanels(both, "cover")).toEqual({ document: doc, chatOpen: true });
+  });
 
-    expect(
-      resolveWidthShrink({ document: doc, chatOpen: true, lastOpened: "chat" }, 760),
-    ).toEqual({ document: null, chatOpen: true, lastOpened: "chat" });
-
-    const wideState = { document: doc, chatOpen: true, lastOpened: "chat" as const };
-    expect(resolveWidthShrink(wideState, 1664)).toBe(wideState);
+  test("only a very narrow window shows one, and closing it brings the other back", () => {
+    expect(resolveWorkspace(807, free, true, true).mode).toBe("single");
+    expect(resolveWorkspace(759, free, true, true).mode).toBe("single");
+    expect(visiblePanels(both, "single")).toEqual({ document: doc, chatOpen: false });
+    expect(visiblePanels(resolveCloseDocument(both), "single")).toEqual({
+      document: null,
+      chatOpen: true,
+    });
+    expect(visiblePanels({ ...both, lastOpened: "chat" }, "single")).toEqual({
+      document: null,
+      chatOpen: true,
+    });
   });
 });
 
@@ -137,6 +141,16 @@ describe("computePanelLayout", () => {
     expect(Math.round(totalDefault * 100) / 100).toBe(100);
     expect(totalMin).toBeLessThanOrEqual(100);
     expect((layout.page.defaultSize / 100) * 1200).toBeGreaterThanOrEqual(MIN_PAGE_WIDTH - 0.5);
+  });
+
+  test("covering the page gives it no width and splits the rest", () => {
+    for (const width of [760, 900, 1039]) {
+      const layout = computePanelLayout(width, true, true, DEFAULT_PANEL_SIZES, "cover");
+      expect(layout.page).toEqual({ defaultSize: 0, minSize: 0, maxSize: 0 });
+      expect(layout.document!.defaultSize + layout.chat!.defaultSize).toBeCloseTo(100, 1);
+      expect((layout.chat!.defaultSize / 100) * width).toBeGreaterThanOrEqual(MIN_CHAT_WIDTH - 0.5);
+      expect((layout.document!.defaultSize / 100) * width).toBeGreaterThanOrEqual(MIN_DOCUMENT_WIDTH - 0.5);
+    }
   });
 
   test("stays valid even on very narrow viewports without exceeding 100% minSize", () => {

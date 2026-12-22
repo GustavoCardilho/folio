@@ -12,7 +12,7 @@ import {
   revealFile,
   rotatePdf,
 } from "@/api";
-import { useIncomingFiles, useNavigation } from "@/app/navigation";
+import { useIncomingFiles, useNavigation, useWorkInProgress } from "@/app/navigation";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { LayoutGrid } from "@/components/animate-ui/icons/layout-grid";
 import { RotateCw } from "@/components/animate-ui/icons/rotate-cw";
@@ -175,6 +175,8 @@ export function RotatePdfPage() {
   useIncomingFiles(ROTATE_TOOL_ID, (files) => {
     if (files[0]) void openFile(files[0]);
   });
+
+  useWorkInProgress((loadState.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void openFile(path), setIsDragging, running);
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useIsPresent } from "motion/react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { FileText, Lock, RefreshCw } from "lucide-react";
 
@@ -211,10 +212,20 @@ export function usePdfFileDrop(
   const dragRef = useRef(onDragChange);
   dragRef.current = onDragChange;
 
+  // A page on its way out must not take files meant for the next one.
+  const isPresent = useIsPresent();
+
   useEffect(() => {
+    if (!isPresent) return;
     if (disabled) {
       dragRef.current(false);
-      return;
+      return claimFileDrops({
+        accepts: isPdfPath,
+        onDragStateChange: () => {},
+        onDrop: () => {
+          say({ tone: "info", text: "Deixe eu terminar este PDF primeiro. Depois solte de novo." });
+        },
+      });
     }
     return claimFileDrops({
       accepts: isPdfPath,
@@ -233,5 +244,5 @@ export function usePdfFileDrop(
         }
       },
     });
-  }, [disabled, playSound, say]);
+  }, [disabled, isPresent, playSound, say]);
 }
