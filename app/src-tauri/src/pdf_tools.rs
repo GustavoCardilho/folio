@@ -164,7 +164,7 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn live_abs_path(raw: &str) -> String {
+pub(crate) fn live_abs_path(raw: &str) -> String {
     let path = Path::new(raw);
     match std::path::absolute(path) {
         Ok(abs) => notes::display_path(&abs),

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_cli::inputs::Expansion;
+use folio_cli::live::LiveWriter;
 use folio_cli::ConvertOptions;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -175,7 +176,8 @@ async fn merge_pdfs(
     // Reserved before leaving this thread, so that a cancel right after counts.
     let job = state.merger.start()?;
     off_thread(move || {
-        job.run(inputs, output, |progress| {
+        let live = pdf_tools::app_live_writer();
+        job.run_live(inputs, output, &live, |progress| {
             let _ = app.emit(MERGE_PROGRESS_EVENT, progress);
         })
     })
@@ -480,7 +482,8 @@ pub fn run() {
                 }
             };
             app.manage(AppState {
-                queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit),
+                queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit)
+                    .with_batch_observer(converter::live_batches(LiveWriter::new)),
                 merger: Merger::default(),
                 pdf_tools: PdfTools::default(),
                 pdf_views: PdfViewStore::default(),
