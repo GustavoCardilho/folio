@@ -1,8 +1,9 @@
 //! The destination folder, shared by every conversion of a batch.
 //!
-//! `Library::open` scans the destination once (reading only note frontmatter)
-//! and coordinates identity matching, duplicate suppression, and case-insensitive
-//! note / asset-folder reservation across parallel conversions.
+//! `Library::open` scans the destination once (reading only note frontmatter
+//! and `.folio-source` asset markers) and coordinates identity matching,
+//! duplicate suppression, and case-insensitive note / asset-folder reservation
+//! across parallel conversions.
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
@@ -15,6 +16,22 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 /// Cap on bytes read from a single note's frontmatter so malformed files
 /// starting with `---` and lacking a closing delimiter never read megabytes.
 const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
+
+/// Hidden marker placed inside each asset folder Folio creates, recording
+/// which PDF (`source_id`) owns the folder and which file names Folio generated.
+pub(crate) const ASSET_MARKER_FILE: &str = ".folio-source";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AssetMarker {
+    pub source_id: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnedAssetFolder {
+    pub slug: String,
+    pub generated_files: Vec<String>,
+}
 
 #[derive(Debug)]
 pub struct Library {
@@ -41,6 +58,8 @@ struct LibraryState {
     taken_notes: HashSet<String>,
     /// Case-folded (`to_lowercase()`) folder names taken in `dir/assets`.
     taken_asset_dirs: HashSet<String>,
+    /// Marked asset folders indexed by `source_id` from `.folio-source`.
+    asset_dirs_by_source_id: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -78,7 +97,8 @@ pub(crate) struct JobGuard<'a> {
 }
 
 impl Library {
-    /// Scan `dir` once and index existing notes by frontmatter identity.
+    /// Scan `dir` once and index existing notes by frontmatter identity and
+    /// existing asset folders by their `.folio-source` marker.
     /// A missing directory yields an empty library without creating it.
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
         let mut state = LibraryState::default();
@@ -124,10 +144,23 @@ impl Library {
         }
 
         if let Ok(entries) = fs::read_dir(dir.join("assets")) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str() {
-                    if !is_folio_temp_name(name) {
-                        state.taken_asset_dirs.insert(name.to_lowercase());
+            let mut asset_entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            asset_entries.sort();
+            for entry_path in asset_entries {
+                let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if is_folio_temp_name(name) {
+                    continue;
+                }
+                state.taken_asset_dirs.insert(name.to_lowercase());
+                if entry_path.is_dir() {
+                    if let Some(marker) = read_asset_marker(&entry_path) {
+                        state
+                            .asset_dirs_by_source_id
+                            .entry(marker.source_id)
+                            .or_default()
+                            .push(name.to_owned());
                     }
                 }
             }
@@ -244,13 +277,49 @@ impl JobGuard<'_> {
         self.existing.as_deref()
     }
 
+    /// Return asset folders whose `.folio-source` marker proves ownership by
+    /// this PDF's `source_id`.
+    pub(crate) fn owned_marked_asset_folders(&self) -> Vec<OwnedAssetFolder> {
+        let candidates = {
+            let state = self
+                .library
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state
+                .asset_dirs_by_source_id
+                .get(&self.source_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        let assets_root = self.library.dir.join("assets");
+        let mut owned = Vec::new();
+        for slug in candidates {
+            let folder = assets_root.join(&slug);
+            if let Some(marker) = read_asset_marker(&folder) {
+                if marker.source_id == self.source_id {
+                    owned.push(OwnedAssetFolder {
+                        slug,
+                        generated_files: marker.files,
+                    });
+                }
+            }
+        }
+        owned
+    }
+
     /// Reserve a case-insensitively unique note path (for new notes) and,
     /// when `need_assets` is true, a unique asset folder slug.
+    ///
+    /// `reusable_owned_slugs` must contain ONLY folders whose ownership by
+    /// this PDF has already been proven and that have no user-file filename
+    /// collision with the new figures.
     pub(crate) fn reserve_output(
         &mut self,
         base_note_file_name: &str,
         need_assets: bool,
-        owned_asset_folders: &[String],
+        reusable_owned_slugs: &[String],
     ) -> ReservedOutput {
         let mut state = self
             .library
@@ -286,16 +355,11 @@ impl JobGuard<'_> {
             let base_key = base_slug.to_lowercase();
             let assets_root = self.library.dir.join("assets");
 
-            let chosen = if self.existing.is_some()
-                && owned_asset_folders
-                    .iter()
-                    .any(|o| o.to_lowercase() == base_key)
+            let chosen = if let Some(reused) = reusable_owned_slugs
+                .iter()
+                .find(|o| o.to_lowercase() == base_key)
+                .cloned()
             {
-                let reused = owned_asset_folders
-                    .iter()
-                    .find(|o| o.to_lowercase() == base_key)
-                    .cloned()
-                    .unwrap();
                 state.taken_asset_dirs.insert(reused.to_lowercase());
                 reused
             } else if !state.taken_asset_dirs.contains(&base_key)
@@ -304,8 +368,7 @@ impl JobGuard<'_> {
                 state.taken_asset_dirs.insert(base_key.clone());
                 self.reserved_asset_key = Some(base_key);
                 base_slug
-            } else if self.existing.is_some() && owned_asset_folders.len() == 1 {
-                let reused = owned_asset_folders[0].clone();
+            } else if let Some(reused) = reusable_owned_slugs.first().cloned() {
                 state.taken_asset_dirs.insert(reused.to_lowercase());
                 reused
             } else {
@@ -331,7 +394,17 @@ impl JobGuard<'_> {
     }
 
     /// Record the finished conversion and wake any duplicate waiters.
-    pub(crate) fn commit(mut self, note_path: PathBuf, retired_asset_folders: &[String]) {
+    ///
+    /// - `retired_asset_folders`: owned folders that were deleted from disk.
+    /// - `unmarked_asset_folders`: owned folders whose `.folio-source` marker
+    ///   was removed, but which stayed on disk because user files remain inside.
+    pub(crate) fn commit(
+        mut self,
+        note_path: PathBuf,
+        active_asset_slug: Option<&str>,
+        retired_asset_folders: &[String],
+        unmarked_asset_folders: &[String],
+    ) {
         let mut state = self
             .library
             .state
@@ -344,9 +417,36 @@ impl JobGuard<'_> {
         state
             .settled_in_batch
             .insert(self.source_id.clone(), note_path);
+
         for folder in retired_asset_folders {
             state.taken_asset_dirs.remove(&folder.to_lowercase());
         }
+
+        let owned = state
+            .asset_dirs_by_source_id
+            .entry(self.source_id.clone())
+            .or_default();
+        owned.retain(|existing| {
+            let low = existing.to_lowercase();
+            !retired_asset_folders
+                .iter()
+                .any(|f| f.to_lowercase() == low)
+                && !unmarked_asset_folders
+                    .iter()
+                    .any(|f| f.to_lowercase() == low)
+        });
+        if let Some(active) = active_asset_slug {
+            if !owned
+                .iter()
+                .any(|existing| existing.to_lowercase() == active.to_lowercase())
+            {
+                owned.push(active.to_owned());
+            }
+        }
+        if owned.is_empty() {
+            state.asset_dirs_by_source_id.remove(&self.source_id);
+        }
+
         self.committed = true;
         self.library.condvar.notify_all();
     }
@@ -376,6 +476,32 @@ impl Drop for JobGuard<'_> {
         }
         self.library.condvar.notify_all();
     }
+}
+
+pub(crate) fn is_safe_asset_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name != ASSET_MARKER_FILE
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
+pub(crate) fn read_asset_marker(folder: &Path) -> Option<AssetMarker> {
+    let text = fs::read_to_string(folder.join(ASSET_MARKER_FILE)).ok()?;
+    let mut marker: AssetMarker = serde_json::from_str(&text).ok()?;
+    if marker.source_id.trim().is_empty() {
+        return None;
+    }
+    marker.files.retain(|name| is_safe_asset_file_name(name));
+    Some(marker)
+}
+
+pub(crate) fn write_asset_marker(folder: &Path, marker: &AssetMarker) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(marker)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    fs::write(folder.join(ASSET_MARKER_FILE), json)
 }
 
 /// Compute the lowercase hex SHA-256 digest of a file by streaming.
@@ -644,6 +770,25 @@ mod tests {
     }
 
     #[test]
+    fn asset_marker_roundtrip_and_sanitization() {
+        let dir = temp_dir("marker");
+        let marker = AssetMarker {
+            source_id: "abc123".to_string(),
+            files: vec![
+                "fig-01.png".to_string(),
+                "../evil.png".to_string(),
+                "nested/bad.png".to_string(),
+                ASSET_MARKER_FILE.to_string(),
+            ],
+        };
+        write_asset_marker(&dir, &marker).unwrap();
+        let loaded = read_asset_marker(&dir).unwrap();
+        assert_eq!(loaded.source_id, "abc123");
+        assert_eq!(loaded.files, vec!["fig-01.png"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn reservation_is_case_insensitive_and_separates_colliding_slugs() {
         let dir = temp_dir("case-and-slug");
         let lib = Library::open(&dir).unwrap();
@@ -677,21 +822,31 @@ mod tests {
         let r4 = g4.reserve_output("Analise.md", true, &[]);
         assert_eq!(r4.note_path, dir.join("Analise.md"));
         assert_eq!(r4.asset_slug.as_deref(), Some("analise-2"));
-        g3.commit(r3.note_path, &[]);
-        g4.commit(r4.note_path.clone(), &[]);
+        g3.commit(r3.note_path, r3.asset_slug.as_deref(), &[], &[]);
+        g4.commit(r4.note_path.clone(), r4.asset_slug.as_deref(), &[], &[]);
 
-        // Overwriting Analise.md in a fresh Library reuses its own `analise-2`
+        // Overwriting Analise.md in a fresh Library reuses its marker-owned `analise-2`
         // and never touches Análise.md's `analise`.
         fs::write(dir.join("Análise.md"), "---\nsource_id: h3\n---\n").unwrap();
         fs::write(dir.join("Analise.md"), "---\nsource_id: h4\n---\n").unwrap();
-        fs::create_dir_all(dir.join("assets/analise")).unwrap();
-        fs::create_dir_all(dir.join("assets/analise-2")).unwrap();
+        let a1 = dir.join("assets/analise");
+        let a2 = dir.join("assets/analise-2");
+        fs::create_dir_all(&a1).unwrap();
+        fs::create_dir_all(&a2).unwrap();
+        write_asset_marker(&a1, &AssetMarker { source_id: "h3".into(), files: vec![] }).unwrap();
+        write_asset_marker(&a2, &AssetMarker { source_id: "h4".into(), files: vec![] }).unwrap();
 
         let lib2 = Library::open(&dir).unwrap();
         let JobStart::Proceed(mut g5) = lib2.begin_job("h4", "d.pdf", true) else {
             panic!("expected overwrite proceed");
         };
-        let r5 = g5.reserve_output("Analise.md", true, &["analise-2".to_string()]);
+        let owned: Vec<String> = g5
+            .owned_marked_asset_folders()
+            .into_iter()
+            .map(|o| o.slug)
+            .collect();
+        assert_eq!(owned, vec!["analise-2"]);
+        let r5 = g5.reserve_output("Analise.md", true, &owned);
         assert_eq!(r5.note_path, dir.join("Analise.md"));
         assert_eq!(r5.asset_slug.as_deref(), Some("analise-2"));
 
@@ -761,7 +916,7 @@ mod tests {
 
         // Give the second thread a moment to block on the condvar, then commit.
         std::thread::sleep(std::time::Duration::from_millis(20));
-        g1.commit(r1.note_path.clone(), &[]);
+        g1.commit(r1.note_path.clone(), None, &[], &[]);
 
         assert_eq!(
             waiter.join().unwrap(),

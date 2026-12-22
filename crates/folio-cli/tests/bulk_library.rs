@@ -365,6 +365,15 @@ fn failed_overwrite_preserves_old_note_and_old_assets_and_successful_overwrite_c
     let asset_dir = note_dir.join("assets").join(&slug);
     let sentinel = asset_dir.join("old-sentinel.png");
     fs::write(&sentinel, b"old asset bytes").unwrap();
+    // Register `old-sentinel.png` in `.folio-source` as a previously generated Folio figure.
+    let marker_path = asset_dir.join(".folio-source");
+    let mut marker_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&marker_path).unwrap()).unwrap();
+    marker_json["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::Value::String("old-sentinel.png".to_string()));
+    fs::write(&marker_path, serde_json::to_string_pretty(&marker_json).unwrap()).unwrap();
 
     // 2. Corrupt PDF overwriting a legacy note must fail without touching old assets.
     let legacy_note = note_dir.join("Legacy With Assets.md");
@@ -493,6 +502,295 @@ fn five_thousand_note_library_opens_and_converts_efficiently() {
         r_new.note.file_name().and_then(|n| n.to_str()),
         Some("Brand New Paper.md")
     );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn overwriting_note_that_embeds_another_notes_figure_preserves_foreign_assets() {
+    let root = temp_dir("foreign-embed");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+
+    let pdf_a = root.join("paper-a.pdf");
+    let pdf_b = root.join("paper-b.pdf");
+    copy_pdf_with_tag(&fixture_path("en-figures.pdf"), &pdf_a, "a");
+    write_minimal_pdf(&pdf_b, "Note B", "Original body of B.");
+
+    let lib1 = Library::open(&note_dir).unwrap();
+    let ra = convert_file_in(&pdf_a, &opts(&vault, false, false), &lib1).unwrap();
+    let rb = convert_file_in(&pdf_b, &opts(&vault, false, true), &lib1).unwrap();
+    assert!(ra.figures > 0);
+
+    // Find Note A's asset folder and figure file.
+    let text_a = fs::read_to_string(&ra.note).unwrap();
+    let start = text_a.find("![[assets/").unwrap();
+    let after = &text_a[start + 3..];
+    let target_a = &after[..after.find("]]").unwrap()];
+    let foreign_file = note_dir.join(target_a);
+    assert!(foreign_file.is_file());
+
+    // User edits Note B to embed Note A's figure.
+    let mut text_b = fs::read_to_string(&rb.note).unwrap();
+    text_b.push_str(&format!("\n![[{target_a}]]\n"));
+    fs::write(&rb.note, &text_b).unwrap();
+
+    // Overwrite Note B (no_images = true) -> Note A's figure MUST survive.
+    let lib2 = Library::open(&note_dir).unwrap();
+    let rb2 = convert_file_in(&pdf_b, &opts(&vault, true, true), &lib2).unwrap();
+    assert_eq!(rb2.status, ConvertStatus::Written);
+    assert!(
+        foreign_file.is_file(),
+        "overwriting Note B must never delete Note A's embedded figure"
+    );
+
+    // Also test overwriting a PDF WITH figures whose note embeds Note A's figure.
+    let pdf_c = root.join("paper-c.pdf");
+    copy_pdf_with_tag(&fixture_path("pt-figures-two-column.pdf"), &pdf_c, "c");
+    let lib3 = Library::open(&note_dir).unwrap();
+    let rc = convert_file_in(&pdf_c, &opts(&vault, false, false), &lib3).unwrap();
+    let mut text_c = fs::read_to_string(&rc.note).unwrap();
+    text_c.push_str(&format!("\n![[{target_a}]]\n"));
+    fs::write(&rc.note, &text_c).unwrap();
+
+    let lib4 = Library::open(&note_dir).unwrap();
+    let rc2 = convert_file_in(&pdf_c, &opts(&vault, true, false), &lib4).unwrap();
+    assert_eq!(rc2.status, ConvertStatus::Written);
+    assert!(
+        foreign_file.is_file(),
+        "overwriting Note C with figures must never delete Note A's figure"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn user_file_inside_owned_asset_folder_survives_overwrite() {
+    let root = temp_dir("user-file-survives");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    let pdf = root.join("en-figures.pdf");
+    fs::copy(fixture_path("en-figures.pdf"), &pdf).unwrap();
+
+    let lib1 = Library::open(&note_dir).unwrap();
+    let r1 = convert_file_in(&pdf, &opts(&vault, false, false), &lib1).unwrap();
+    assert!(r1.figures > 0);
+
+    let text1 = fs::read_to_string(&r1.note).unwrap();
+    let start = text1.find("![[assets/").unwrap();
+    let after = &text1[start + 3..];
+    let target = &after[..after.find("]]").unwrap()];
+    let slug = target.split('/').nth(1).unwrap().to_string();
+    let asset_dir = note_dir.join("assets").join(&slug);
+    let generated_fig = note_dir.join(target);
+
+    // User adds their own file to Folio's asset folder.
+    let user_file = asset_dir.join("my-hand-drawn-diagram.png");
+    fs::write(&user_file, b"precious user file").unwrap();
+
+    // Overwrite with figures: user file must survive, same folder reused.
+    let lib2 = Library::open(&note_dir).unwrap();
+    let r2 = convert_file_in(&pdf, &opts(&vault, true, false), &lib2).unwrap();
+    assert_eq!(r2.status, ConvertStatus::Written);
+    assert_eq!(
+        fs::read(&user_file).expect("user file must survive overwrite with figures"),
+        b"precious user file"
+    );
+    assert!(generated_fig.is_file());
+
+    // Overwrite with figures skipped: Folio-generated figures are removed, user file survives.
+    let lib3 = Library::open(&note_dir).unwrap();
+    let r3 = convert_file_in(&pdf, &opts(&vault, true, true), &lib3).unwrap();
+    assert_eq!(r3.status, ConvertStatus::Written);
+    assert_eq!(r3.figures, 0);
+    assert!(
+        !generated_fig.exists(),
+        "Folio-generated figure must be removed when overwritten with --no-images"
+    );
+    assert_eq!(
+        fs::read(&user_file).expect("user file must survive overwrite with --no-images"),
+        b"precious user file"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn legacy_asset_folder_without_marker_ownership_rules() {
+    let root = temp_dir("legacy-assets");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    fs::create_dir_all(&note_dir).unwrap();
+
+    // Case A: Unambiguous legacy folder (matches slug(note stem), embedded by note,
+    // not embedded by any other note) -> reused, old embedded file cleaned, user file kept.
+    let legacy_pdf = root.join("legacy.pdf");
+    copy_pdf_with_tag(&fixture_path("en-figures.pdf"), &legacy_pdf, "legacy");
+    let legacy_note = note_dir.join("Legacy Study.md");
+    let legacy_dir = note_dir.join("assets").join("legacy-study");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let old_fig = legacy_dir.join("old-legacy-fig.png");
+    let legacy_user_file = legacy_dir.join("user-sketch.png");
+    fs::write(&old_fig, b"old folio figure").unwrap();
+    fs::write(&legacy_user_file, b"keep user sketch").unwrap();
+    fs::write(
+        &legacy_note,
+        "---\ntitle: Legacy Study\nsource: legacy.pdf\n---\n\n![[assets/legacy-study/old-legacy-fig.png]]\n",
+    )
+    .unwrap();
+
+    let lib1 = Library::open(&note_dir).unwrap();
+    let r1 = convert_file_in(&legacy_pdf, &opts(&vault, true, false), &lib1).unwrap();
+    assert_eq!(r1.status, ConvertStatus::Written);
+    assert_eq!(r1.note, std::path::absolute(&legacy_note).unwrap());
+    let upgraded = fs::read_to_string(&legacy_note).unwrap();
+    assert!(
+        upgraded.contains("![[assets/legacy-study/"),
+        "unambiguous legacy folder should be reused: {upgraded}"
+    );
+    assert!(!old_fig.exists(), "old embedded legacy figure should be cleaned up");
+    assert_eq!(
+        fs::read(&legacy_user_file).expect("user file in legacy folder must survive"),
+        b"keep user sketch"
+    );
+
+    // Case B: Ambiguous legacy folder (another note also embeds it) -> leave untouched
+    // and allocate a new folder name.
+    let shared_pdf = root.join("shared.pdf");
+    copy_pdf_with_tag(&fixture_path("en-figures.pdf"), &shared_pdf, "shared");
+    let shared_note = note_dir.join("Shared Study.md");
+    let bystander_note = note_dir.join("Bystander.md");
+    let shared_dir = note_dir.join("assets").join("shared-study");
+    fs::create_dir_all(&shared_dir).unwrap();
+    let shared_fig = shared_dir.join("keep-shared.png");
+    fs::write(&shared_fig, b"shared bytes").unwrap();
+    fs::write(
+        &shared_note,
+        "---\ntitle: Shared Study\nsource: shared.pdf\n---\n\n![[assets/shared-study/keep-shared.png]]\n",
+    )
+    .unwrap();
+    fs::write(
+        &bystander_note,
+        "---\ntitle: Bystander\n---\n\n![[assets/shared-study/keep-shared.png]]\n",
+    )
+    .unwrap();
+
+    let lib2 = Library::open(&note_dir).unwrap();
+    let r2 = convert_file_in(&shared_pdf, &opts(&vault, true, false), &lib2).unwrap();
+    assert_eq!(r2.status, ConvertStatus::Written);
+    assert_eq!(
+        fs::read(&shared_fig).expect("shared legacy folder must be left untouched"),
+        b"shared bytes"
+    );
+    let shared_updated = fs::read_to_string(&shared_note).unwrap();
+    assert!(
+        shared_updated.contains("![[assets/shared-study-2/"),
+        "ambiguous legacy folder must trigger a fresh folder name: {shared_updated}"
+    );
+
+    // Case C: Unmarked folder whose name != slug(note stem) -> leave untouched.
+    let renamed_pdf = root.join("renamed-leg.pdf");
+    copy_pdf_with_tag(&fixture_path("en-figures.pdf"), &renamed_pdf, "renamed-leg");
+    let renamed_note = note_dir.join("Renamed Legacy.md");
+    let other_unmarked = note_dir.join("assets").join("different-slug");
+    fs::create_dir_all(&other_unmarked).unwrap();
+    let other_fig = other_unmarked.join("keep.png");
+    fs::write(&other_fig, b"do not touch").unwrap();
+    fs::write(
+        &renamed_note,
+        "---\ntitle: Renamed Legacy\nsource: renamed-leg.pdf\n---\n\n![[assets/different-slug/keep.png]]\n",
+    )
+    .unwrap();
+
+    let lib3 = Library::open(&note_dir).unwrap();
+    let r3 = convert_file_in(&renamed_pdf, &opts(&vault, true, false), &lib3).unwrap();
+    assert_eq!(r3.status, ConvertStatus::Written);
+    assert_eq!(
+        fs::read(&other_fig).expect("unmarked folder with mismatched slug must stay untouched"),
+        b"do not touch"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn repeated_overwrite_reuses_owned_folder_without_piling_up() {
+    let root = temp_dir("repeated-overwrite");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    let pdf = root.join("en-figures.pdf");
+    fs::copy(fixture_path("en-figures.pdf"), &pdf).unwrap();
+
+    // First write + 3 repeated overwrites across fresh Library instances.
+    let mut first_slug = None;
+    for attempt in 0..4 {
+        let lib = Library::open(&note_dir).unwrap();
+        let report = convert_file_in(&pdf, &opts(&vault, attempt > 0, false), &lib).unwrap();
+        assert_eq!(report.status, ConvertStatus::Written);
+        assert!(report.figures > 0);
+
+        let text = fs::read_to_string(&report.note).unwrap();
+        let start = text.find("![[assets/").unwrap();
+        let after = &text[start + 3..];
+        let slug = after[..after.find("]]").unwrap()]
+            .split('/')
+            .nth(1)
+            .unwrap()
+            .to_string();
+        if let Some(ref expected) = first_slug {
+            assert_eq!(&slug, expected, "overwrite #{attempt} created a new folder instead of reusing");
+        } else {
+            first_slug = Some(slug);
+        }
+    }
+
+    let asset_dirs: Vec<_> = fs::read_dir(note_dir.join("assets"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(asset_dirs.len(), 1, "repeated overwrites must not pile up asset folders");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn cli_reports_missing_path_and_accepts_explicit_file_without_pdf_extension() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_folio");
+    let root = temp_dir("cli-inputs");
+    let vault = root.join("vault");
+
+    // 1. Missing .pdf file must clearly say the path does not exist.
+    let missing = root.join("missing.pdf");
+    let out_missing = Command::new(bin)
+        .args(["convert", missing.to_str().unwrap(), "--vault", vault.to_str().unwrap(), "--no-images"])
+        .output()
+        .unwrap();
+    assert!(!out_missing.status.success());
+    let stderr_missing = String::from_utf8_lossy(&out_missing.stderr).to_lowercase();
+    assert!(
+        stderr_missing.contains("does not exist"),
+        "expected 'does not exist' for missing.pdf, got: {stderr_missing}"
+    );
+
+    // 2. Explicit single file without a .pdf extension must still be tried and converted.
+    let no_ext = root.join("article_without_extension");
+    write_minimal_pdf(&no_ext, "Extensionless Paper", "Converted without .pdf extension.");
+    let out_no_ext = Command::new(bin)
+        .args(["convert", no_ext.to_str().unwrap(), "--vault", vault.to_str().unwrap(), "--no-images"])
+        .output()
+        .unwrap();
+    assert!(
+        out_no_ext.status.success(),
+        "expected explicit non-.pdf file to convert, stderr: {}",
+        String::from_utf8_lossy(&out_no_ext.stderr)
+    );
+    let notes = note_files(&vault.join("Articles"));
+    assert_eq!(notes.len(), 1);
+    assert!(fs::read_to_string(&notes[0])
+        .unwrap()
+        .contains("Converted without .pdf extension."));
 
     fs::remove_dir_all(&root).unwrap();
 }
