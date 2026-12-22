@@ -203,6 +203,8 @@ export type FlowEvent =
       inputs: ItemSummary[];
       outputs: Record<string, ItemSummary[]>;
       error_count: number;
+      /** Results already kept: the file inside the run and its copy. */
+      saved?: Record<string, string>;
     }
   | { type: "step_skipped"; run_id: string; node_id: string }
   | { type: "step_failed"; run_id: string; node_id: string; error: string }
@@ -216,13 +218,76 @@ export type FlowEvent =
       error: string | null;
     };
 
-/** A step waiting for the user. Never carries a password. */
-export type Pause = {
-  pauseId: string;
+export type FlowChange = "added" | "saved" | "enabled" | "disabled" | "removed";
+export type DisabledReason = "too_many_runs" | "failures" | "invalid";
+export type NotifyTone = "info" | "success" | "celebrate" | "warning";
+
+export interface RunTrigger {
+  kind: string;
+  tool?: string;
+  outcome?: string;
+  files: string[];
+}
+
+/** What the app tells about flows, besides the events of a run. */
+export type HostEvent =
+  | {
+      type: "flows_changed";
+      flow_id: string | null;
+      change: FlowChange | null;
+      created_by: "user" | "chat" | null;
+      own: boolean;
+    }
+  | { type: "flow_disabled"; flow_id: string; name: string; reason: DisabledReason }
+  | { type: "run_queued"; run_id: string; flow_id: string; name: string; trigger: RunTrigger; test: boolean }
+  | { type: "run_dropped"; run_id: string; flow_id: string }
+  | { type: "run_refused"; flow_id: string; code: string }
+  | { type: "notify"; run_id: string; flow_id: string; node_id: string; message: string; tone: string }
+  | { type: "open_panel"; run_id: string; node_id: string; path: string; page: number | null };
+
+export type FlowNotice = FlowEvent | HostEvent;
+
+/** A run in the history of its flow. */
+export interface StoredRun extends RunRecord {
+  trigger: RunTrigger;
+  answers: Record<string, { agent: string; sessionId?: string; text: string }>;
+}
+
+export interface RunBrief {
   runId: string;
-  flowId: string;
-  nodeId: string;
-} & (
+  status: RunStatus;
+  startedAtMs: number;
+  finishedAtMs: number | null;
+  error: string | null;
+  savedFiles: string[];
+}
+
+export interface FlowDetails {
+  flow: Flow;
+  problems: ValidationProblem[];
+  disabledReason: DisabledReason | null;
+  lastRun: RunBrief | null;
+}
+
+/** A step waiting for the user. Never carries a password. */
+export type PauseRequest = { pause_id: string; run_id: string; node_id: string } & (
   | { kind: "approval"; message: string; items: ItemSummary[] }
-  | { kind: "password"; passwordKind: PasswordKind; file: string | null }
+  | { kind: "password"; password_kind: PasswordKind; file: string | null }
 );
+
+export interface WaitingRun {
+  flowId: string;
+  flowName: string;
+  test: boolean;
+  request: PauseRequest;
+}
+
+export type PauseAnswer =
+  | { kind: "approval"; approved: boolean }
+  /** `null` when the user does not want to give it. */
+  | { kind: "password"; password: string | null };
+
+export interface TestRun {
+  runId: string;
+  folder: string;
+}
