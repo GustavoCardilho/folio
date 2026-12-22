@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { strings } from "./i18n.ts";
 import type {
   AppConfig,
@@ -10,8 +10,14 @@ import type {
   InputExpansion,
 } from "./types.ts";
 import type { NoteDocument, NoteSummary } from "./tools/markdown-reader/types.ts";
+import type {
+  MergeProgress,
+  MergeReport,
+  PdfSummary,
+} from "./tools/merge-pdf/types.ts";
 
 const PROGRESS_EVENT = "conversion-progress";
+const MERGE_PROGRESS_EVENT = "merge-progress";
 
 export async function getConfig(): Promise<AppConfig> {
   return invoke<AppConfig>("get_config");
@@ -66,6 +72,52 @@ export async function resolveNoteLink(notePath: string, target: string): Promise
 /** Open a web or mail link in the system's app. */
 export async function openExternal(url: string): Promise<void> {
   return invoke<void>("open_external", { url });
+}
+
+/** Inspect PDFs in order, returning one summary per input path. */
+export async function inspectPdfs(paths: string[]): Promise<PdfSummary[]> {
+  return invoke<PdfSummary[]>("inspect_pdfs", { paths });
+}
+
+/** Merge `inputs` into `output`. Rejects with a `MergeError`. */
+export async function mergePdfs(inputs: string[], output: string): Promise<MergeReport> {
+  return invoke<MergeReport>("merge_pdfs", { inputs, output });
+}
+
+export async function cancelMerge(): Promise<void> {
+  return invoke<void>("cancel_merge");
+}
+
+/** Open a PDF in the system's default viewer. */
+export async function openPdf(path: string): Promise<void> {
+  return invoke<void>("open_pdf", { path });
+}
+
+/** Highlight a file in the system's file manager. */
+export async function revealFile(path: string): Promise<void> {
+  return invoke<void>("reveal_file", { path });
+}
+
+export async function pickSavePdfPath(defaultPath?: string): Promise<string | null> {
+  const selected = await save({
+    title: "Salvar PDF mesclado",
+    defaultPath,
+    filters: [
+      {
+        name: strings.dialogs.pdfFilterName,
+        extensions: ["pdf"],
+      },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function onMergeProgress(
+  handler: (progress: MergeProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<MergeProgress>(MERGE_PROGRESS_EVENT, (ev) => {
+    handler(ev.payload);
+  });
 }
 
 export async function pickMarkdownFile(): Promise<string | null> {
@@ -172,9 +224,14 @@ export async function onNativeFileDrop(
     } else if (event.payload.type === "drop") {
       claim?.onDragStateChange(false);
       handlers.onDragStateChange(false);
-      const mine = claim ? event.payload.paths.filter(claim.accepts) : [];
+      const mine: string[] = [];
+      const others: string[] = [];
+      for (let i = 0; i < event.payload.paths.length; i += 1) {
+        const path = event.payload.paths[i];
+        if (claim && claim.accepts(path)) mine.push(path);
+        else others.push(path);
+      }
       if (claim && mine.length > 0) claim.onDrop(mine);
-      const others = event.payload.paths.filter((path) => !mine.includes(path));
       if (others.length > 0) handlers.onDrop(others);
     }
   });

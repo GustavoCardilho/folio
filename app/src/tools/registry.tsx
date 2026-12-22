@@ -5,6 +5,8 @@ import { Scissors } from "@/components/animate-ui/icons/scissors";
 
 import { MarkdownReaderPage } from "./markdown-reader/MarkdownReaderPage";
 import { READER_TOOL_ID } from "./markdown-reader/reader";
+import { MergePdfPage } from "./merge-pdf/MergePdfPage";
+import { MERGE_TOOL_ID } from "./merge-pdf/merger";
 import { PdfToMarkdownPage } from "./pdf-to-markdown/PdfToMarkdownPage";
 import type { ToolCategory, ToolDefinition } from "./types";
 
@@ -28,12 +30,13 @@ export const TOOLS: ToolDefinition[] = [
     Page: MarkdownReaderPage,
   },
   {
-    id: "merge-pdf",
+    id: MERGE_TOOL_ID,
     name: "Mesclar PDFs",
     tagline: "Junte vários PDFs em um só",
     category: "organize",
     icon: Layers,
-    status: "soon",
+    status: "ready",
+    Page: MergePdfPage,
   },
   {
     id: "split-pdf",

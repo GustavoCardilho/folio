@@ -265,12 +265,24 @@ const BURST = Array.from({ length: 18 }, (_, i) => {
   return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance, round: i % 2 === 0 };
 });
 
-/** A little confetti pop, replayed each time `trigger` changes (a batch finished cleanly). */
+/** A little confetti pop, played only when `trigger` advances while mounted. */
 function Celebration({ trigger }: { trigger: number }) {
   const reduce = useShouldReduceMotion();
-  if (trigger === 0 || reduce) return null;
+  const seenRef = useRef(trigger);
+  const [playKey, setPlayKey] = useState(0);
+
+  useEffect(() => {
+    if (trigger > seenRef.current) {
+      seenRef.current = trigger;
+      setPlayKey(trigger);
+    } else {
+      seenRef.current = trigger;
+    }
+  }, [trigger]);
+
+  if (playKey === 0 || reduce) return null;
   return (
-    <span key={trigger} aria-hidden className="pointer-events-none absolute top-1/2 left-1/2">
+    <span key={playKey} aria-hidden className="pointer-events-none absolute top-1/2 left-1/2">
       {BURST.map((p, i) => (
         <motion.span
           key={i}

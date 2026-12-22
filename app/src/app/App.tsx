@@ -16,6 +16,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { PreferencesProvider } from "@/settings/preferences";
 import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
 import { ReaderProvider } from "@/tools/markdown-reader/reader";
+import { MergerProvider } from "@/tools/merge-pdf/merger";
 import { ConverterProvider } from "@/tools/pdf-to-markdown/converter";
 import { findTool } from "@/tools/registry";
 import { AppSidebar } from "./AppSidebar";
@@ -75,11 +76,13 @@ export function App() {
           <ConfigProvider>
             <NavigationProvider>
               <ReaderProvider>
-                <ConverterProvider>
-                  <TooltipProvider delayDuration={300}>
-                    <Shell />
-                  </TooltipProvider>
-                </ConverterProvider>
+                <MergerProvider>
+                  <ConverterProvider>
+                    <TooltipProvider delayDuration={300}>
+                      <Shell />
+                    </TooltipProvider>
+                  </ConverterProvider>
+                </MergerProvider>
               </ReaderProvider>
             </NavigationProvider>
           </ConfigProvider>
