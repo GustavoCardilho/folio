@@ -4,6 +4,7 @@ import type {
   ConvertFileItem,
   FileProgressStatus,
   FileRow,
+  QueueFilter,
 } from "./types.ts";
 
 export const DEFAULT_FOLDER = "Articles";
@@ -60,7 +61,12 @@ export function partitionPdfPaths(paths: string[]): {
 }
 
 export function isFinishedStatus(status: FileProgressStatus): boolean {
-  return status === "written" || status === "skipped" || status === "error";
+  return (
+    status === "written" ||
+    status === "skipped" ||
+    status === "error" ||
+    status === "cancelled"
+  );
 }
 
 export function isActiveStatus(status: FileProgressStatus): boolean {
@@ -76,13 +82,14 @@ export function enqueueRows(
   pdfPaths: string[],
   nextId: () => string,
 ): { rows: FileRow[]; items: ConvertFileItem[] } {
-  const items: ConvertFileItem[] = [];
-  const added: FileRow[] = [];
+  const items: ConvertFileItem[] = new Array(pdfPaths.length);
+  const added: FileRow[] = new Array(pdfPaths.length);
 
-  for (const path of pdfPaths) {
+  for (let i = 0; i < pdfPaths.length; i += 1) {
+    const path = pdfPaths[i];
     const id = nextId();
-    items.push({ id, path });
-    added.push({
+    items[i] = { id, path };
+    added[i] = {
       id,
       source: path,
       fileName: basename(path),
@@ -92,47 +99,73 @@ export function enqueueRows(
       figures: null,
       warnings: [],
       error: null,
-    });
+    };
   }
 
   // Newest submissions appear at the top so the user immediately sees them.
   return {
-    rows: [...added, ...rows],
+    rows: rows.length === 0 ? added : [...added, ...rows],
     items,
   };
 }
 
-/** Apply a backend progress event to the matching row (or insert if unseen). */
-export function applyProgressEvent(
+/**
+ * Apply a batch of backend progress events in O(rows + events).
+ * Later events in the batch overwrite earlier ones for the same row ID.
+ */
+export function applyProgressBatch(
   rows: FileRow[],
-  event: ConversionProgressEvent,
+  events: readonly ConversionProgressEvent[],
 ): FileRow[] {
-  let matched = false;
-  const updated = rows.map((row) => {
-    if (row.id !== event.id) return row;
-    matched = true;
-    return {
+  if (events.length === 0) return rows;
+
+  const byId = new Map<string, ConversionProgressEvent>();
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i];
+    byId.set(event.id, event);
+  }
+
+  let changed = false;
+  const next = new Array<FileRow>(rows.length);
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const event = byId.get(row.id);
+    if (!event) {
+      next[i] = row;
+      continue;
+    }
+
+    byId.delete(row.id);
+    changed = true;
+    const source = event.source || row.source;
+    const resetting = event.status === "queued" || event.status === "converting";
+
+    next[i] = {
       ...row,
-      source: event.source || row.source,
-      fileName: basename(event.source || row.source),
+      source,
+      fileName: source === row.source ? row.fileName : basename(source),
       status: event.status,
-      note: event.note ?? (event.status === "queued" || event.status === "converting" ? null : row.note),
-      title: event.title ?? (event.status === "queued" || event.status === "converting" ? null : row.title),
+      note: event.note ?? (resetting ? null : row.note),
+      title: event.title ?? (resetting ? null : row.title),
       figures:
         event.figures !== null
           ? event.figures
-          : event.status === "queued" || event.status === "converting"
+          : resetting
             ? null
             : row.figures,
       warnings: event.warnings,
       error: event.error,
     };
-  });
+  }
 
-  if (matched) return updated;
+  if (byId.size === 0) {
+    return changed ? next : rows;
+  }
 
-  return [
-    {
+  const unseen: FileRow[] = [];
+  for (const event of byId.values()) {
+    unseen.push({
       id: event.id,
       source: event.source,
       fileName: basename(event.source),
@@ -142,18 +175,34 @@ export function applyProgressEvent(
       figures: event.figures,
       warnings: event.warnings,
       error: event.error,
-    },
-    ...rows,
-  ];
+    });
+  }
+
+  return [...unseen, ...next];
 }
 
-/** Reset an errored row back to `queued` before re-submitting it. */
-export function resetRowForRetry(rows: FileRow[], id: string): FileRow[] {
-  return rows.map((row) => {
-    if (row.id !== id) return row;
+/** Apply a single backend progress event to the matching row (or insert if unseen). */
+export function applyProgressEvent(
+  rows: FileRow[],
+  event: ConversionProgressEvent,
+): FileRow[] {
+  return applyProgressBatch(rows, [event]);
+}
+
+/** Reset the given rows back to `queued` before re-submitting them, in O(rows + ids). */
+export function resetRowsForRetry(
+  rows: FileRow[],
+  ids: readonly string[],
+): FileRow[] {
+  if (ids.length === 0) return rows;
+  const target = new Set(ids);
+  let changed = false;
+  const next = rows.map((row) => {
+    if (!target.has(row.id)) return row;
+    changed = true;
     return {
       ...row,
-      status: "queued",
+      status: "queued" as const,
       note: null,
       title: null,
       figures: null,
@@ -161,9 +210,54 @@ export function resetRowForRetry(rows: FileRow[], id: string): FileRow[] {
       error: null,
     };
   });
+  return changed ? next : rows;
+}
+
+/** Reset a single row back to `queued` before re-submitting it. */
+export function resetRowForRetry(rows: FileRow[], id: string): FileRow[] {
+  return resetRowsForRetry(rows, [id]);
 }
 
 /** Remove all finished rows while keeping queued and converting rows. */
 export function clearFinishedRows(rows: FileRow[]): FileRow[] {
   return rows.filter((row) => !isFinishedStatus(row.status));
+}
+
+export type StatusCounts = Record<FileProgressStatus, number>;
+
+/** Count rows per status in a single O(rows) pass. */
+export function countByStatus(rows: readonly FileRow[]): StatusCounts {
+  const counts: StatusCounts = {
+    queued: 0,
+    converting: 0,
+    written: 0,
+    skipped: 0,
+    error: 0,
+    cancelled: 0,
+  };
+  for (let i = 0; i < rows.length; i += 1) {
+    counts[rows[i].status] += 1;
+  }
+  return counts;
+}
+
+/** Filter rows by status (`"all"` returns the input array directly). */
+export function filterRows(
+  rows: readonly FileRow[],
+  filter: QueueFilter,
+): readonly FileRow[] {
+  if (filter === "all") return rows;
+  return rows.filter((row) => row.status === filter);
+}
+
+/** Collect every errored row as a backend conversion item for bulk retry. */
+export function failedRowItems(rows: readonly FileRow[]): ConvertFileItem[] {
+  const items: ConvertFileItem[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (row.status === "error") {
+      items.push({ id: row.id, path: row.source });
+    }
+  }
+  return items;
 }
