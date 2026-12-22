@@ -11,7 +11,7 @@ from typing import Any
 
 import pymupdf
 
-from .captions import TextBlock, TextLine, is_caption_text, is_table_caption_text
+from .captions import TextBlock, TextLine, is_caption_text, is_number_text, is_table_caption_text
 from .report import CandidateFigure, Rect, normalize_rect, page_bounds
 
 THIN_RULE_MAX = 3.0
@@ -27,6 +27,12 @@ TABLE_CAPTION_GAP = 28.0
 CELL_EDGE_TOLERANCE = 2.0
 MAX_SHADED_CELLS = 2_000
 RENDER_PAD = 1.5
+# Tallest label written sideways under an axis: a long category name.
+SIDEWAYS_LABEL_MAX = 90.0
+# How far a label must reach into a figure to be cut by its edge.
+CUT_TOLERANCE = 1.0
+# Text this many times larger than most of the page is a title, not a label.
+TITLE_SIZE_RATIO = 1.6
 
 
 def _is_near_white(color: tuple[float, ...] | list[float] | None) -> bool:
@@ -517,7 +523,8 @@ def _is_label_candidate(line: TextLine, parent: TextBlock) -> bool:
     if parent.is_caption or parent.is_table_caption or parent.is_prose_paragraph:
         return False
     text = line.text.strip()
-    if not text or len(text) > 48:
+    # The ticks of an axis often come as one long line without spaces.
+    if not text or (len(text) > 48 and not is_number_text(text)):
         return False
     if is_caption_text(text) or is_table_caption_text(text):
         return False
@@ -527,12 +534,34 @@ def _is_label_candidate(line: TextLine, parent: TextBlock) -> bool:
     return True
 
 
+def _usual_font_size(text_blocks: list[TextBlock]) -> float:
+    """The size of the letter in the middle, when all of the page are put in order of size."""
+    sizes = sorted((line.font_size, len(line.text)) for blk in text_blocks for line in blk.lines)
+    half = sum(count for _, count in sizes) / 2
+    for size, count in sizes:
+        half -= count
+        if half <= 0:
+            return size
+    return 0.0
+
+
+def _is_cut(label: TextLine, figure: Rect, title_size: float) -> bool:
+    """Whether the edge of `figure` runs through `label`. Titles are not labels."""
+    inside = label.bbox.intersect(figure)
+    return (
+        label.font_size < title_size
+        and min(inside.width, inside.height) > CUT_TOLERANCE
+        and not figure.contains(label.bbox)
+    )
+
+
 def _expand_with_labels(
     fig_bbox: Rect,
     text_blocks: list[TextBlock],
     pbounds: Rect,
 ) -> Rect:
     """Expand a vector figure bbox to include internal text and adjacent axis/tick/legend labels."""
+    title_size = TITLE_SIZE_RATIO * _usual_font_size(text_blocks)
     line_pairs: list[tuple[TextLine, TextBlock]] = [
         (line, blk)
         for blk in text_blocks
@@ -574,7 +603,7 @@ def _expand_with_labels(
                 and lb.x1 <= base.x1 + 20.0
                 and lb.horizontal_overlap(base.expand(12.0)) > 0.0
                 and -4.0 <= (lb.y0 - base.y1) <= 16.0
-                and lb.height <= 22.0
+                and (lb.height <= 22.0 or (is_vertical and lb.height <= SIDEWAYS_LABEL_MAX))
             )
             # Right of plot (legend items or secondary y-axis ticks)
             right_ok = (
@@ -584,7 +613,7 @@ def _expand_with_labels(
             )
             # Above plot (bar value labels or single-line short chart title)
             above_ok = (
-                len(blk.lines) == 1
+                (len(blk.lines) == 1 or blk.is_axis)
                 and len(line.text.strip()) <= 42
                 and lb.x0 >= base.x0 - 10.0
                 and lb.x1 <= base.x1 + 10.0
@@ -593,13 +622,18 @@ def _expand_with_labels(
                 and lb.height <= 22.0
             )
 
-            if left_ok or below_ok or right_ok or above_ok:
+            if left_ok or below_ok or right_ok or above_ok or _is_cut(line, base, title_size):
                 expanded = expanded.union(lb)
                 included.add(idx)
                 changed = True
 
         if not changed:
             break
+
+    # The labels taken last may have moved an edge into others.
+    for idx, (line, _blk) in enumerate(line_pairs):
+        if idx not in included and _is_cut(line, expanded, title_size):
+            expanded = expanded.union(line.bbox)
 
     return expanded.clamp(pbounds)
 

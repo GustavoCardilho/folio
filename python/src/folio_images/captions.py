@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 import re
 
@@ -75,6 +76,15 @@ def is_sublabel_text(text: str) -> bool:
     return bool(_SUBLABEL_RE.match(text.strip()))
 
 
+# How much smaller than a caption the labels of a chart are, in points.
+SMALL_PRINT = 1.5
+
+
+def is_number_text(text: str) -> bool:
+    """True for bare numbers, such as the ticks of an axis ("1,6", "-0.2", "2016 2017", "50%")."""
+    return any(c.isdigit() for c in text) and all(c.isdigit() or c.isspace() or c in ".,%+-\u2212\u2013" for c in text)
+
+
 @dataclass(frozen=True)
 class TextLine:
     """One normalized text line on a page."""
@@ -107,15 +117,25 @@ class TextBlock:
         return is_table_caption_text(self.text)
 
     @property
+    def is_axis(self) -> bool:
+        """The numbers of an axis, maybe with its title and other labels."""
+        return _is_axis(self.lines)
+
+    @property
     def is_prose_paragraph(self) -> bool:
         """Heuristic: multi-line body prose block (not a chart label or caption)."""
-        if self.is_caption or self.is_table_caption:
+        if self.is_caption or self.is_table_caption or self.is_axis:
             return False
         if len(self.lines) >= 2 and any(len(line.text) >= 48 for line in self.lines):
             return True
         if len(self.text) >= 75 and len(self.text.split()) >= 10:
             return True
         return False
+
+
+def _is_axis(lines: Sequence[TextLine]) -> bool:
+    numbers = sum(is_number_text(line.text) for line in lines)
+    return len(lines) >= 2 and numbers * 2 >= len(lines)
 
 
 def _join_lines(lines: list[TextLine]) -> str:
@@ -136,6 +156,38 @@ def _make_block(lines: list[TextLine]) -> TextBlock:
     for line in lines[1:]:
         bbox = bbox.union(line.bbox)
     return TextBlock(lines=tuple(lines), bbox=bbox, text=_join_lines(lines))
+
+
+def _is_small_number(line: TextLine, title: TextLine) -> bool:
+    return is_number_text(line.text) and title.font_size - line.font_size > SMALL_PRINT
+
+
+def _split_axes_from_captions(blocks: list[TextBlock]) -> list[TextBlock]:
+    """Take the title of an axis out of the caption above a chart.
+
+    Statistical reports print the unit ("% p.a.") in small letters between the title
+    of the chart and the top number of the axis, which stands right below its start.
+    """
+    result: list[TextBlock] = []
+    for blk in blocks:
+        title, last = blk.lines[0], blk.lines[-1]
+        is_unit = (
+            blk.is_caption
+            and title.font_size - last.font_size > SMALL_PRINT
+            and any(
+                _is_small_number(line, title)
+                and -2.0 <= line.bbox.y0 - last.bbox.y1 <= last.font_size
+                and abs(line.bbox.x0 - last.bbox.x0) <= 2 * last.font_size
+                for other in blocks
+                for line in other.lines
+            )
+        )
+        if is_unit:
+            result.append(_make_block(list(blk.lines[:-1])))
+            result.append(_make_block([last]))
+        else:
+            result.append(blk)
+    return result
 
 
 def extract_text_blocks(page: pymupdf.Page) -> list[TextBlock]:
@@ -183,13 +235,17 @@ def extract_text_blocks(page: pymupdf.Page) -> list[TextBlock]:
             )
             large_gap = v_gap > max(8.0, 0.9 * max_h) or v_gap < -0.5 * max_h
 
-            if starts_new_caption or horizontally_disjoint or same_row_separated or large_gap:
+            starts_axis = is_caption_text(current[0].text) and _is_small_number(line, current[0])
+
+            if starts_new_caption or horizontally_disjoint or same_row_separated or large_gap or starts_axis:
                 blocks.append(_make_block(current))
                 current = [line]
             else:
                 current.append(line)
 
         blocks.append(_make_block(current))
+
+    blocks = _split_axes_from_captions(blocks)
 
     # Merge closely following continuation lines into a caption block when
     # PyMuPDF split a multi-line caption into consecutive blocks.
@@ -217,7 +273,7 @@ def extract_text_blocks(page: pymupdf.Page) -> list[TextBlock]:
             if nxt.is_caption or nxt.is_table_caption:
                 continue
             v_gap = nxt.bbox.y0 - cur_bbox.y1
-            if v_gap < -2.0:
+            if v_gap < -2.0 or _is_small_number(nxt.lines[0], lines[0]):
                 continue
             max_line_h = max(lines[-1].bbox.height, cur_size, 8.0)
             if v_gap > max(6.0, 0.65 * max_line_h):
@@ -225,7 +281,7 @@ def extract_text_blocks(page: pymupdf.Page) -> list[TextBlock]:
             min_w = min(cur_bbox.width, nxt.bbox.width)
             if min_w <= 0 or cur_bbox.horizontal_overlap(nxt.bbox) < 0.4 * min_w:
                 continue
-            if abs(nxt.avg_font_size - cur_size) > 1.5:
+            if abs(nxt.avg_font_size - cur_size) > SMALL_PRINT:
                 continue
             # Do not merge a clearly full-width body paragraph into a narrow caption.
             if nxt.bbox.width > cur_bbox.width * 1.45 and nxt.bbox.width > 180.0:
@@ -315,6 +371,7 @@ def _best_caption_for_figure(
     text_blocks: list[TextBlock],
     *,
     allow_gap: float = 0.0,
+    only_above: bool = False,
 ) -> int | None:
     """Find the closest matching caption index for a figure (below first, then above)."""
     below_matches: list[tuple[float, int]] = []
@@ -339,7 +396,7 @@ def _best_caption_for_figure(
             if gap <= MAX_CAPTION_GAP:
                 above_matches.append((gap, cap_idx))
 
-    if below_matches:
+    if below_matches and not only_above:
         below_matches.sort(key=lambda item: item[0])
         return below_matches[0][1]
     if above_matches:
@@ -416,6 +473,19 @@ def attach_captions_and_merge(
         cap_idx = _best_caption_for_figure(idx, fig, caption_blocks, candidates, text_blocks)
         if cap_idx is not None:
             fig_to_cap[idx] = cap_idx
+
+    # A caption between two figures that each could take it: where captions stand
+    # above, the upper figure has its own on top.
+    for idx, cap_idx in list(fig_to_cap.items()):
+        cap = caption_blocks[cap_idx].bbox
+        if candidates[idx].bbox.cy < cap.cy and any(
+            other == cap_idx and candidates[i].bbox.cy > cap.cy for i, other in fig_to_cap.items()
+        ):
+            own = _best_caption_for_figure(
+                idx, candidates[idx], caption_blocks, candidates, text_blocks, only_above=True
+            )
+            if own is not None and own not in fig_to_cap.values():
+                fig_to_cap[idx] = own
 
     # Pass 2: handle narrow centered captions sitting in the horizontal gap
     # between side-by-side sub-figures (e.g. (a) and (b) sharing a short caption).
