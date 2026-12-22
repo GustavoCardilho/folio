@@ -95,8 +95,8 @@ function DestinationCallout() {
       <div className="min-w-0 flex-1">
         <p className="font-medium">Onde eu guardo o que criar?</p>
         <p className="text-sm text-muted-foreground">
-          Escolha uma pasta de destino e eu salvo tudo lá. Pode ser qualquer pasta, até um cofre do
-          Obsidian.
+          Escolha qualquer pasta do computador e eu salvo tudo lá. Depois, é só ler suas notas aqui
+          mesmo.
         </p>
       </div>
       <AnimateIcon animateOnHover asChild>

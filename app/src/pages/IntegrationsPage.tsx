@@ -169,8 +169,8 @@ function ObsidianSection() {
               ) : null}
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Com ela ligada, as notas prontas ganham um botão <strong>Abrir no Obsidian</strong>.
-              Funciona melhor se a pasta de destino for um cofre do Obsidian.
+              É opcional: você já lê suas notas aqui no Folio. Com ela ligada, as notas ganham um botão{" "}
+              <strong>Abrir no Obsidian</strong>, que funciona melhor se a pasta de destino for um cofre.
             </p>
           </div>
           <Switch
