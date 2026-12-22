@@ -164,7 +164,12 @@ pub fn convert_file_in(
 
     let text = markdown::render(
         &doc,
-        &RenderOptions { assets_dir: assets_rel, keep_alignment: opts.keep_alignment, converted_at: now_iso8601() },
+        &RenderOptions {
+            assets_dir: assets_rel,
+            keep_alignment: opts.keep_alignment,
+            converted_at: now_iso8601(),
+            source_id: String::new(),
+        },
     );
     fs::write(&note_path, text)?;
 
