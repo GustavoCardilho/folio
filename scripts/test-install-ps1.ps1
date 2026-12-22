@@ -55,7 +55,7 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
     [IO.File]::WriteAllText($Path, $Content, $utf8)
 }
 
-function New-FakeReleaseArchive([string]$WorkDir, [string]$Version, [bool]$IncludeShim = $true) {
+function New-FakeReleaseArchive([string]$WorkDir, [string]$Version) {
     $stageRoot = Join-Path $WorkDir "stage-$Version"
     $topDir = Join-Path $stageRoot "folio-$Version"
 
@@ -68,17 +68,6 @@ function New-FakeReleaseArchive([string]$WorkDir, [string]$Version, [bool]$Inclu
     Write-Utf8NoBom (Join-Path $topDir 'README.md') "# Folio $Version`n"
     Write-Utf8NoBom (Join-Path (Join-Path $topDir 'bin') 'folio.exe') "fake-folio-$Version"
     Write-Utf8NoBom (Join-Path (Join-Path $topDir 'bin') 'folio-app.exe') "fake-folio-app-$Version"
-    if ($IncludeShim) {
-        $shimLines = @(
-            '@echo off',
-            'setlocal',
-            'set "FOLIO_BIN_NAME=folio-pdf"',
-            '"%~dp0folio.exe" %*',
-            'set "RC=%ERRORLEVEL%"',
-            'endlocal & exit /b %RC%'
-        )
-        Write-Utf8NoBom (Join-Path (Join-Path $topDir 'bin') 'folio-pdf.cmd') (($shimLines -join "`r`n") + "`r`n")
-    }
     Write-Utf8NoBom (Join-Path (Join-Path $topDir 'engine') 'pyproject.toml') "[project]`nname = `"folio-images`"`nversion = `"$Version`"`n"
     Write-Utf8NoBom (Join-Path (Join-Path $topDir 'engine') 'uv.lock') "version = 1`n"
     Write-Utf8NoBom (Join-Path (Join-Path (Join-Path (Join-Path $topDir 'engine') 'src') 'folio_images') '__init__.py') "# fake`n"
@@ -156,10 +145,9 @@ try {
     New-Item -ItemType Directory -Path $appdataDir -Force | Out-Null
     New-Item -ItemType Directory -Path $vaultDir -Force | Out-Null
 
-    # rel1 omits bin/folio-pdf.cmd to simulate 0.3.0 and older archives; rel2Rc/rel2 include it.
-    $rel1 = New-FakeReleaseArchive $workDir '0.1.0' $false
-    $rel2Rc = New-FakeReleaseArchive $workDir '0.2.0-rc.1' $true
-    $rel2 = New-FakeReleaseArchive $workDir '0.2.0' $true
+    $rel1 = New-FakeReleaseArchive $workDir '0.1.0'
+    $rel2Rc = New-FakeReleaseArchive $workDir '0.2.0-rc.1'
+    $rel2 = New-FakeReleaseArchive $workDir '0.2.0'
     $badSums = Join-Path $workDir 'SHA256SUMS-bad'
     Write-Utf8NoBom $badSums ("0" * 64 + "  $($rel1.AssetName)`n")
 
@@ -207,28 +195,33 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION')) "current/VERSION exists"
     $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
     Assert-Equal $installedVer '0.1.0' "current/VERSION reads 0.1.0"
-    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio.exe')) "current/bin/folio.exe exists"
-    $shimPath = Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio-pdf.cmd'
-    Assert-True (Test-Path -LiteralPath $shimPath) "current/bin/folio-pdf.cmd created for legacy archive"
-    $shimText = Get-Content -LiteralPath $shimPath -Raw
-    Assert-True ($shimText -match 'FOLIO_BIN_NAME=folio-pdf') "folio-pdf.cmd sets FOLIO_BIN_NAME=folio-pdf"
-    Assert-True ($shimText -match '%~dp0folio\.exe') "folio-pdf.cmd delegates to folio.exe"
-    Assert-True ($shimText -match '%\*') "folio-pdf.cmd forwards all arguments"
+    $folioExePath = Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio.exe'
+    $folioPdfExePath = Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio-pdf.exe'
+    $legacyShimPath = Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio-pdf.cmd'
+    Assert-True (Test-Path -LiteralPath $folioExePath) "current/bin/folio.exe exists"
+    Assert-True (Test-Path -LiteralPath $folioPdfExePath) "current/bin/folio-pdf.exe created next to folio.exe"
+    Assert-True (-not (Test-Path -LiteralPath $legacyShimPath)) "no folio-pdf.cmd shim created"
+    Assert-Equal (Get-Content -LiteralPath $folioPdfExePath -Raw) (Get-Content -LiteralPath $folioExePath -Raw) "folio-pdf.exe matches folio.exe"
     Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $prefixDir 'current') 'engine') 'pyproject.toml')) "current/engine/pyproject.toml exists"
     if ($OnWindows) {
         Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'applications') 'Folio.lnk')) "Windows shortcut created in <prefix>/applications/Folio.lnk"
     }
 
-    # 4. Reinstall same version without -Force skips; with -Force reinstalls
-    Write-Host "`n--- 4. Same-version guard & -Force ---" -ForegroundColor Cyan
+    # 4. Reinstall same version without -Force repairs missing folio-pdf.exe and removes leftover folio-pdf.cmd
+    Write-Host "`n--- 4. Same-version guard, repair & -Force ---" -ForegroundColor Cyan
+    Remove-Item -LiteralPath $folioPdfExePath -Force
+    Write-Utf8NoBom $legacyShimPath "@echo off`r`n"
     $r = Invoke-InstallerFile @('install', '-Yes')
     Assert-Equal $r.ExitCode 0 "Reinstall same version without -Force exits 0"
     Assert-True ($r.Output -match 'already installed') "Reports already installed"
+    Assert-True (Test-Path -LiteralPath $folioPdfExePath) "Same-version install repairs missing folio-pdf.exe"
+    Assert-True (-not (Test-Path -LiteralPath $legacyShimPath)) "Same-version install removes leftover folio-pdf.cmd"
 
     $r = Invoke-InstallerFile @('install', '-Yes', '-Force')
     if ($r.ExitCode -ne 0) { Write-Host $r.Output }
     Assert-Equal $r.ExitCode 0 "Reinstall same version with -Force exits 0"
     Assert-True ($r.Output -match 'Activated Folio 0\.1\.0') "Reinstall with -Force re-activates 0.1.0"
+    Assert-True (Test-Path -LiteralPath $folioPdfExePath) "folio-pdf.exe exists after -Force"
 
     # 5. Doctor with installed 0.1.0 and valid config/vault
     Write-Host "`n--- 5. Doctor checks ---" -ForegroundColor Cyan
@@ -240,7 +233,7 @@ try {
     $env:Path = "$currentBin$([IO.Path]::PathSeparator)$prevPath"
     $r = Invoke-InstallerFile @('doctor')
     Assert-True ($r.Output -match 'Installed version: 0\.1\.0') "doctor reports installed version 0.1.0"
-    Assert-True ($r.Output -match 'CLI command:.*folio-pdf\.cmd') "doctor reports folio-pdf.cmd shim"
+    Assert-True ($r.Output -match 'CLI command:.*folio-pdf\.exe') "doctor reports folio-pdf.exe"
     if ($OnWindows) {
         Assert-True ($r.Output -match 'Command on PATH: folio-pdf') "doctor confirms folio-pdf on PATH belongs to this install"
     }
@@ -255,7 +248,7 @@ try {
     $shadowDir = Join-Path $workDir 'shadow-bin'
     New-Item -ItemType Directory -Path $shadowDir -Force | Out-Null
     if ($OnWindows) {
-        Write-Utf8NoBom (Join-Path $shadowDir 'folio-pdf.cmd') "@echo off`r`necho foreign`r`n"
+        Write-Utf8NoBom (Join-Path $shadowDir 'folio-pdf.exe') "foreign-exe"
     } else {
         $foreignCmd = Join-Path $shadowDir 'folio-pdf'
         Write-Utf8NoBom $foreignCmd "#!/bin/sh`necho foreign`n"
@@ -266,11 +259,15 @@ try {
     Assert-True ($r.Output -match 'folio-pdf resolves to .* which is not this Folio installation') "doctor warns when folio-pdf on PATH is not ours"
     $env:Path = $prevPath
 
-    # 6. Update with same version is a no-op
-    Write-Host "`n--- 6. Update (already up to date) ---" -ForegroundColor Cyan
+    # 6. Update with same version repairs missing folio-pdf.exe and removes leftover folio-pdf.cmd
+    Write-Host "`n--- 6. Update (already up to date + repair) ---" -ForegroundColor Cyan
+    Remove-Item -LiteralPath $folioPdfExePath -Force
+    Write-Utf8NoBom $legacyShimPath "@echo off`r`n"
     $r = Invoke-InstallerFile @('update', '-Yes')
     Assert-Equal $r.ExitCode 0 "update with same version exits 0"
     Assert-True ($r.Output -match 'already up to date') "update reports already up to date"
+    Assert-True (Test-Path -LiteralPath $folioPdfExePath) "same-version update repairs missing folio-pdf.exe"
+    Assert-True (-not (Test-Path -LiteralPath $legacyShimPath)) "same-version update removes leftover folio-pdf.cmd"
 
     # 7. Update through prerelease 0.2.0-rc.1 -> 0.2.0 (SemVer + skip checksum warning + old version cleanup)
     Write-Host "`n--- 7. Update SemVer (0.1.0 -> 0.2.0-rc.1 -> 0.2.0, no downgrade) ---" -ForegroundColor Cyan
@@ -292,7 +289,8 @@ try {
     $installedVer = (Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()
     Assert-Equal $installedVer '0.2.0' "current/VERSION updated to 0.2.0"
     Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.2.0')) "versions/0.2.0 exists"
-    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $prefixDir 'current') 'bin') 'folio-pdf.cmd')) "current/bin/folio-pdf.cmd exists after update"
+    Assert-True (Test-Path -LiteralPath $folioPdfExePath) "current/bin/folio-pdf.exe exists after update"
+    Assert-Equal (Get-Content -LiteralPath $folioPdfExePath -Raw) 'fake-folio-0.2.0' "folio-pdf.exe updated to 0.2.0"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.2.0-rc.1'))) "older version 0.2.0-rc.1 deleted after update"
 
     # Attempting to update from 0.2.0 to 0.2.0-rc.1 must NOT downgrade
@@ -332,7 +330,7 @@ try {
     $r = Invoke-InstallerFile @('doctor')
     Assert-Equal $r.ExitCode 1 "doctor exits 1 when Folio is not installed"
 
-    # 11. Reinstall and uninstall with -Purge preserves foreign files in config & install root
+    # 11. Reinstall and uninstall with -Purge preserves foreign files in config, install root, and versions/
     Write-Host "`n--- 11. Uninstall -Purge (preserves foreign files, removes empty dirs) ---" -ForegroundColor Cyan
     $env:FOLIO_ARCHIVE = $rel2.ZipPath
     $env:FOLIO_SHA256SUMS = $rel2.SumsPath
@@ -341,21 +339,34 @@ try {
 
     $foreignConfig = Join-Path (Join-Path $appdataDir 'folio') 'folio.conf'
     $foreignRootFile = Join-Path $prefixDir 'foreign-data.txt'
+    $foreignVerFile = Join-Path (Join-Path (Join-Path $prefixDir 'versions') 'mine') 'f.txt'
+    $foreignVerNote = Join-Path (Join-Path $prefixDir 'versions') 'note.txt'
     Write-Utf8NoBom $foreignConfig "theme = 'other'`n"
     Write-Utf8NoBom $foreignRootFile "keep-me`n"
+    Write-Utf8NoBom $foreignVerFile "keep-ver`n"
+    Write-Utf8NoBom $foreignVerNote "keep-note`n"
+
+    # Re-install with -Force must NOT delete foreign files inside versions/
+    $r = Invoke-InstallerFile @('install', '-Yes', '-Force')
+    Assert-Equal $r.ExitCode 0 "force reinstall with foreign files in versions/ exits 0"
+    Assert-True (Test-Path -LiteralPath $foreignVerFile) "foreign subdir in versions/ survives install"
+    Assert-True (Test-Path -LiteralPath $foreignVerNote) "foreign file in versions/ survives install"
 
     $r = Invoke-InstallerFile @('uninstall', '-Purge', '-Yes')
     if ($r.ExitCode -ne 0) { Write-Host $r.Output }
     Assert-Equal $r.ExitCode 0 "uninstall -Purge with foreign files exits 0"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefixDir 'current'))) "current removed on purge"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $prefixDir 'versions'))) "versions removed on purge"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') '0.2.0'))) "Folio version 0.2.0 removed on purge"
+    Assert-True (Test-Path -LiteralPath $foreignVerFile) "foreign subdir in versions/ survives uninstall -Purge"
+    Assert-True (Test-Path -LiteralPath $foreignVerNote) "foreign file in versions/ survives uninstall -Purge"
     Assert-True (Test-Path -LiteralPath $foreignRootFile) "foreign file in install root survives uninstall -Purge"
     Assert-True (-not (Test-Path -LiteralPath $configFile)) "config.toml removed on -Purge"
     Assert-True (Test-Path -LiteralPath $foreignConfig) "foreign file in config folder survives -Purge"
     Assert-True (Test-Path -LiteralPath $vaultDir) "Obsidian vault STILL untouched after -Purge"
 
     # Remove foreign files, reinstall, and verify empty install root and config dir ARE removed on -Purge
-    Remove-Item -LiteralPath $foreignConfig, $foreignRootFile -Force
+    Remove-Item -LiteralPath $foreignConfig, $foreignRootFile, $foreignVerNote -Force
+    Remove-Item -LiteralPath (Join-Path (Join-Path $prefixDir 'versions') 'mine') -Recurse -Force
     Write-Utf8NoBom $configFile "vault = '$vaultDir'`n"
     $r = Invoke-InstallerFile @('install', '-Yes')
     Assert-Equal $r.ExitCode 0 "reinstall before clean purge exits 0"

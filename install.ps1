@@ -460,6 +460,11 @@ Environment variables:
         if (-not (Test-Path -LiteralPath $Dir)) {
             return $false
         }
+        $item = Get-Item -LiteralPath $Dir -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Write-Info "Kept $Label ($Dir is a symlink/junction)."
+            return $false
+        }
         $remaining = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)
         if ($remaining.Count -eq 0) {
             Remove-Item -LiteralPath $Dir -Force
@@ -467,6 +472,26 @@ Environment variables:
             return $true
         }
         Write-Info "Kept $Label ($Dir contains other files)."
+        return $false
+    }
+
+    function Test-IsOurVersionEntry([System.IO.FileSystemInfo]$Entry) {
+        if ($null -eq $Entry -or -not $Entry.PSIsContainer) {
+            return $false
+        }
+        if (($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            return $false
+        }
+        if ($Entry.Name -like '.staging-*' -or $Entry.Name -like '.old-*') {
+            return $true
+        }
+        if ($Entry.Name -match '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+            $verFile = Join-Path $Entry.FullName 'VERSION'
+            $binFile = Join-Path (Join-Path $Entry.FullName 'bin') 'folio.exe'
+            if ((Test-Path -LiteralPath $verFile) -and (Test-Path -LiteralPath $binFile)) {
+                return $true
+            }
+        }
         return $false
     }
 
@@ -502,20 +527,38 @@ Environment variables:
         }
     }
 
-    function Ensure-CliShim([string]$BinDir) {
-        $shimPath = Join-Path $BinDir 'folio-pdf.cmd'
-        if (-not (Test-Path -LiteralPath $shimPath)) {
-            $shimLines = @(
-                '@echo off',
-                'setlocal',
-                'set "FOLIO_BIN_NAME=folio-pdf"',
-                '"%~dp0folio.exe" %*',
-                'set "RC=%ERRORLEVEL%"',
-                'endlocal & exit /b %RC%'
-            )
-            $shimContent = ($shimLines -join "`r`n") + "`r`n"
-            Write-Utf8NoBom $shimPath $shimContent
-            Write-Ok "Created CLI shim: $shimPath"
+    function Sync-CliCommand([string]$BinDir, [bool]$ForceRecreate = $false) {
+        $folioExe = Join-Path $BinDir 'folio.exe'
+        $folioPdfExe = Join-Path $BinDir 'folio-pdf.exe'
+        $legacyShim = Join-Path $BinDir 'folio-pdf.cmd'
+
+        if (Test-Path -LiteralPath $legacyShim) {
+            Remove-Item -LiteralPath $legacyShim -Force
+            Write-Ok "Removed leftover shim: $legacyShim"
+        }
+
+        if (-not (Test-Path -LiteralPath $folioExe)) {
+            return
+        }
+
+        if ($ForceRecreate -and (Test-Path -LiteralPath $folioPdfExe)) {
+            Remove-Item -LiteralPath $folioPdfExe -Force
+        }
+
+        if (-not (Test-Path -LiteralPath $folioPdfExe)) {
+            $linked = $false
+            try {
+                New-Item -ItemType HardLink -Path $folioPdfExe -Target $folioExe -Force | Out-Null
+                $linked = $true
+            } catch {
+                $linked = $false
+            }
+            if ($linked) {
+                Write-Ok "Linked CLI command: $folioPdfExe -> $folioExe"
+            } else {
+                Copy-Item -LiteralPath $folioExe -Destination $folioPdfExe -Force
+                Write-Ok "Copied CLI command: $folioPdfExe"
+            }
         }
     }
 
@@ -1216,11 +1259,13 @@ public static extern IntPtr SendMessageTimeout(
                 if ($IsUpdate -and -not [string]::IsNullOrEmpty($installedVersion)) {
                     $cmp = Compare-SemVer $targetVersion $installedVersion
                     if ($cmp -le 0 -and -not $doForce) {
+                        Sync-CliCommand $CurrentBinDir $false
                         Write-Ok "Folio $installedVersion is already up to date."
                         return
                     }
                     Write-Info "Updating Folio $installedVersion -> $targetVersion"
                 } elseif (-not $IsUpdate -and -not [string]::IsNullOrEmpty($installedVersion) -and $installedVersion -eq $targetVersion -and -not $doForce) {
+                    Sync-CliCommand $CurrentBinDir $false
                     Write-Ok "Folio $targetVersion is already installed. Use -Force to reinstall."
                     return
                 }
@@ -1249,11 +1294,13 @@ public static extern IntPtr SendMessageTimeout(
                 if ($IsUpdate -and -not [string]::IsNullOrEmpty($installedVersion)) {
                     $cmp = Compare-SemVer $targetVersion $installedVersion
                     if ($cmp -le 0 -and -not $doForce) {
+                        Sync-CliCommand $CurrentBinDir $false
                         Write-Ok "Folio $installedVersion is already up to date (archive is $targetVersion)."
                         return
                     }
                     Write-Info "Updating Folio $installedVersion -> $targetVersion"
                 } elseif (-not $IsUpdate -and -not [string]::IsNullOrEmpty($installedVersion) -and $installedVersion -eq $targetVersion -and -not $doForce) {
+                    Sync-CliCommand $CurrentBinDir $false
                     Write-Ok "Folio $targetVersion is already installed. Use -Force to reinstall."
                     return
                 }
@@ -1272,7 +1319,7 @@ public static extern IntPtr SendMessageTimeout(
 
             # Copy extracted files into staging inside versions/ first
             Copy-Item -LiteralPath $sourceDir -Destination $stagingDir -Recurse -Force
-            Ensure-CliShim (Join-Path $stagingDir 'bin')
+            Sync-CliCommand (Join-Path $stagingDir 'bin') $true
 
             # If reinstalling the same version, release current junction first before replacing versionDir
             $oldVersionBackup = $null
@@ -1315,7 +1362,7 @@ public static extern IntPtr SendMessageTimeout(
             }
 
             foreach ($dir in @(Get-ChildItem -LiteralPath $VersionsDir -Directory -Force)) {
-                if ($dir.Name -ne $targetVersion) {
+                if ($dir.Name -ne $targetVersion -and (Test-IsOurVersionEntry $dir)) {
                     try {
                         Remove-Item -LiteralPath $dir.FullName -Recurse -Force
                         Write-Info "Removed old version: $($dir.Name)"
@@ -1352,7 +1399,8 @@ public static extern IntPtr SendMessageTimeout(
         # 1. Installed version & binaries
         $installed = Get-InstalledVersion
         $cliExe = Join-Path $CurrentBinDir 'folio.exe'
-        $cliShim = Join-Path $CurrentBinDir 'folio-pdf.cmd'
+        $cliPdfExe = Join-Path $CurrentBinDir 'folio-pdf.exe'
+        $legacyShim = Join-Path $CurrentBinDir 'folio-pdf.cmd'
         $appExe = Join-Path $CurrentBinDir 'folio-app.exe'
 
         if (-not [string]::IsNullOrEmpty($installed) -and (Test-Path -LiteralPath $cliExe)) {
@@ -1365,10 +1413,14 @@ public static extern IntPtr SendMessageTimeout(
             $missingRequired = $true
         }
 
-        if (Test-Path -LiteralPath $cliShim) {
-            Write-Ok "CLI command: $cliShim"
+        if (Test-Path -LiteralPath $cliPdfExe) {
+            Write-Ok "CLI command: $cliPdfExe"
         } elseif (Test-Path -LiteralPath $cliExe) {
-            Write-Warn "CLI command: missing shim $cliShim (run 'install -Force' to create it)"
+            Write-Warn "CLI command: missing $cliPdfExe (run 'install' or 'update' to create it)"
+        }
+
+        if (Test-Path -LiteralPath $legacyShim) {
+            Write-Warn "Legacy shim present: $legacyShim (run 'install' or 'update' to remove it)"
         }
 
         if (Test-Path -LiteralPath $appExe) {
@@ -1444,7 +1496,10 @@ public static extern IntPtr SendMessageTimeout(
             if ([string]::IsNullOrEmpty($cmdSource)) {
                 $cmdSource = $resolvedCmd.Definition
             }
-            if (-not [string]::IsNullOrEmpty($cmdSource) -and (Test-PathUnderDir $cmdSource $InstallRoot)) {
+            $isOurCmd = (-not [string]::IsNullOrEmpty($cmdSource)) -and
+                ([IO.Path]::GetFileName($cmdSource) -ieq 'folio-pdf.exe') -and
+                (Test-PathUnderDir $cmdSource $InstallRoot)
+            if ($isOurCmd) {
                 Write-Ok "Command on PATH: folio-pdf -> $cmdSource"
             } else {
                 Write-Warn "PATH: folio-pdf resolves to '$cmdSource', which is not this Folio installation ($CurrentBinDir)"
@@ -1504,8 +1559,12 @@ public static extern IntPtr SendMessageTimeout(
                     Remove-DirectoryOrLink $previousCurrent
                 }
                 if (Test-Path -LiteralPath $VersionsDir) {
-                    Remove-Item -LiteralPath $VersionsDir -Recurse -Force
-                    Write-Ok "Removed $VersionsDir"
+                    foreach ($entry in @(Get-ChildItem -LiteralPath $VersionsDir -Force -ErrorAction SilentlyContinue)) {
+                        if (Test-IsOurVersionEntry $entry) {
+                            Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+                        }
+                    }
+                    [void](Remove-DirIfEmpty $VersionsDir 'versions directory')
                 }
                 if ($HasPrefix -and (Test-PathUnderDir $ShortcutDir $InstallRoot)) {
                     [void](Remove-DirIfEmpty $ShortcutDir 'applications directory')
