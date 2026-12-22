@@ -291,6 +291,19 @@ main() {
         "doctor should warn when folio-pdf on PATH is not ours"
     pass "doctor warns when folio-pdf on PATH is shadowed by a foreign command"
 
+    # Test 6c (Review 2 #4): doctor does NOT warn when a PATH symlink resolves to ours
+    _alias_dir="$WORK_DIR/alias-bin"
+    mkdir -p "$_alias_dir"
+    ln -sfn "$PREFIX/bin/folio-pdf" "$_alias_dir/folio-pdf"
+    _out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="$XDG_CFG" XDG_DATA_HOME="$XDG_DAT" \
+        PATH="$_alias_dir:$PREFIX/bin:$PATH" FOLIO_PREFIX="$PREFIX" FOLIO_SKIP_DEPS=1 \
+        sh "$INSTALLER" doctor 2>&1)
+    assert_contains "$_out" "Command on PATH: folio-pdf -> $_alias_dir/folio-pdf" \
+        "doctor recognizes symlink on PATH that resolves to ours"
+    assert_not_contains "$_out" "is not this Folio installation" \
+        "doctor must not falsely warn when PATH symlink resolves to ours"
+    pass "doctor accepts a PATH folio-pdf symlink that resolves to our installation"
+
     # Test 7: update with same version 0.2.0 says already up to date
     _out=$(HOME="$TEST_HOME" XDG_CONFIG_HOME="$XDG_CFG" XDG_DATA_HOME="$XDG_DAT" \
         FOLIO_PREFIX="$PREFIX" FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
@@ -858,6 +871,29 @@ EOF
         FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
     [ ! -e "$_r2_1_dat/folio" ] || fail "retry uninstall should clean half-removed .old-* dir and empty root"
     pass "cut-short version removal stays recognizable as ours and uninstall fails if removal fails"
+
+    # Test 29 (Review 2 #3): % in path (a%b, a%fb, and space + %) is doubled in Exec=, validates, launches, and uninstalls
+    for _pct_name in 'a%b' 'a%fb' 'my a%fb home'; do
+        _pct_home="$WORK_DIR/$_pct_name"
+        _pct_cfg="$_pct_home/.config"
+        _pct_dat="$_pct_home/.local/share"
+        mkdir -p "$_pct_home"
+        HOME="$_pct_home" XDG_CONFIG_HOME="$_pct_cfg" XDG_DATA_HOME="$_pct_dat" \
+            FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+            FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+        _pct_desktop=$(cat "$_pct_dat/applications/folio-pdf.desktop")
+        assert_contains "$_pct_desktop" "%%" "Exec= must escape % as %% ($_pct_name)"
+        if command -v desktop-file-validate >/dev/null 2>&1; then
+            desktop-file-validate "$_pct_dat/applications/folio-pdf.desktop" || fail "desktop-file-validate rejected % path ($_pct_name)"
+        fi
+        if command -v gio >/dev/null 2>&1; then
+            gio launch "$_pct_dat/applications/folio-pdf.desktop" >/dev/null 2>&1 || fail "gio launch failed on % path ($_pct_name)"
+        fi
+        HOME="$_pct_home" XDG_CONFIG_HOME="$_pct_cfg" XDG_DATA_HOME="$_pct_dat" \
+            FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+        [ ! -e "$_pct_dat/applications/folio-pdf.desktop" ] || fail "folio-pdf.desktop with % should be recognized and removed ($_pct_name)"
+    done
+    pass "desktop entry escapes % as %% in Exec=, validates, launches via gio, and uninstalls cleanly"
 
     printf '\nAll %d tests passed.\n' "$TESTS_RUN"
 }

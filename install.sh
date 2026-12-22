@@ -272,6 +272,14 @@ desktop_entry_exec_values() {
         if (esc) out = out "\\"
         return out
     }
+    function unescape_exec_percent(s,    idx, out) {
+        out = ""
+        while ((idx = index(s, "%%")) > 0) {
+            out = out substr(s, 1, idx - 1) "%"
+            s = substr(s, idx + 2)
+        }
+        return out s
+    }
     BEGIN { in_entry = 0 }
     {
         line = $0
@@ -291,6 +299,12 @@ desktop_entry_exec_values() {
         sub(/[[:space:]]+$/, "", raw)
         raw = unescape_desktop_string(raw)
         tok = raw
+        wrapper = "/bin/sh -c \"exec \\\"\\$0\\\"\" "
+        if (substr(tok, 1, length(wrapper)) == wrapper) {
+            tok = substr(tok, length(wrapper) + 1)
+            sub(/^[[:space:]]+/, "", tok)
+            raw = tok
+        }
         if (substr(tok, 1, 1) == "\"") {
             tok = substr(tok, 2)
             out = ""
@@ -313,8 +327,8 @@ desktop_entry_exec_values() {
             first = tok
             sub(/[[:space:]].*$/, "", first)
         }
-        print first
-        print raw
+        print unescape_exec_percent(first)
+        print unescape_exec_percent(raw)
         exit 0
     }
     ' "$_desktop"
@@ -919,25 +933,33 @@ switch_current_symlink() {
 }
 
 # Quote and escape an Exec executable path per the XDG Desktop Entry Spec.
+# When the path contains '%', wrap via /bin/sh -c so GLib (gio launch) expands
+# '%%' in an argument rather than failing its pre-expansion argv[0] lookup.
 format_desktop_exec() {
     FOLIO_EXEC_BIN="$1" awk 'BEGIN {
         s = ENVIRON["FOLIO_EXEC_BIN"]
-        if (s ~ /[[:space:]"'\''\\><~|&;$*?#()`]/) {
-            out = "\""
-            for (i = 1; i <= length(s); i++) {
-                ch = substr(s, i, 1)
-                if (ch == "\\") {
-                    out = out "\\\\\\\\"
-                } else if (ch == "\"" || ch == "$" || ch == "`") {
-                    out = out "\\\\" ch
-                } else {
-                    out = out ch
-                }
+        has_pct = (index(s, "%") > 0)
+        needs_quote = (has_pct || s ~ /[[:space:]"'\''\\><~|&;$*?#()`]/)
+        out = needs_quote ? "\"" : ""
+        for (i = 1; i <= length(s); i++) {
+            ch = substr(s, i, 1)
+            if (ch == "%") {
+                out = out "%%"
+            } else if (needs_quote && ch == "\\") {
+                out = out "\\\\\\\\"
+            } else if (needs_quote && (ch == "\"" || ch == "$" || ch == "`")) {
+                out = out "\\\\" ch
+            } else {
+                out = out ch
             }
+        }
+        if (needs_quote) {
             out = out "\""
-            print out
+        }
+        if (has_pct) {
+            print "/bin/sh -c \"exec \\\\\"\\\\$0\\\\\"\" " out
         } else {
-            print s
+            print out
         }
     }'
 }
@@ -1804,7 +1826,17 @@ cmd_doctor() {
 
     _path_cmd=$(command -v folio-pdf 2>/dev/null || true)
     if [ -n "$_path_cmd" ]; then
+        _path_cmd_is_ours=0
         if is_our_cli_symlink "$_path_cmd" || path_equals_our_target "$_path_cmd" "current/bin/folio"; then
+            _path_cmd_is_ours=1
+        elif command -v readlink >/dev/null 2>&1 && [ -e "$CURRENT_LINK/bin/folio" ]; then
+            _cmd_real=$(readlink -f "$_path_cmd" 2>/dev/null || true)
+            _our_real=$(readlink -f "$CURRENT_LINK/bin/folio" 2>/dev/null || true)
+            if [ -n "$_cmd_real" ] && [ -n "$_our_real" ] && [ "$_cmd_real" = "$_our_real" ]; then
+                _path_cmd_is_ours=1
+            fi
+        fi
+        if [ "$_path_cmd_is_ours" -eq 1 ]; then
             ok "Command on PATH: folio-pdf -> $_path_cmd"
         else
             warn "PATH: folio-pdf resolves to $_path_cmd, which is not this Folio installation ($CLI_LINK)"
