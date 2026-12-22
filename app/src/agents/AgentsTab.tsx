@@ -144,7 +144,7 @@ function AgentCard({
 }
 
 const PROMISES = [
-  { icon: Eye, title: "Só lê o que está na conversa", text: "Os agentes leem apenas os arquivos que você manda e as pastas onde eles estão." },
+  { icon: Eye, title: "Lê o que está na conversa", text: "Os arquivos que você manda e as pastas deles. PDFs de outros lugares, só com as ferramentas do Folio." },
   { icon: FilePlus2, title: "Só age pelo Folio", text: "Eles usam as ferramentas daqui, como converter, dividir e numerar. Nada de outros programas." },
   { icon: ShieldCheck, title: "Nunca apaga nem substitui", text: "Todo resultado é um arquivo novo. Os seus continuam como estavam." },
   { icon: Send, title: "O pedido vai para o provedor", text: "O que você escreve e o que o agente lê vai para a empresa dele, com a sua conta." },
