@@ -100,6 +100,12 @@ pub fn convert_file_in(
         library::JobStart::Proceed(guard) => guard,
     };
 
+    // Reading the text would take the whole process down with a PDF made to
+    // overflow the stack, which `folio-pdf` recognizes.
+    if let Some(folio_pdf::PdfProblem::Unreadable(detail)) = folio_pdf::inspect(pdf).problem {
+        anyhow::bail!("cannot read {}: {detail}", pdf.display());
+    }
+
     let note_dir = library.dir().to_path_buf();
     fs::create_dir_all(&note_dir)?;
 
