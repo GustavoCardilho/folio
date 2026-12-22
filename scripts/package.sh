@@ -77,9 +77,6 @@ cp "$cli_bin" "$stage/bin/folio${exe_ext}"
 cp "$app_bin" "$stage/bin/folio-app${exe_ext}"
 if [[ "$os" == "linux" ]]; then
   chmod 755 "$stage/bin/folio" "$stage/bin/folio-app"
-else
-  printf '@echo off\r\nsetlocal\r\nset "FOLIO_BIN_NAME=folio-pdf"\r\n"%%~dp0folio.exe" %%*\r\nset "RC=%%ERRORLEVEL%%"\r\nendlocal & exit /b %%RC%%\r\n' \
-    > "$stage/bin/folio-pdf.cmd"
 fi
 
 cp "$root/python/pyproject.toml" "$stage/engine/pyproject.toml"
