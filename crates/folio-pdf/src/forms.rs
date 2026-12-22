@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::Error;
 
-use crate::copy::{entries, get, get_dict, get_items, is_name, number, Copier, Step};
+use crate::copy::{entries, get, get_dict, get_items, is_name, number, text_string, Copier, Step};
 
 /// What to change in a copied field once its object exists.
 pub(crate) struct Patch {
@@ -18,8 +18,8 @@ pub(crate) struct Forms {
     fields: PdfObject,
     calculation_order: PdfObject,
     resources: PdfObject,
-    /// Font names in use, with the base font when it is a plain standard one.
-    fonts: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Font names in use, with what identifies it when it is a standard one.
+    fonts: HashMap<Vec<u8>, Option<String>>,
     renamed_fonts: usize,
     /// Names of top-level fields in use, with the last suffix given to each.
     names: HashMap<String, u32>,
@@ -95,7 +95,7 @@ impl Forms {
                 None => unnamed.extend(get_items(&field, "Kids")?),
             }
         }
-        self.rename_clashing(named, &mut patches)?;
+        self.rename_clashing(copier.dst, named, &mut patches)?;
 
         for field in get_items(&form, "CO")? {
             if field.is_indirect()? && field.is_dict()? {
@@ -110,7 +110,12 @@ impl Forms {
 
     /// Fields with the same name are one field with one value, so a name used
     /// by an earlier file gets a suffix. Within a file, equal names stay equal.
-    fn rename_clashing(&mut self, named: Vec<(i32, String)>, patches: &mut Vec<Patch>) -> Result<(), Error> {
+    fn rename_clashing(
+        &mut self,
+        doc: &PdfDocument,
+        named: Vec<(i32, String)>,
+        patches: &mut Vec<Patch>,
+    ) -> Result<(), Error> {
         let own: HashSet<String> = named.iter().map(|(_, name)| name.clone()).collect();
         let mut renamed = HashMap::new();
         for name in &own {
@@ -130,7 +135,7 @@ impl Forms {
         for (field, name) in named {
             match renamed.get(&name) {
                 Some(new_name) => {
-                    patches.push(Patch { field, key: "T", value: PdfObject::new_string(new_name)? });
+                    patches.push(Patch { field, key: "T", value: text_string(doc, new_name)? });
                 }
                 None => {
                     self.names.entry(name).or_insert(1);
@@ -222,23 +227,38 @@ pub(crate) fn apply(patches: Vec<Patch>, doc: &PdfDocument) -> Result<(), Error>
 }
 
 fn field_name(field: &PdfObject) -> Result<Option<String>, Error> {
-    match get(field, "T")? {
-        Some(name) if name.is_string()? => Ok(Some(match name.as_string() {
-            Ok(name) => name,
-            Err(_) => String::from_utf8_lossy(&name.as_bytes()?).into_owned(),
-        })),
-        _ => Ok(None),
+    let name = match get(field, "T")? {
+        Some(name) if name.is_string()? => name,
+        _ => return Ok(None),
+    };
+    // MuPDF's text ends at the first zero, which would make names equal.
+    let bytes = name.as_bytes()?;
+    if let Some(utf16) = bytes.strip_prefix(b"\xFE\xFF") {
+        let units: Vec<u16> = utf16.as_chunks().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+        return Ok(Some(String::from_utf16_lossy(&units)));
     }
+    Ok(Some(match name.as_string() {
+        Ok(text) if !bytes.contains(&0) => text,
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    }))
 }
 
-/// The base font of a font that is not embedded, and so is the same in any file.
-fn standard_font(font: &PdfObject) -> Result<Option<Vec<u8>>, Error> {
-    let simple = get(font, "Subtype")?.map_or(Ok(false), |subtype| is_name(&subtype, "Type1"))?;
-    if !simple || get(font, "FontDescriptor")?.is_some() {
+/// What tells a standard font that is not embedded from another, as text.
+/// `None` for fonts that say more about themselves, which are never shared.
+fn standard_font(font: &PdfObject) -> Result<Option<String>, Error> {
+    if !get(font, "Subtype")?.map_or(Ok(false), |subtype| is_name(&subtype, "Type1"))? {
         return Ok(None);
     }
-    match get(font, "BaseFont")? {
-        Some(name) if name.is_name()? => Ok(Some(name.as_name()?)),
-        _ => Ok(None),
+    let mut identity = String::new();
+    for key in ["BaseFont", "Encoding"] {
+        let value = match get(font, key)? {
+            Some(value) => value.resolve()?.map_or_else(String::new, |value| value.to_string()),
+            None => String::new(),
+        };
+        identity += &format!("{key} {value} ");
     }
+    let plain = [&b"Type"[..], b"Subtype", b"Name", b"BaseFont", b"Encoding"];
+    let only_plain = entries(font)?.iter().all(|entry| plain.contains(&entry.name.as_slice()));
+    // References mean nothing in another file.
+    Ok((only_plain && !identity.contains(" R")).then_some(identity))
 }

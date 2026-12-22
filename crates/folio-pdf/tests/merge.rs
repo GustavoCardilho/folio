@@ -598,3 +598,72 @@ fn merges_500_small_files() {
     }
     assert_eq!(at(&doc.catalog().unwrap(), "Outlines/Count").as_int().unwrap(), 500);
 }
+
+/// A form with one text field `name`, whose font is `font`, and a free text
+/// annotation. Both ask for `/F1`, which on the page is another font.
+fn form_with_font(path: &Path, name: &str, font: &str) {
+    one_page(
+        path,
+        "x",
+        "/AcroForm << /Fields [6 0 R] /DR << /Font << /F1 8 0 R >> >> >>",
+        "/Annots [6 0 R 7 0 R]",
+        &[
+            &format!("<< /FT /Tx /T {name} /DA (/F1 9 Tf) /Type /Annot /Subtype /Widget /Rect [0 0 9 9] >>"),
+            "<< /Type /Annot /Subtype /FreeText /DA (/F1 14 Tf) /Rect [0 0 9 9] >>",
+            font,
+        ],
+    );
+}
+
+#[test]
+fn renamed_form_fonts_leave_other_annotations_alone() {
+    let case = Case::new();
+    let (a, b) = (case.path("a.pdf"), case.path("b.pdf"));
+    form_with_font(&a, "(a)", "<< /Type /Font /Subtype /TrueType /BaseFont /One >>");
+    form_with_font(&b, "(b)", "<< /Type /Font /Subtype /TrueType /BaseFont /Two >>");
+    let (_, doc) = case.merge(&[a, b]);
+    let annots = at(&page(&doc, 1), "Annots");
+    assert_eq!(string(&at(&annots, "0/DA")), "/FolioF1 9 Tf");
+    assert_eq!(string(&at(&annots, "1/DA")), "/F1 14 Tf");
+}
+
+#[test]
+fn standard_form_fonts_are_shared_only_when_equal() {
+    let case = Case::new();
+    let accents = "/Encoding << /Type /Encoding /Differences [24 /breve /caron] >>";
+    let fonts = ["/Encoding /WinAnsiEncoding", accents, "/Encoding /WinAnsiEncoding", "/FirstChar 32 /Widths [500]"];
+    let inputs: Vec<PathBuf> = fonts
+        .iter()
+        .enumerate()
+        .map(|(index, extra)| {
+            let path = case.path(&format!("{index}.pdf"));
+            let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {extra} >>");
+            form_with_font(&path, &format!("(field{index})"), &font);
+            path
+        })
+        .collect();
+    let (_, doc) = case.merge(&inputs);
+    let form = at(&doc.catalog().unwrap(), "AcroForm");
+    let used: Vec<String> = (0..4).map(|i| string(&at(&form, &format!("Fields/{i}/DA")))).collect();
+    assert_eq!(used, ["/F1 9 Tf", "/FolioF1 9 Tf", "/F1 9 Tf", "/FolioF2 9 Tf"]);
+    assert_eq!(at(&form, "DR/Font/FolioF1/Encoding/Differences/1").as_name().unwrap(), b"breve");
+}
+
+#[test]
+fn clashing_field_names_may_hold_any_character() {
+    let case = Case::new();
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    // Zero bytes, in both encodings, and text outside of ASCII.
+    for (index, name) in ["<FF006162>", "<FEFF006100000062>", "<FEFF00E7D83CDF89>"].iter().enumerate() {
+        let path = case.path(&format!("{index}.pdf"));
+        form_with_font(&path, name, font);
+        let (_, doc) = case.merge(&[path.clone(), path]);
+        let fields = at(&doc.catalog().unwrap(), "AcroForm/Fields");
+        let names = [0, 1].map(|i| at(&fields, &format!("{i}/T")).as_bytes().unwrap());
+        assert_ne!(names[0], names[1]);
+        assert!(names[1].ends_with(b"\0_\x002"), "{:?}", names[1]);
+        if index == 2 {
+            assert_eq!(string(&at(&fields, "1/T")), "ç🎉_2");
+        }
+    }
+}

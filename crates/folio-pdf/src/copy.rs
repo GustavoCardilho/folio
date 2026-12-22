@@ -109,6 +109,12 @@ pub(crate) fn number(value: &PdfObject) -> Result<Option<i32>, Error> {
     Ok(if value.is_indirect()? { Some(value.as_indirect()?) } else { None })
 }
 
+/// A text string, which unlike `PdfObject::new_string` may hold zero characters.
+pub(crate) fn text_string(doc: &PdfDocument, text: &str) -> Result<PdfObject, Error> {
+    let bytes: Vec<u8> = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_be_bytes).collect();
+    byte_string(doc, &bytes)
+}
+
 /// A PDF string with exactly these bytes (`PdfObject::new_string` takes text).
 fn byte_string(doc: &PdfDocument, bytes: &[u8]) -> Result<PdfObject, Error> {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
@@ -317,6 +323,9 @@ impl<'a> Copier<'a> {
         };
         let goto = has(b"S", "GoTo")?;
         let link = has(b"Subtype", "Link")?;
+        // Only fields look fonts up in the form; a free text does so in its page.
+        let form_fonts = !self.fonts.is_empty()
+            && (has(b"Subtype", "Widget")? || !entries.iter().any(|entry| entry.name == b"Subtype"));
 
         let mut copy = self.dst.new_dict_with_capacity(i32::try_from(entries.len()).map_err(Error::from)?)?;
         for Entry { name, key, value } in entries {
@@ -332,7 +341,7 @@ impl<'a> Copier<'a> {
                     self.signed = true;
                     continue;
                 }
-                b"DA" if !self.fonts.is_empty() && value.is_string()? => self.copy_appearance(&value)?,
+                b"DA" if form_fonts && value.is_string()? => self.copy_appearance(&value)?,
                 _ => self.copy_value(value, depth + 1)?,
             };
             copy.dict_put(key, value)?;
