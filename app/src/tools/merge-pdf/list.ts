@@ -74,6 +74,40 @@ export function ensurePdfExtension(filePath: string): string {
   return filePath.toLowerCase().endsWith(".pdf") ? filePath : `${filePath}.pdf`;
 }
 
+/**
+ * Ask the save dialog until it returns a path that already has `.pdf` (or null).
+ * Reopening with the completed name lets Linux GTK's save dialog check overwrite
+ * confirmation on the actual `.pdf` target instead of the extensionless input.
+ */
+export async function resolveSavePdfPath(
+  initialPath: string,
+  pickPath: (defaultPath: string) => Promise<string | null>,
+): Promise<string | null> {
+  let defaultPath = initialPath;
+  while (true) {
+    const selected = await pickPath(defaultPath);
+    if (!selected) return null;
+    const completed = ensurePdfExtension(selected);
+    if (completed === selected) return completed;
+    defaultPath = completed;
+  }
+}
+
+/** Map a viewport pointer Y coordinate to a clamped row index inside the visible scroll box. */
+export function indexFromPointerY(
+  clientY: number,
+  boxTop: number,
+  boxBottom: number,
+  scrollTop: number,
+  rowStride: number,
+  count: number,
+): number {
+  if (count <= 1 || rowStride <= 0) return 0;
+  const clampedY = Math.max(boxTop, Math.min(Math.max(boxTop, boxBottom - 1), clientY));
+  const contentY = clampedY - boxTop + scrollTop;
+  return Math.max(0, Math.min(count - 1, Math.floor(contentY / rowStride)));
+}
+
 /** Create new inspecting rows sorted in natural path order and append them to `rows`. */
 export function appendSortedPaths(
   rows: readonly MergeRow[],
@@ -203,6 +237,24 @@ export function removeRow(rows: readonly MergeRow[], id: string): MergeRow[] {
   return next;
 }
 
+/** Remove every row whose id is in `ids` in O(rows). */
+export function removeRowsByIds(
+  rows: readonly MergeRow[],
+  ids: ReadonlySet<string>,
+): MergeRow[] {
+  if (ids.size === 0 || rows.length === 0) return rows as MergeRow[];
+  let removed = false;
+  const next: MergeRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (ids.has(rows[i].id)) {
+      removed = true;
+    } else {
+      next.push(rows[i]);
+    }
+  }
+  return removed ? next : (rows as MergeRow[]);
+}
+
 /** Remove every row currently flagged with a problem in O(rows). */
 export function removeProblemRows(rows: readonly MergeRow[]): MergeRow[] {
   let hasProblem = false;
@@ -244,7 +296,7 @@ export function chunkArray<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-export type MergeBlockReason = "empty" | "need_two" | "inspecting" | "problems";
+export type MergeBlockReason = "empty" | "need_two" | "expanding" | "inspecting" | "problems";
 
 export interface ListStats {
   total: number;
@@ -257,7 +309,7 @@ export interface ListStats {
 }
 
 /** Compute list totals and merge readiness in a single O(rows) pass. */
-export function summarizeList(rows: readonly MergeRow[]): ListStats {
+export function summarizeList(rows: readonly MergeRow[], isExpanding = false): ListStats {
   let inspecting = 0;
   let problems = 0;
   let pages = 0;
@@ -277,6 +329,8 @@ export function summarizeList(rows: readonly MergeRow[]): ListStats {
     blockReason = "empty";
   } else if (problems > 0) {
     blockReason = "problems";
+  } else if (isExpanding) {
+    blockReason = "expanding";
   } else if (inspecting > 0) {
     blockReason = "inspecting";
   } else if (total < 2) {

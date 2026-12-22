@@ -27,11 +27,11 @@ import {
   appendSortedPaths,
   applyInspectResults,
   chunkArray,
-  ensurePdfExtension,
   markPathProblem,
   moveRow,
-  removeProblemRows,
   removeRow,
+  removeRowsByIds,
+  resolveSavePdfPath,
   reverseRows,
   sortRowsByName,
   suggestOutputPath,
@@ -44,6 +44,11 @@ import type { MergeProgress, MergeRow, PdfProblem } from "./types";
 export const MERGE_TOOL_ID = "merge-pdf";
 
 const INSPECT_CHUNK_SIZE = 100;
+
+interface PendingAddition {
+  pdfs: string[];
+  ignored: number;
+}
 
 interface MergerValue {
   rows: MergeRow[];
@@ -89,7 +94,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   const { say } = useFolio();
 
   const [rows, setRows] = useState<MergeRow[]>([]);
-  const [expandingCount, setExpandingCount] = useState(0);
+  const [isExpanding, setIsExpanding] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [progress, setProgress] = useState<MergeProgress | null>(null);
@@ -98,11 +103,15 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const liveIdsRef = useRef<Set<string>>(new Set());
+  const activeExpansionsRef = useRef<Set<number>>(new Set());
+  const expandTokenRef = useRef(0);
+  const clearGenRef = useRef(0);
+  const pendingAdditionsRef = useRef<PendingAddition[]>([]);
   const mergingRef = useRef(false);
   const cancellingRef = useRef(false);
   const pickingSaveRef = useRef(false);
 
-  const stats = useMemo(() => summarizeList(rows), [rows]);
+  const stats = useMemo(() => summarizeList(rows, isExpanding), [rows, isExpanding]);
 
   // Listen to merge progress events from the Rust backend.
   useEffect(() => {
@@ -170,12 +179,8 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     [say],
   );
 
-  const addExpandedPdfs = useCallback(
+  const appendNow = useCallback(
     (pdfs: string[], ignored: number) => {
-      if (mergingRef.current) {
-        say({ tone: "info", text: copy.busyDrop });
-        return;
-      }
       if (pdfs.length === 0) {
         say({ tone: "info", text: ignored > 0 ? copy.ignoredNonPdf(ignored) : copy.noPdf });
         return;
@@ -194,29 +199,59 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     [inspectAdded, say],
   );
 
+  const flushPendingAdditions = useCallback(() => {
+    if (mergingRef.current || pickingSaveRef.current) return;
+    const queued = pendingAdditionsRef.current;
+    if (queued.length === 0) return;
+    pendingAdditionsRef.current = [];
+    for (let i = 0; i < queued.length; i += 1) {
+      appendNow(queued[i].pdfs, queued[i].ignored);
+    }
+  }, [appendNow]);
+
+  const addExpandedPdfs = useCallback(
+    (pdfs: string[], ignored: number) => {
+      if (pdfs.length === 0) {
+        say({ tone: "info", text: ignored > 0 ? copy.ignoredNonPdf(ignored) : copy.noPdf });
+        return;
+      }
+      if (mergingRef.current || pickingSaveRef.current) {
+        pendingAdditionsRef.current.push({ pdfs, ignored });
+        say({ tone: "info", text: copy.queuedWhileMerging(pdfs.length) });
+        return;
+      }
+      appendNow(pdfs, ignored);
+    },
+    [appendNow, say],
+  );
+
   const addPaths = useCallback(
     async (rawPaths: string[]) => {
       if (rawPaths.length === 0) return;
-      if (mergingRef.current) {
-        say({ tone: "info", text: copy.busyDrop });
-        return;
-      }
 
-      setExpandingCount((n) => n + 1);
+      const gen = clearGenRef.current;
+      const token = ++expandTokenRef.current;
+      activeExpansionsRef.current.add(token);
+      setIsExpanding(true);
+
       try {
         const expanded = await expandInputs(rawPaths);
+        activeExpansionsRef.current.delete(token);
+        setIsExpanding(activeExpansionsRef.current.size > 0);
+        if (gen !== clearGenRef.current) return;
         addExpandedPdfs(expanded.pdfs, expanded.ignored);
       } catch (err) {
+        activeExpansionsRef.current.delete(token);
+        setIsExpanding(activeExpansionsRef.current.size > 0);
+        if (gen !== clearGenRef.current) return;
         say({ tone: "error", text: copy.expandError, detail: formatError(err) });
-      } finally {
-        setExpandingCount((n) => Math.max(0, n - 1));
       }
     },
     [addExpandedPdfs, say],
   );
 
   const chooseFiles = useCallback(async () => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     try {
       const paths = await pickPdfFiles();
       if (paths.length > 0) await addPaths(paths);
@@ -226,7 +261,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   }, [addPaths, say]);
 
   const chooseFolders = useCallback(async () => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     try {
       const paths = await pickInputFolders();
       if (paths.length > 0) await addPaths(paths);
@@ -236,44 +271,48 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   }, [addPaths, say]);
 
   const move = useCallback((fromIndex: number, toIndex: number) => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     setRows((prev) => moveRow(prev, fromIndex, toIndex));
   }, []);
 
   const remove = useCallback((id: string) => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     liveIdsRef.current.delete(id);
     setRows((prev) => removeRow(prev, id));
   }, []);
 
   const removeProblems = useCallback((): number => {
-    if (mergingRef.current) return 0;
-    let removed = 0;
-    setRows((prev) => {
-      for (let i = 0; i < prev.length; i += 1) {
-        if (prev[i].problem !== null) {
-          liveIdsRef.current.delete(prev[i].id);
-          removed += 1;
-        }
+    if (mergingRef.current || pickingSaveRef.current) return 0;
+    const problemIds = new Set<string>();
+    const current = rowsRef.current;
+    for (let i = 0; i < current.length; i += 1) {
+      if (current[i].problem !== null) {
+        problemIds.add(current[i].id);
+        liveIdsRef.current.delete(current[i].id);
       }
-      return removeProblemRows(prev);
-    });
-    return removed;
+    }
+    if (problemIds.size === 0) return 0;
+    setRows((prev) => removeRowsByIds(prev, problemIds));
+    return problemIds.size;
   }, []);
 
   const sortByName = useCallback(() => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     setRows((prev) => sortRowsByName(prev));
   }, []);
 
   const reverse = useCallback(() => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
     setRows((prev) => reverseRows(prev));
   }, []);
 
   const clear = useCallback(() => {
-    if (mergingRef.current) return;
+    if (mergingRef.current || pickingSaveRef.current) return;
+    clearGenRef.current += 1;
+    activeExpansionsRef.current.clear();
+    pendingAdditionsRef.current = [];
     liveIdsRef.current.clear();
+    setIsExpanding(false);
     setRows([]);
   }, []);
 
@@ -300,31 +339,40 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   );
 
   const startMerge = useCallback(async () => {
-    if (mergingRef.current || pickingSaveRef.current) return;
-    const current = rowsRef.current;
-    if (!summarizeList(current).canMerge) return;
+    if (
+      mergingRef.current ||
+      pickingSaveRef.current ||
+      activeExpansionsRef.current.size > 0
+    ) {
+      return;
+    }
+
+    // Snapshot the exact list the user saw when clicking Mesclar.
+    const snapshot = rowsRef.current;
+    if (!summarizeList(snapshot, false).canMerge) return;
+    const inputs = snapshot.map((row) => row.path);
+    const initialDefaultPath = suggestOutputPath(snapshot[0].path);
 
     pickingSaveRef.current = true;
-    let selected: string | null;
+    let output: string | null;
     try {
-      selected = await pickSavePdfPath(suggestOutputPath(current[0].path));
+      output = await resolveSavePdfPath(initialDefaultPath, pickSavePdfPath);
     } catch (err) {
-      say({ tone: "error", text: copy.saveDialogError, detail: formatError(err) });
-      return;
-    } finally {
       pickingSaveRef.current = false;
+      say({ tone: "error", text: copy.saveDialogError, detail: formatError(err) });
+      flushPendingAdditions();
+      return;
     }
 
     // Cancelling the save dialog is silent.
-    if (!selected) return;
-
-    const latest = rowsRef.current;
-    if (!summarizeList(latest).canMerge) return;
-
-    const output = ensurePdfExtension(selected);
-    const inputs = latest.map((row) => row.path);
+    if (!output) {
+      pickingSaveRef.current = false;
+      flushPendingAdditions();
+      return;
+    }
 
     mergingRef.current = true;
+    pickingSaveRef.current = false;
     cancellingRef.current = false;
     setIsMerging(true);
     setIsCancelling(false);
@@ -364,8 +412,9 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       setIsMerging(false);
       setIsCancelling(false);
       setProgress(null);
+      flushPendingAdditions();
     }
-  }, [handleOpenPdf, handleRevealFile, say]);
+  }, [flushPendingAdditions, handleOpenPdf, handleRevealFile, say]);
 
   const cancel = useCallback(async () => {
     if (!mergingRef.current || cancellingRef.current) return;
@@ -379,8 +428,6 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       say({ tone: "error", text: copy.cancelError, detail: formatError(err) });
     }
   }, [say]);
-
-  const isExpanding = expandingCount > 0;
 
   const value = useMemo<MergerValue>(
     () => ({

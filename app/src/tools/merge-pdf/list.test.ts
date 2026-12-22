@@ -6,10 +6,13 @@ import {
   chunkArray,
   compareNatural,
   ensurePdfExtension,
+  indexFromPointerY,
   markPathProblem,
   moveRow,
   removeProblemRows,
   removeRow,
+  removeRowsByIds,
+  resolveSavePdfPath,
   reverseRows,
   sortRowsByName,
   splitPath,
@@ -73,6 +76,31 @@ describe("path helpers", () => {
     expect(ensurePdfExtension("/tmp/out")).toBe("/tmp/out.pdf");
     expect(ensurePdfExtension("/tmp/out.pdf")).toBe("/tmp/out.pdf");
     expect(ensurePdfExtension("C:\\out.PDF")).toBe("C:\\out.PDF");
+  });
+
+  test("reopens save dialog with completed .pdf name as often as needed", async () => {
+    const seen: string[] = [];
+    const answers = ["/out/tese", "/out/tese-v2", "/out/tese-v2.pdf"];
+    const result = await resolveSavePdfPath("/out/cap 1 (mesclado).pdf", async (defaultPath) => {
+      seen.push(defaultPath);
+      return answers.shift() ?? null;
+    });
+    expect(result).toBe("/out/tese-v2.pdf");
+    expect(seen).toEqual([
+      "/out/cap 1 (mesclado).pdf",
+      "/out/tese.pdf",
+      "/out/tese-v2.pdf",
+    ]);
+
+    const cancelled = await resolveSavePdfPath("/out/a (mesclado).pdf", async () => null);
+    expect(cancelled).toBeNull();
+  });
+
+  test("clamps pointer Y to scroll box bounds when computing drag target index", () => {
+    // Scroll box 100..400, scrollTop 0, stride 70, 300 rows -> visible rows 0..4
+    expect(indexFromPointerY(10, 100, 400, 0, 70, 300)).toBe(0);
+    expect(indexFromPointerY(900, 100, 400, 0, 70, 300)).toBe(4);
+    expect(indexFromPointerY(900, 100, 400, 700, 70, 300)).toBe(14);
   });
 });
 
@@ -192,7 +220,7 @@ describe("reordering, sorting, removing and readiness", () => {
     expect(moved.map((r) => r.fileName)).toEqual(["doc 10.pdf", "doc 2.pdf"]);
   });
 
-  test("blocks merge when fewer than two files or still inspecting", () => {
+  test("blocks merge when fewer than two files, expanding, or still inspecting", () => {
     const nextId = makeIdCounter();
     const { rows } = appendSortedPaths([], ["/a.pdf"], nextId);
     expect(summarizeList(rows)).toMatchObject({ canMerge: false, blockReason: "inspecting" });
@@ -201,6 +229,21 @@ describe("reordering, sorting, removing and readiness", () => {
       { id: rows[0].id, summary: { path: "/a.pdf", pages: 1, bytes: 10, problem: null } },
     ]);
     expect(summarizeList(readyOne)).toMatchObject({ canMerge: false, blockReason: "need_two" });
+
+    const { rows: two } = appendSortedPaths(readyOne, ["/b.pdf"], nextId);
+    const readyTwo = applyInspectResults(two, [
+      { id: two[1].id, summary: { path: "/b.pdf", pages: 2, bytes: 20, problem: null } },
+    ]);
+    expect(summarizeList(readyTwo, false)).toMatchObject({ canMerge: true, blockReason: null });
+    expect(summarizeList(readyTwo, true)).toMatchObject({ canMerge: false, blockReason: "expanding" });
+  });
+
+  test("removes rows by id set purely without touching other rows", () => {
+    const nextId = makeIdCounter();
+    const { rows } = appendSortedPaths([], ["/a.pdf", "/b.pdf", "/c.pdf"], nextId);
+    const remaining = removeRowsByIds(rows, new Set([rows[0].id, rows[2].id]));
+    expect(remaining.map((r) => r.fileName)).toEqual(["b.pdf"]);
+    expect(removeRowsByIds(rows, new Set(["unknown"]))).toBe(rows);
   });
 
   test("marks rows matching a failed path during merge", () => {

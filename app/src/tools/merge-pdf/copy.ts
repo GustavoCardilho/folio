@@ -42,7 +42,7 @@ export const copy = {
   dropSubtitle: "Os arquivos entram em ordem natural. Depois você arruma a ordem como quiser.",
   dropCompactIdle: "Arraste mais PDFs ou pastas para adicionar ao final",
   dropCompactActive: "Pode soltar para adicionar ao final!",
-  dropLocked: "Mesclagem em andamento — a lista volta a ficar livre assim que terminar.",
+  dropLocked: "Estou juntando seus PDFs. Já libero a lista.",
   chooseFiles: "Escolher arquivos",
   chooseFolder: "Escolher pasta",
   addFiles: "Arquivos",
@@ -53,7 +53,7 @@ export const copy = {
   sortByName: "Ordenar por nome",
   reverseOrder: "Inverter",
   clearList: "Limpar",
-  removeProblems: "Remover com problema",
+  removeProblems: "Remover os que têm problema",
   mergeButton: "Mesclar",
   cancelButton: "Cancelar",
   cancellingButton: "Cancelando…",
@@ -82,13 +82,21 @@ export const copy = {
     return count === 1 ? "1 arquivo com problema" : `${formatCount(count)} arquivos com problema`;
   },
 
-  blockHint(reason: "need_two" | "inspecting" | "problems", stats: { problems: number; inspecting: number }): string {
+  blockHint(
+    reason: "need_two" | "expanding" | "inspecting" | "problems",
+    stats: { problems: number; inspecting: number },
+    isExpanding = false,
+  ): string {
     if (reason === "problems") {
       const base =
         stats.problems === 1
           ? "1 arquivo tem problema — remova para poder mesclar."
           : `${formatCount(stats.problems)} arquivos têm problema — remova para poder mesclar.`;
+      if (isExpanding) return `${base} Ainda procurando mais PDFs.`;
       return stats.inspecting > 0 ? `${base} Ainda lendo mais ${formatCount(stats.inspecting)}.` : base;
+    }
+    if (reason === "expanding") {
+      return "Procurando PDFs nas pastas… assim que terminar você já pode mesclar.";
     }
     if (reason === "inspecting") {
       return stats.inspecting === 1
@@ -116,7 +124,11 @@ export const copy = {
       : `Deixei ${formatCount(count)} arquivos de fora: só dá para juntar PDFs.`;
   },
   noPdf: "Não achei nenhum PDF aí. Tente arrastar arquivos .pdf ou uma pasta com eles.",
-  busyDrop: "Espera eu terminar de mesclar antes de mexer na lista.",
+  queuedWhileMerging(count: number): string {
+    return count === 1
+      ? "Guardei 1 PDF aqui — coloco na lista assim que eu terminar de juntar."
+      : `Guardei ${formatCount(count)} PDFs aqui — coloco na lista assim que eu terminar de juntar.`;
+  },
   expandError: "Não consegui abrir as pastas que você escolheu.",
   inspectError: "Não consegui ler as informações de alguns arquivos.",
   pickError: "Não consegui abrir a janela de arquivos.",
@@ -222,7 +234,7 @@ export function formatMergeError(error: MergeError): MergeErrorMessage {
     case "cancelled":
       return {
         tone: "info",
-        text: "Mesclagem cancelada. Sua lista continua aqui se quiser tentar de novo.",
+        text: "Parei por aqui. Sua lista continua como estava.",
       };
     case "no_inputs":
       return {

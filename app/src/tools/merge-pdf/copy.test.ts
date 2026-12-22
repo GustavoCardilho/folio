@@ -34,7 +34,7 @@ describe("formatMergeError", () => {
     const msg = formatMergeError({ code: "cancelled", path: null, detail: "cancelled by user" });
     expect(msg.tone).toBe("info");
     expect(msg.detail).toBeUndefined();
-    expect(msg.text).toContain("cancelada");
+    expect(msg.text).toBe("Parei por aqui. Sua lista continua como estava.");
   });
 
   test("mentions the offending file name when provided", () => {
