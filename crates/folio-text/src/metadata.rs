@@ -160,7 +160,7 @@ fn parse_iso8601_passthrough(s: &str) -> Option<String> {
     }
     let year: u16 = s[0..4].parse().ok()?;
     let month: u8 = s[5..7].parse().ok()?;
-    let day: u8 = s[8..10].parse().ok()?;
+    let day: u8 = s.get(8..10)?.parse().ok()?;
     if year == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
@@ -176,7 +176,7 @@ fn parse_iso8601_passthrough(s: &str) -> Option<String> {
     }
     let hour: u8 = time_part[0..2].parse().ok()?;
     let min: u8 = time_part[3..5].parse().ok()?;
-    let sec: u8 = time_part[6..8].parse().ok()?;
+    let sec: u8 = time_part.get(6..8)?.parse().ok()?;
     if hour > 23 || min > 59 || sec > 60 {
         return None;
     }
@@ -202,6 +202,24 @@ fn parse_iso8601_passthrough(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::parse_pdf_date;
+
+    #[test]
+    fn odd_dates_with_accents_are_not_dates() {
+        for date in [
+            "2024-05-1ç",
+            "2024-05-çã",
+            "çãé-05-12",
+            "2024-05-12T10:30:1é",
+            "2024-05-12T10:30:45çZ",
+            "2024-05-12T10:30:45.1ç",
+            "D:20240512103045ç",
+            "D:2024ção",
+            "ção",
+            "20 de março de 2024",
+        ] {
+            assert_eq!(parse_pdf_date(date), None, "{date}");
+        }
+    }
 
     #[test]
     fn parses_standard_pdf_dates() {

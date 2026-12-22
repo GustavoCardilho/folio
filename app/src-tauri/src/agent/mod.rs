@@ -168,7 +168,8 @@ impl AgentManager {
         let active_map = Arc::clone(&self.active);
         let detector = Arc::clone(&self.detector);
 
-        tokio::spawn(async move {
+        // Not `tokio::spawn`: the caller may be in no runtime (see the tests).
+        tauri::async_runtime::spawn(async move {
             let emit = Arc::new(emit);
             if let Some(reason) = detector.blocked(request.agent) {
                 emit(AgentEvent::error(&request.chat_id, turn, AgentErrorCode::Failed, reason));
@@ -538,6 +539,28 @@ printf '%s\n' '{"type":"turn.completed"}'
             }
         }
         assert!(saw_done);
+    }
+
+    /// The app sends from the window's thread, which is in no async runtime. Not
+    /// a `tokio::test` on purpose: that would hide a panic that closes the app.
+    #[test]
+    fn a_turn_can_be_started_outside_a_runtime() {
+        let dir = tempdir().unwrap();
+        let bins = HashMap::from([(AgentId::Claude, dir.path().join("does-not-exist-claude"))]);
+        let manager = AgentManager::with_overrides(dir.path().join("ws"), None, None, bins);
+        let req = AgentSendRequest {
+            chat_id: "window".into(),
+            agent: AgentId::Claude,
+            text: "oi".into(),
+            context: AgentContext::default(),
+            attachments: vec![],
+            session_id: None,
+            model: None,
+        };
+        let (events, received) = std::sync::mpsc::channel();
+        manager.send(req, move |event| drop(events.send(event))).unwrap();
+        let event = received.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(matches!(event.kind, AgentEventKind::Error { code: AgentErrorCode::NotInstalled, .. }), "{event:?}");
     }
 
     #[tokio::test]

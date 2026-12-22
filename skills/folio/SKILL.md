@@ -1,6 +1,6 @@
 ---
 name: folio
-description: Inspect, convert, merge, split, rotate, organize, watermark, number, protect, and unlock PDFs, write Markdown notes, manage triggers, and drive the open Folio desktop app live with the `folio-pdf` CLI.
+description: Inspect, convert, merge, split, rotate, organize, watermark, number, protect, and unlock PDFs, write Markdown notes, build flows that run by themselves, and drive the open Folio desktop app live with the `folio-pdf` CLI.
 ---
 
 # Folio
@@ -58,21 +58,22 @@ Always pass `--json` when invoking `folio-pdf` so stdout contains one final JSON
   Opens an existing `.pdf` or `.md` file (absolute path) in the Folio app's side panel, optionally jumping to 1-based page `<n>`.
 - `folio-pdf app show <tool> [files...] --json`
   Switches the Folio app to a tool and optionally preloads files (absolute paths).
-  Available tools: `pdf-to-markdown`, `markdown-reader`, `pdf-reader`, `merge-pdf`, `split-pdf`, `rotate-pdf`, `organize-pdf`, `watermark-pdf`, `number-pages-pdf`, `protect-pdf`, `unlock-pdf`, `automations`.
+  Available tools: `pdf-to-markdown`, `markdown-reader`, `pdf-reader`, `merge-pdf`, `split-pdf`, `rotate-pdf`, `organize-pdf`, `watermark-pdf`, `number-pages-pdf`, `protect-pdf`, `unlock-pdf`, `flows`.
 
-### Manage triggers (automations)
+### Build flows (steps that run after a trigger)
 
-- `folio-pdf automation add --name <name> --prompt <prompt> [--agent <agent>] (--on-event <done|failed> [--tool <tool>...] [--name-contains <text>] | --folder <dir> | --daily <HH:MM> | --manual) --json`
-  Saves a new trigger rule (automation). Rules created through the CLI always arrive turned off so the user can review and enable them in Folio.
-  - `--on-event done|failed`: fires when a Folio job finishes or fails (repeat `--tool` to filter, or omit `--tool` to match any tool; optional `--name-contains` filters by filename).
-  - `--folder <dir>`: fires when a new PDF arrives in `<dir>`.
-  - `--daily <HH:MM>`: fires once per day at 24-hour local time `HH:MM`.
-  - `--manual`: runs only when the user starts it.
-- `folio-pdf automation list --json` — list all saved triggers.
-- `folio-pdf automation show <id> --json` — inspect one trigger and its recent runs by ID.
-- `folio-pdf automation enable <id> --json` — enable a trigger (user-only; refused inside agent sessions).
-- `folio-pdf automation disable <id> --json` — disable a trigger.
-- `folio-pdf automation remove <id> --json` — remove a trigger (user-only; refused inside agent sessions).
+- `folio-pdf workflow steps --json` — every step, with its inputs, output names and parameters, and the `{{variables}}` texts accept. Read it before writing a flow.
+- `folio-pdf workflow validate --json '<flow>'` — list what is wrong with a flow without saving it.
+- `folio-pdf workflow add --json '<flow>'` — save a new flow. It arrives off and opens in Folio for the user to review.
+- `folio-pdf workflow update <id> --json '<flow>'` — replace a flow that is off.
+- `folio-pdf workflow list --json`, `folio-pdf workflow show <id> --json` (problems, last runs), `folio-pdf workflow disable <id> --json`.
+- `folio-pdf workflow run <id> [files...] --json` — ask the open app to run a flow that is on.
+
+A flow has exactly one `trigger.*` step and no cycles; `output` is `main` unless the step has several. Leave positions out:
+
+```json
+{"name":"Numerar PDFs mesclados","nodes":[{"id":"t","kind":"trigger.event","params":{"tools":["merge"],"outcome":"done"}},{"id":"n","kind":"pdf.number_pages"},{"id":"s","kind":"output.save_copy","params":{"subfolder":"Numerados"}}],"edges":[{"from":"t","output":"main","to":"n"},{"from":"n","output":"main","to":"s"}]}
+```
 
 ### Skill document
 
@@ -83,7 +84,7 @@ Always pass `--json` when invoking `folio-pdf` so stdout contains one final JSON
 When the Folio desktop app is open, `folio-pdf` automatically streams job progress and completion events to it (including a single final batch event for multi-file runs). The app shows your work live, refreshes the notes library, and lets the user open results directly.
 
 - After creating a PDF or Markdown note that the user wants to view, open it for them with `folio-pdf app open <file> --json` (or `--page <n>` for a specific PDF page).
-- After creating a trigger rule with `folio-pdf automation add`, direct the user to review and turn it on with `folio-pdf app show automations --json`.
+- After saving a flow, tell the user it is off and ask them to review it and turn it on; `folio-pdf app show flows --json` opens the page.
 - If no Folio app is open, `app open` and `app show` return `{"ok":false,"error":{"code":"no_app",...}}`; job commands (`convert`, `merge`, `split`, `rotate`, `organize`, `watermark`, `number`, `protect`, `unlock`, `note`) still succeed normally.
 
 ## Safety rules
@@ -93,5 +94,5 @@ When the Folio desktop app is open, `folio-pdf` automatically streams job progre
   - When a PDF is locked, send the user to unlock it in Folio with `folio-pdf app show unlock-pdf <file> --json` (or `folio-pdf app open <file> --json` if they only want to read it).
   - When the user wants to add a password to a PDF, send them to `folio-pdf app show protect-pdf <file> --json`.
 - **Never delete or replace files.** No Folio command deletes user files, and replacing existing files is refused inside agent sessions (`needs_user`). If an output file already exists, pick a new output name; the user can replace files directly in the Folio app.
-- **Triggers need human approval.** Always create triggers turned off via `folio-pdf automation add`, then let the user review and enable them in Folio. Never try to bypass the `FOLIO_AGENT=1` restriction on `automation enable` or `automation remove`.
+- **Flows need human approval.** Turning on or removing flows and changing one that is on are refused inside agent sessions (`forbidden`): ask the user to do it in Folio. Never put a password in a flow; Folio asks for it when it runs.
 - **Stay within the user's request.** Only read or write files and folders involved in the current task. Agents write notes only to the configured destination and cannot write into hidden folders under the home directory (such as `~/.config` or `~/.claude`).

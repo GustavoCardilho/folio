@@ -1,5 +1,4 @@
 pub mod app;
-pub mod automation;
 pub mod common;
 pub mod convert;
 pub mod info;
@@ -15,6 +14,7 @@ pub mod split;
 pub mod text;
 pub mod unlock;
 pub mod watermark;
+pub mod workflow;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -63,8 +63,8 @@ pub enum Command {
     Inspect(inspect::InspectArgs),
     /// Send live actions to an open Folio desktop app.
     App(app::AppArgs),
-    /// Manage saved Folio automations.
-    Automation(automation::AutomationArgs),
+    /// Manage the flows Folio runs: steps chained after a trigger.
+    Workflow(workflow::WorkflowArgs),
     /// Print the embedded Folio agent skill document.
     Skill(skill::SkillArgs),
 }
@@ -86,7 +86,7 @@ impl Command {
             Command::Note(a) => a.json,
             Command::Inspect(a) => a.json,
             Command::App(a) => a.json,
-            Command::Automation(a) => a.json,
+            Command::Workflow(a) => a.wants_json(),
             Command::Skill(a) => a.json,
         }
     }
@@ -109,7 +109,7 @@ impl Command {
             | Command::Note(_)
             | Command::Inspect(_)
             | Command::App(_)
-            | Command::Automation(_)
+            | Command::Workflow(_)
             | Command::Skill(_) => false,
         }
     }
@@ -132,7 +132,7 @@ impl Command {
             | Command::Note(_)
             | Command::Inspect(_)
             | Command::App(_)
-            | Command::Automation(_)
+            | Command::Workflow(_)
             | Command::Skill(_) => None,
         }
     }
@@ -215,7 +215,7 @@ pub fn run(command: Command) -> Result<(), CliError> {
         Command::Note(args) => note::run(args),
         Command::Inspect(args) => inspect::run(args),
         Command::App(args) => app::run(args),
-        Command::Automation(args) => automation::run(args),
+        Command::Workflow(args) => workflow::run(args),
         Command::Skill(args) => skill::run(args),
     }
 }

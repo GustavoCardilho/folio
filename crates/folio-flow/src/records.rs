@@ -159,6 +159,9 @@ pub enum FlowEvent {
         inputs: Vec<ItemSummary>,
         outputs: BTreeMap<String, Vec<ItemSummary>>,
         error_count: usize,
+        /// Results already copied to the output folder: file in the run folder -> its copy.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        saved: BTreeMap<String, String>,
     },
     StepSkipped {
         run_id: String,

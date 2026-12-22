@@ -6,8 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use folio_cli::live::LiveWriter;
 use folio_pdf::{MergePhase, PdfProblem};
 use serde::Serialize;
+
+use crate::pdf_tools::live_abs_path;
 
 pub const MERGE_PROGRESS_EVENT: &str = "merge-progress";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -195,6 +198,29 @@ impl MergeJob {
             bytes: report.bytes,
             signed_inputs: report.signed_inputs.iter().map(|path| display(path)).collect(),
         })
+    }
+}
+
+impl MergeJob {
+    /// Like [`Self::run`], telling the live files, as every other tool does.
+    pub fn run_live(
+        self,
+        inputs: Vec<String>,
+        output: String,
+        live: &LiveWriter,
+        emit: impl Fn(MergeProgress),
+    ) -> Result<MergeReport, MergeError> {
+        let files: Vec<String> = inputs.iter().map(|path| live_abs_path(path)).collect();
+        let total = files.len();
+        live.job_started("merge", files.clone(), total);
+        let result = self.run(inputs, output, emit);
+        match &result {
+            Ok(report) => {
+                live.job_done("merge", files, vec![live_abs_path(&report.output)], total, total, None)
+            }
+            Err(err) => live.job_failed("merge", files, Vec::new(), 0, total, err.code),
+        };
+        result
     }
 }
 

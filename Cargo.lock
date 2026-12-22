@@ -1072,6 +1072,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "folio-cli",
+ "folio-flow",
  "folio-pdf",
  "libc",
  "percent-encoding",
@@ -1094,6 +1095,7 @@ dependencies = [
  "anyhow",
  "clap",
  "folio-core",
+ "folio-flow",
  "folio-pdf",
  "folio-text",
  "mupdf",
