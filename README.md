@@ -8,12 +8,14 @@
 # Folio
 
 Turn digital PDF articles (English and Portuguese) into clean, editable
-[Obsidian](https://obsidian.md) notes, with headings, bold and italics,
-figures with captions, footnotes, references and metadata.
+Markdown notes, with headings, bold and italics, figures with captions,
+footnotes, references and metadata. Convert as many files as you want at
+once and read the notes right in Folio. [Obsidian](https://obsidian.md) is
+an optional integration, not a requirement.
 
 ```
-article.pdf  ──►  folio  ──►  Vault/Articles/Article Title.md
-                              Vault/Articles/assets/article-title/fig-1.png
+article.pdf  ──►  folio  ──►  Notes/Articles/Article Title.md
+                              Notes/Articles/assets/article-title/fig-1.png
 ```
 
 - **Rust** reads the text: fonts, sizes, styles and positions, then rebuilds
@@ -103,7 +105,7 @@ file:
 - Windows: `%APPDATA%\folio\config.toml`
 
 ```toml
-vault = "/home/you/Obsidian"     # Windows: 'C:\Users\you\Documents\Obsidian'
+vault = "/home/you/Documents/Folio"  # any folder, or an Obsidian vault
 folder = "Articles"              # folder inside the vault for converted notes
 ```
 
@@ -115,7 +117,16 @@ asks for the vault the first time you open it and saves it in the same file.
 1. Open **Folio** from the app menu / Start Menu (or run `folio-app`).
 2. Pick your vault the first time.
 3. Drag PDFs onto the window (or click **Escolher arquivos**).
-4. Click **Abrir no Obsidian** next to a finished file.
+4. Click **Ler** next to a finished file to read the note in Folio, or
+   **Abrir no Obsidian** if that integration is on.
+
+There is no limit on the number of files: drop whole folders, subfolders
+included. Folio queues them and converts 2 to 6 at a time, depending on your
+machine. You can cancel what is still waiting and retry everything that failed.
+
+The **Leitor de Markdown** tool lists the notes in your destination folder and
+opens any `.md` file from your computer. It is read-only, and never runs
+scripts or loads remote content from a note.
 
 ### 2b. Convert from the command line
 
@@ -133,7 +144,7 @@ folio convert paper.pdf --vault ~/Obsidian --folder "Reading/Papers"
 Each PDF becomes `<vault>/<folder>/<Article title>.md`, and its figures go to
 `<vault>/<folder>/assets/<article-title>/`.
 
-### 3. Open the note in Obsidian
+### 3. Open the note
 
 You get a note like this, ready to edit:
 
@@ -149,6 +160,7 @@ keywords:
   - document indexing
 lang: en
 source: paper.pdf
+source_id: 9f2c…            # SHA-256 of the PDF, so Folio recognizes it later
 tags: [article]
 ---
 
@@ -177,7 +189,7 @@ Users expect newly published material to become searchable in *near-real-time* .
 |---|---|
 | `--vault <dir>` | Vault root (overrides the config file). |
 | `--folder <name>` | Folder inside the vault (default `Articles`). |
-| `--overwrite` | Replace a note converted earlier from the same PDF. **Without it, Folio never overwrites a note**, so your edits are safe. |
+| `--overwrite` | Replace a note converted earlier from the same PDF, recognized by its content and not by its file name. **Without it, Folio never overwrites a note**, so your edits are safe. If several notes come from the same PDF (a copy you annotated, for example), none is touched. |
 | `--no-images` | Text only, no figure extraction. |
 | `--keep-alignment` | Keep centered/right-aligned paragraphs as HTML (`<p align="center">`). Off by default to keep notes easy to edit. |
 | `--crossref` | Fill missing title/authors/year from [CrossRef](https://www.crossref.org). Sends **only the DOI**; nothing else leaves your machine. |

@@ -1,6 +1,6 @@
 [package]
 name = "folio-cli"
-description = "Convert digital PDF articles into Obsidian Markdown notes"
+description = "Convert digital PDF articles into Markdown notes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
