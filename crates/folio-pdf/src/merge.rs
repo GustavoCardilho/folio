@@ -77,7 +77,8 @@ impl MergeError {
     }
 }
 
-/// Merges `inputs`, in order, into `output`, replacing it if it exists.
+/// Merges `inputs`, in order, into `output`. An `output` that exists, even if
+/// it only appears during the merge, is an error unless `replace` is set.
 ///
 /// The inputs are never modified. The result is assembled in memory and written
 /// next to `output` before taking its place. Setting `cancel` stops the merge;
@@ -85,16 +86,18 @@ impl MergeError {
 pub fn merge(
     inputs: &[PathBuf],
     output: &Path,
+    replace: bool,
     mut on_progress: impl FnMut(MergeProgress),
     cancel: &AtomicBool,
 ) -> Result<MergeReport, MergeError> {
-    catch_unwind(AssertUnwindSafe(|| run(inputs, output, &mut on_progress, cancel)))
+    catch_unwind(AssertUnwindSafe(|| run(inputs, output, replace, &mut on_progress, cancel)))
         .unwrap_or_else(|_| Err(MergeError::Internal("PDF backend panic".into())))
 }
 
 fn run(
     inputs: &[PathBuf],
     output: &Path,
+    replace: bool,
     on_progress: &mut dyn FnMut(MergeProgress),
     cancel: &AtomicBool,
 ) -> Result<MergeReport, MergeError> {
@@ -107,6 +110,9 @@ fn run(
         source::check_file(input).map_err(|problem| MergeError::from_problem(input, problem))?;
     }
     check_output(inputs, output, cancel)?;
+    if !replace && output.symlink_metadata().is_ok() {
+        return Err(MergeError::write_failed(output, "it already exists"));
+    }
     // Through a link, replace the file it points to and not the link.
     let target = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
     // Find out that the folder is not writable before the long part.
@@ -131,7 +137,8 @@ fn run(
     save(&doc, &temporary).map_err(|err| MergeError::write_failed(output, err))?;
     let bytes = settle(&temporary, &target).map_err(|err| MergeError::write_failed(output, err))?;
     stop_if(cancel)?;
-    temporary.persist(&target).map_err(|err| MergeError::write_failed(output, err.error))?;
+    let persisted = if replace { temporary.persist(&target) } else { temporary.persist_noclobber(&target) };
+    persisted.map_err(|err| MergeError::write_failed(output, err.error))?;
     on_progress(saving(1));
 
     Ok(MergeReport { output: output.to_path_buf(), files: total, pages, bytes, signed_inputs })

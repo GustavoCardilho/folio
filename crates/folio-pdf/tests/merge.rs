@@ -72,7 +72,7 @@ impl Case {
 
     fn merge(&self, inputs: &[PathBuf]) -> (MergeReport, PdfDocument) {
         let output = self.path("merged.pdf");
-        let report = merge(inputs, &output, |_| {}, &AtomicBool::new(false)).unwrap();
+        let report = merge(inputs, &output, true, |_| {}, &AtomicBool::new(false)).unwrap();
         self.assert_no_leftovers();
         (report, open(&output))
     }
@@ -90,7 +90,7 @@ fn open(path: &Path) -> PdfDocument {
 }
 
 fn try_merge(inputs: &[PathBuf], output: &Path) -> Result<MergeReport, MergeError> {
-    merge(inputs, output, |_| {}, &AtomicBool::new(false))
+    merge(inputs, output, true, |_| {}, &AtomicBool::new(false))
 }
 
 /// Follows keys and indexes (`"Annots/0/A"`).
@@ -139,7 +139,7 @@ fn keeps_order_text_and_repeated_files() {
     let mut seen = Vec::new();
     let output = case.path("out.pdf");
     let inputs = [b.clone(), a.clone(), b.clone()];
-    let report = merge(&inputs, &output, |p| seen.push((p.phase, p.done, p.total)), &AtomicBool::new(false)).unwrap();
+    let report = merge(&inputs, &output, true, |p| seen.push((p.phase, p.done, p.total)), &AtomicBool::new(false)).unwrap();
 
     assert_eq!((report.files, report.pages, report.signed_inputs.len()), (3, 3, 0));
     assert_eq!(report.bytes, fs::metadata(&output).unwrap().len());
@@ -580,7 +580,7 @@ fn cancelling_leaves_nothing_behind() {
                 cancel.store(true, Ordering::Relaxed);
             }
         };
-        assert!(matches!(merge(&inputs, &output, on_progress, &cancel), Err(MergeError::Cancelled)));
+        assert!(matches!(merge(&inputs, &output, true, on_progress, &cancel), Err(MergeError::Cancelled)));
         assert_eq!(fs::read(&output).unwrap(), b"the previous result");
         case.assert_no_leftovers();
     }
@@ -712,7 +712,29 @@ fn a_merge_cancelled_before_it_starts_does_nothing() {
     let mut events = 0;
     let inputs = [case.path("missing.pdf")];
     let output = case.path("no/such/folder/out.pdf");
-    let result = merge(&inputs, &output, |_| events += 1, &AtomicBool::new(true));
+    let result = merge(&inputs, &output, true, |_| events += 1, &AtomicBool::new(true));
     assert!(matches!(result, Err(MergeError::Cancelled)));
     assert_eq!(events, 0);
+}
+
+#[test]
+fn keeps_an_output_that_appears_during_the_merge() {
+    let case = Case::new();
+    let inputs = [case.simple("a.pdf")];
+    let output = case.path("out.pdf");
+    let on_progress = |progress: folio_pdf::MergeProgress| {
+        if progress.phase == MergePhase::Saving {
+            fs::write(&output, "mine").unwrap();
+        }
+    };
+    let never = AtomicBool::new(false);
+    for _ in 0..2 {
+        // The second time it is there from the start.
+        let result = merge(&inputs, &output, false, on_progress, &never);
+        assert!(matches!(result, Err(MergeError::WriteFailed { path, .. }) if path == output));
+        assert_eq!(fs::read(&output).unwrap(), b"mine");
+        case.assert_no_leftovers();
+    }
+    fs::remove_file(&output).unwrap();
+    assert_eq!(merge(&inputs, &output, false, |_| {}, &never).unwrap().pages, 1);
 }

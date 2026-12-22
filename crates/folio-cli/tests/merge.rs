@@ -68,3 +68,17 @@ fn a_missing_input_fails_without_output() {
     assert!(String::from_utf8_lossy(&run.stderr).contains("no.pdf"));
     assert!(!output.exists());
 }
+
+#[test]
+fn only_one_of_many_simultaneous_merges_creates_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out.pdf");
+    let input = fixture("en-figures.pdf");
+    let created = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| folio_merge(&[&input], &output, false))).collect();
+        runs.into_iter().map(|run| run.join().unwrap().status.success()).filter(|ok| *ok).count()
+    });
+    assert_eq!(created, 1);
+    assert_eq!(bookmarks(&output), ["en-figures"]);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

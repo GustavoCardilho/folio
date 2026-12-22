@@ -163,7 +163,8 @@ impl MergeJob {
                 });
             }
         };
-        let report = folio_pdf::merge(&inputs, Path::new(&output), on_progress, &self.cancel)?;
+        // The save dialog has asked before replacing a file.
+        let report = folio_pdf::merge(&inputs, Path::new(&output), true, on_progress, &self.cancel)?;
         Ok(MergeReport {
             output,
             files: report.files,
