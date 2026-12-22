@@ -27,8 +27,13 @@ For version `V` (no leading `v`):
 ```
 folio-V-x86_64-unknown-linux-gnu.tar.gz
 folio-V-x86_64-pc-windows-msvc.zip
-SHA256SUMS            # "<sha256>  <file name>" lines, one per archive
+Folio-Setup.exe       # Windows setup program (Inno Setup), fixed name
+SHA256SUMS            # "<sha256>  <file name>" lines, one per release asset
 ```
+
+`Folio-Setup.exe` keeps the same fixed name on every release so
+`https://github.com/GustavoCardilho/folio/releases/latest/download/Folio-Setup.exe`
+is a permanent link, and its hash is listed in `SHA256SUMS`.
 
 Each archive contains a single top-level folder `folio-V/`:
 
@@ -64,6 +69,7 @@ so the folder layout must be kept intact after extraction.
 | Launcher | `~/.local/share/applications/folio.desktop` | Start Menu shortcut `Folio.lnk` |
 | Installed version | `<root>/current/VERSION` | `<root>\current\VERSION` |
 | Config (shared CLI/app) | `${XDG_CONFIG_HOME:-~/.config}/folio/config.toml` | `%APPDATA%\folio\config.toml` |
+| Setup program files | — | `%LOCALAPPDATA%\Programs\FolioSetup` (uninstaller and stored `install.ps1`) |
 
 ## Runtime dependencies
 
@@ -105,3 +111,30 @@ Latest version lookup: `https://api.github.com/repos/GustavoCardilho/folio/relea
 `https://github.com/GustavoCardilho/folio/releases/latest` when rate-limited.
 Downloads: `https://github.com/GustavoCardilho/folio/releases/download/vV/<asset>`.
 Every archive is verified against `SHA256SUMS` before anything is replaced.
+
+## Windows setup program
+
+`Folio-Setup.exe` is an Inno Setup per-user wrapper around `install.ps1`
+(no administrator rights; English and Brazilian Portuguese), built from
+`packaging/windows/folio-setup.iss` by `scripts/build-setup.ps1`.
+
+- **Install**: bundles the Windows release `.zip`, `SHA256SUMS` and
+  `install.ps1`, extracts them to a temporary directory, and runs
+  `install.ps1 install -Yes -Force` with `FOLIO_ARCHIVE` and
+  `FOLIO_SHA256SUMS` pointing at the extracted files. Layout, `PATH`,
+  runtime dependencies and the Start Menu shortcut stay implemented in one
+  place. A non-zero exit fails setup and leaves no Installed apps entry;
+  a missing runtime dependency (such as an offline install) is shown as a
+  warning at the end.
+- **Setup folder**: the uninstaller and a copy of `install.ps1` live in
+  `%LOCALAPPDATA%\Programs\FolioSetup`, outside the install root so
+  uninstall can remove `%LOCALAPPDATA%\Programs\Folio` cleanly.
+- **Uninstall**: removing Folio from **Windows Settings > Apps** runs the
+  stored `install.ps1 uninstall -Yes`. Settings (`%APPDATA%\folio\config.toml`)
+  and notes are kept, and uninstall still succeeds if Folio was already
+  removed with the PowerShell script.
+- **Updating**: running a newer `Folio-Setup.exe` updates Folio and its
+  Installed apps entry. Updating through `install.ps1` updates Folio in
+  place, but does not refresh the version shown in Windows Installed apps.
+- **Release gate**: the release workflow runs a smoke test against
+  `Folio-Setup.exe` and only publishes the GitHub Release if it passes.

@@ -42,7 +42,15 @@ Folio to your app menu.
 curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.sh | sh
 ```
 
-**Windows** (x86_64, PowerShell, no admin needed):
+**Windows** (x86_64, no admin needed):
+
+Download [Folio-Setup.exe](https://github.com/GustavoCardilho/folio/releases/latest/download/Folio-Setup.exe)
+and double-click it to install. The installer is not signed yet, so Windows
+SmartScreen may show a warning (**More info** > **Run anyway**); you can
+check the file against `SHA256SUMS` on the release page, and an internet
+connection is needed during setup for the image engine.
+
+Or, from PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1 | iex
@@ -80,6 +88,10 @@ curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.
 ```
 
 **Windows:**
+
+Run a newer [Folio-Setup.exe](https://github.com/GustavoCardilho/folio/releases/latest/download/Folio-Setup.exe)
+to update, or uninstall from **Windows Settings > Apps** (your settings and
+notes are kept). Or from PowerShell:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) update
