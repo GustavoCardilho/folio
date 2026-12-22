@@ -1243,3 +1243,41 @@ fn a_bold_header_does_not_take_the_first_row() {
     assert_eq!(found[0][0], ["Parameter", "Corn", "Soy", "Urea"]);
     assert_eq!(found[0][1], ["Dry matter", "20,0b", "30,1b", "40,2b"]);
 }
+
+#[test]
+fn lists_and_phrases_in_a_framed_cell_are_one_row() {
+    let cells = [
+        ("Federalism", ["How are the relations", "of the levels in the", "process"], ["• Who makes the rules in terms", "of powers?", "• Who pays?"]),
+        ("Territory", ["How are the regions", "part of the councils", "and forums"], ["• Is there a policy?", "• Are there any forums in the", "regions?"]),
+    ];
+    let mut runs = vec![run("Dimension", 84.0, 112.0, 10.0), run("Criteria", 184.0, 112.0, 10.0), run("Items", 314.0, 112.0, 10.0)];
+    let mut y = 130.0;
+    for (label, criteria, items) in cells {
+        runs.push(run(label, 84.0, y, 10.0));
+        for i in 0..3 {
+            runs.push(run(criteria[i], 184.0, y + 12.0 * i as f32, 10.0));
+            runs.push(run(items[i], 314.0, y + 12.0 * i as f32, 10.0));
+        }
+        y += 42.0;
+    }
+    let mut rules = [100.0, 118.0, 160.0, 202.0].map(|y| hline(80.0, 500.0, y)).to_vec();
+    rules.extend([80.0, 180.0, 310.0, 500.0].map(|x| vline(x, 100.0, 202.0)));
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0].len(), 3, "{found:?}");
+    assert_eq!(found[0][1][2], "• Who makes the rules in terms of powers? • Who pays?");
+    assert_eq!(found[0][2][1], "How are the regions part of the councils and forums");
+}
+
+#[test]
+fn queries_in_parentheses_are_rows_of_their_own() {
+    let queries = [("Science Direct", "((vision) AND (images))"), ("Scopus", "((words) AND (tables))"), ("ACM Library", "((sound) OR (music) OR (speech) OR (noise))")];
+    let mut runs = vec![run("Database", 84.0, 112.0, 10.0), run("Query", 214.0, 112.0, 10.0)];
+    for (i, (name, query)) in queries.iter().enumerate() {
+        runs.push(run(name, 84.0, 130.0 + 12.0 * i as f32, 10.0));
+        runs.push(run(query, 214.0, 130.0 + 12.0 * i as f32, 10.0));
+    }
+    let mut rules = [100.0, 118.0, 160.0].map(|y| hline(80.0, 500.0, y)).to_vec();
+    rules.extend([80.0, 210.0, 500.0].map(|x| vline(x, 100.0, 160.0)));
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0].len(), 4, "{found:?}");
+}

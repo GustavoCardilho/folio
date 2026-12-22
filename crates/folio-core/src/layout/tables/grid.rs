@@ -12,6 +12,7 @@ const RULE_SLACK: f32 = 4.0;
 /// Largest distance between the middle of a cell and the middle of the columns
 /// it is centered over (points).
 const CENTER_TOLERANCE: f32 = 3.0;
+const BULLETS: [char; 4] = ['•', '▪', '●', '◦'];
 
 #[derive(Debug, Clone, Copy)]
 struct Column {
@@ -1088,6 +1089,8 @@ impl<'a> Grid<'a> {
         // The label may have several short lines (`m = 4`, `n = 8`).
         let one_label = labels <= 1
             || self.column_wraps(lines, 0)
+            // Centered beside cells that are one text each.
+            || (self.columns_wrap(lines) && !self.spanning_label(lines).is_empty())
             || (style == RowStyle::Ruled && complete <= 1);
         // Without lines between the columns, only if the whole table agrees.
         let one_row = style == RowStyle::Ruled && !self.stacks_values(lines);
@@ -1409,7 +1412,7 @@ impl<'a> Grid<'a> {
         let text = segment.text(self.words);
         self.columns[column].width() >= size * 6.0
             && (text.contains(' ') || text.ends_with('-'))
-            && self.overflows(segment, next, column, size)
+            && (self.overflows(segment, next, column, size) || goes_on(&text, &next.text(self.words)))
     }
 
     fn overflows(&self, segment: &Segment, next: &Segment, column: usize, size: f32) -> bool {
@@ -1583,6 +1586,14 @@ fn push_line(cell: &mut Cell, words: &[usize], all: &[Word]) {
         Some(line) => line.extend(words),
         None => cell.push(words.to_vec()),
     }
+}
+
+/// Whether `next` can only be more of the same cell as `text`: another item of
+/// its list, or the rest of a phrase that a narrow column broke early.
+fn goes_on(text: &str, next: &str) -> bool {
+    let open = text.split_whitespace().count() >= 3 && !text.ends_with(['.', '?', '!', ';', ':']);
+    let aside = next.starts_with('(') && !text.ends_with(')');
+    next.starts_with(BULLETS) || (open && (aside || next.starts_with(char::is_lowercase)))
 }
 
 /// `2024`, the name of a column more often than a value.
