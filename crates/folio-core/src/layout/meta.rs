@@ -448,8 +448,11 @@ pub fn find_plausible_year(text: &str) -> Option<u16> {
                         // Avoid grabbing a DOI registrant like "10.2024/"
                         let is_doi_part = i >= 3 && &bytes[i - 3..i] == b"10.";
                         if !is_doi_part {
-                            let ctx_start = i.saturating_sub(24);
-                            let ctx = text[ctx_start..i].to_lowercase();
+                            // By characters: 24 bytes back may be inside an accented letter.
+                            let before = &text[..i];
+                            let ctx_start =
+                                before.char_indices().rev().nth(23).map_or(0, |(at, _)| at);
+                            let ctx = before[ctx_start..].to_lowercase();
                             if ctx.contains('©')
                                 || ctx.contains("copyright")
                                 || ctx.contains("published")
@@ -541,6 +544,20 @@ mod tests {
         assert_eq!(find_plausible_year("Published May 2024 in Journal"), Some(2024));
         assert_eq!(find_plausible_year("DOI 10.2020/abc © 2023 ACM"), Some(2023));
         assert_eq!(find_plausible_year("D:20220315120000Z"), Some(2022));
+    }
+
+    #[test]
+    fn finds_years_after_accented_text() {
+        // At every distance, so that any fixed number of bytes back would at
+        // some point fall inside a letter of two or three bytes.
+        for letter in ["ç", "ã", "—", "𝑥"] {
+            for n in 0..30 {
+                let text = format!("{}{}2024", letter.repeat(3), "a ".repeat(n));
+                assert_eq!(find_plausible_year(&text), Some(2024), "{text}");
+                let text = format!("{} publicado em {}2023", letter.repeat(n), letter);
+                assert_eq!(find_plausible_year(&text), Some(2023), "{text}");
+            }
+        }
     }
 
     #[test]
