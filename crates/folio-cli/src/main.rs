@@ -1,7 +1,7 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use folio_cli::{config, convert_file, ConvertOptions, ConvertStatus};
-use std::path::{Path, PathBuf};
+use folio_cli::{config, convert_file, inputs, ConvertOptions, ConvertStatus};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
                 overwrite,
                 crossref,
             };
-            let files = collect_pdfs(&input)?;
+            let files = inputs::expand(std::slice::from_ref(&input)).pdfs;
             anyhow::ensure!(!files.is_empty(), "no PDF files found in {}", input.display());
             let jobs = jobs
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
@@ -75,26 +75,6 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
-}
-
-fn collect_pdfs(input: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    if input.is_file() {
-        return Ok(vec![input.to_path_buf()]);
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![input.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))? {
-            let path = entry?.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 /// Convert files on `jobs` threads; prints one line per file. Returns failures.
