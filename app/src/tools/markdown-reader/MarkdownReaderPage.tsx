@@ -12,7 +12,7 @@ import type { NoteSummary } from "./types";
 
 /** The reader: the notes in the destination folder, or the open note. */
 export function MarkdownReaderPage() {
-  const { notePath, openNote, closeNote, goBack } = useReader();
+  const { notePath, libraryVersion, openNote, closeNote, goBack } = useReader();
   const { config, loading } = useConfig();
   const { say, playSound } = useFolio();
   const [notes, setNotes] = useState<NoteSummary[] | null>(null);
@@ -39,7 +39,7 @@ export function MarkdownReaderPage() {
     return () => {
       live = false;
     };
-  }, [loading, showLibrary, destination, attempt]);
+  }, [loading, showLibrary, destination, attempt, libraryVersion]);
 
   useEffect(
     () =>

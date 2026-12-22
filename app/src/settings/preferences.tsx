@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import type { AgentId } from "@/folio/agent-api";
 import {
   DEFAULT_PANEL_SIZES,
   sanitizePanelSizes,
@@ -29,6 +30,8 @@ export interface Preferences {
   obsidianEnabled: boolean;
   /** Persisted side-panel width percentages (`document`, `chat`). */
   panelSizes: PanelSizes;
+  /** Remembered AI agent choice for Folio chat. */
+  preferredAgent: AgentId | null;
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -37,6 +40,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   soundVolume: 0.6,
   obsidianEnabled: true,
   panelSizes: DEFAULT_PANEL_SIZES,
+  preferredAgent: null,
 };
 
 const STORAGE_KEY = "folio.preferences.v1";

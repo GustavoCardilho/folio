@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { inspectPdf } from "@/api";
 import { toolView, useNavigation } from "@/app/navigation";
 import {
   loadRecentPdfs,
@@ -34,6 +35,8 @@ interface PdfReaderContextValue {
   setActivePdf: (path: string, page?: number) => void;
   closePdf: () => void;
   rememberPdf: (path: string, pages: number) => void;
+  /** Inspect a PDF produced externally and record it in recents. */
+  refreshRecentFromPath: (path: string) => void;
   removeRecent: (path: string) => void;
   clearRecents: () => void;
 }
@@ -71,6 +74,19 @@ export function PdfReaderProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const refreshRecentFromPath = useCallback(
+    (path: string) => {
+      void inspectPdf(path, null)
+        .then((summary) => {
+          rememberPdf(path, summary.pages ?? 0);
+        })
+        .catch(() => {
+          rememberPdf(path, 0);
+        });
+    },
+    [rememberPdf],
+  );
+
   const removeRecent = useCallback((path: string) => {
     setRecents((prev) => {
       const next = removeRecentPdf(prev, path);
@@ -92,6 +108,7 @@ export function PdfReaderProvider({ children }: { children: ReactNode }) {
       setActivePdf,
       closePdf,
       rememberPdf,
+      refreshRecentFromPath,
       removeRecent,
       clearRecents,
     }),
@@ -102,6 +119,7 @@ export function PdfReaderProvider({ children }: { children: ReactNode }) {
       setActivePdf,
       closePdf,
       rememberPdf,
+      refreshRecentFromPath,
       removeRecent,
       clearRecents,
     ],

@@ -294,6 +294,23 @@ export async function pickInputFolders(): Promise<string[]> {
   return [];
 }
 
+export async function pickChatFiles(): Promise<string[]> {
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title: "Anexar arquivos ao chat",
+    filters: [
+      {
+        name: "PDFs e notas Markdown",
+        extensions: ["pdf", "md", "markdown"],
+      },
+    ],
+  });
+  if (Array.isArray(selected)) return selected;
+  if (typeof selected === "string") return [selected];
+  return [];
+}
+
 export async function onConversionProgress(
   handler: (events: ConversionProgressEvent[]) => void,
 ): Promise<UnlistenFn> {
@@ -316,7 +333,13 @@ export interface FileDropClaim extends FileDropHandlers {
   accepts: (path: string) => boolean;
 }
 
+/** A region (such as the chat composer) that takes drops landing inside its bounds. */
+export interface PositionedDropZone extends FileDropHandlers {
+  contains: (clientX: number, clientY: number) => boolean;
+}
+
 let dropClaim: FileDropClaim | null = null;
+const dropZones = new Set<PositionedDropZone>();
 
 /**
  * Take the files `claim.accepts` from every `onNativeFileDrop` listener until
@@ -329,25 +352,66 @@ export function claimFileDrops(claim: FileDropClaim): () => void {
   };
 }
 
+/** Register a positioned drop target (e.g. the chat panel) checked before page-level drops. */
+export function registerDropZone(zone: PositionedDropZone): () => void {
+  dropZones.add(zone);
+  return () => {
+    zone.onDragStateChange(false);
+    dropZones.delete(zone);
+  };
+}
+
+function findDropZone(position?: { x: number; y: number }): PositionedDropZone | null {
+  if (!position || dropZones.size === 0) return null;
+  const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const x = position.x / dpr;
+  const y = position.y / dpr;
+  for (const zone of dropZones) {
+    if (zone.contains(x, y)) return zone;
+  }
+  return null;
+}
+
 export async function onNativeFileDrop(
   handlers: FileDropHandlers,
 ): Promise<UnlistenFn> {
   // Only "enter" and "drop" carry the paths, so "over" follows what "enter" decided.
   let claimed = false;
+  let activeZone: PositionedDropZone | null = null;
   return getCurrentWebview().onDragDropEvent((event) => {
     const claim = dropClaim;
     if (event.payload.type === "enter" || event.payload.type === "over") {
+      const zone = findDropZone(event.payload.position);
+      if (zone !== activeZone) {
+        activeZone?.onDragStateChange(false);
+        activeZone = zone;
+      }
+      if (zone) {
+        claim?.onDragStateChange(false);
+        handlers.onDragStateChange(false);
+        zone.onDragStateChange(true);
+        return;
+      }
       if (event.payload.type === "enter") {
         claimed = claim !== null && event.payload.paths.some(claim.accepts);
       }
       if (claimed) claim?.onDragStateChange(true);
       else handlers.onDragStateChange(true);
     } else if (event.payload.type === "leave") {
+      activeZone?.onDragStateChange(false);
+      activeZone = null;
       claim?.onDragStateChange(false);
       handlers.onDragStateChange(false);
     } else if (event.payload.type === "drop") {
+      const zone = findDropZone(event.payload.position) ?? activeZone;
+      activeZone?.onDragStateChange(false);
+      activeZone = null;
       claim?.onDragStateChange(false);
       handlers.onDragStateChange(false);
+      if (zone) {
+        if (event.payload.paths.length > 0) zone.onDrop(event.payload.paths);
+        return;
+      }
       const mine: string[] = [];
       const others: string[] = [];
       for (let i = 0; i < event.payload.paths.length; i += 1) {
