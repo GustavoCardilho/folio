@@ -891,3 +891,71 @@ fn a_soft_hyphen_joins_the_lines_of_a_cell() {
         [[["Location", "Cases", "Percentage"], ["Africa", "285", "161"], ["Asia", "648", "173"]]]
     );
 }
+
+// --- Tables full of text ---------------------------------------------------
+
+#[test]
+fn a_closed_grid_can_hold_paragraphs() {
+    let long = [
+        "Demonstrar a situação financeira da empresa e",
+        "sua capacidade de pagamento dos compromissos",
+        "assumidos, seu equilíbrio e a necessidade de",
+        "investimento em capital de giro.",
+    ];
+    let mut runs = prose(80.0, 4);
+    runs.push(run("Índice", 130.0, 200.0, 10.0));
+    runs.push(run("Função", 330.0, 200.0, 10.0));
+    for (label, top) in [("Liquidez", 216.0), ("Rentabilidade", 268.0)] {
+        runs.push(run(label, 105.0, top + 18.0, 10.0));
+        runs.extend(long.iter().enumerate().map(|(i, l)| run(l, 225.0, top + i as f32 * 12.0, 10.0)));
+    }
+    let ys = [188.0, 205.0, 257.0, 309.0];
+    // Open at both sides, as in many theses.
+    let mut rules: Vec<Rect> = ys.map(|y| hline(100.0, 480.0, y)).to_vec();
+    rules.push(vline(220.0, 188.0, 309.0));
+    let text = long.join(" ");
+    let expected = [["Índice", "Função"], ["Liquidez", &text], ["Rentabilidade", &text]];
+    assert_eq!(tables(&page(runs.clone(), rules.clone())), [expected]);
+
+    // Without the rules between the rows it is a text in two columns.
+    let framed = vec![rules[0], rules[3], rules[4]];
+    assert!(tables(&page(runs, framed)).is_empty());
+}
+
+#[test]
+fn a_long_title_in_a_merged_cell_belongs_to_the_grid() {
+    let title = ["Contexto dado pela autora: um professor deseja", "ensinar as propriedades da membrana para que os", "alunos compreendam como ela funciona."];
+    let mut runs: Vec<TextRun> =
+        title.iter().enumerate().map(|(i, l)| run(l, 130.0, 200.0 + i as f32 * 12.0, 10.0)).collect();
+    for (r, label) in ["Cenário 1", "Cenário 2", "Cenário 3"].iter().enumerate() {
+        let top = 242.0 + r as f32 * 40.0;
+        runs.push(run(label, 105.0, top + 12.0, 10.0));
+        for i in 0..3 {
+            runs.push(run("Hoje vamos continuar a nossa aula sobre as células", 165.0, top + i as f32 * 12.0, 10.0));
+        }
+    }
+    let mut rules: Vec<Rect> = [188.0, 230.0, 270.0, 310.0, 350.0].map(|y| hline(100.0, 480.0, y)).to_vec();
+    rules.extend([vline(100.0, 188.0, 350.0), vline(480.0, 188.0, 350.0), vline(160.0, 230.0, 350.0)]);
+    let found = tables(&page(runs, rules));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].len(), 4);
+    assert_eq!(found[0][0], [title.join(" "), String::new()]);
+    assert_eq!(found[0][3][0], "Cenário 3");
+}
+
+#[test]
+fn the_hyphen_of_an_item_number_does_not_join_words() {
+    let mut runs = Vec::new();
+    for (r, label) in ["Introdução", "Desenvolvimento", "Referências"].iter().enumerate() {
+        let top = 200.0 + r as f32 * 40.0;
+        runs.push(run(&format!("{}-", r + 1), 110.0, top, 10.0));
+        runs.push(run(label, 128.0, top, 10.0));
+        for i in 0..3 {
+            runs.push(run("apresentam-se os objetivos centrais da pesquisa", 245.0, top + i as f32 * 12.0, 10.0));
+        }
+    }
+    let rules = grid(&[100.0, 240.0, 480.0], &[188.0, 228.0, 268.0, 308.0]);
+    let found = tables(&page(runs, rules));
+    let labels: Vec<&str> = found[0].iter().map(|row| row[0].as_str()).collect();
+    assert_eq!(labels, ["1- Introdução", "2- Desenvolvimento", "3- Referências"]);
+}

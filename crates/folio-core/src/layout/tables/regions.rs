@@ -369,7 +369,17 @@ fn is_running_text(words: &[Word], lines: &[TableLine], rules: &Rules, upper: &R
             && x < upper.x1 - 3.0
             && r.y1.min(lower.y0) - r.y0.max(upper.y1) >= height * 0.8
     });
-    if framed {
+    // The sides of a box that go on past one of the rules: a long title in a
+    // merged cell. More lines than this are a framed text above or below.
+    let goes_on = |x: f32| {
+        rules.vertical.iter().any(|r| {
+            ((r.x0 + r.x1) * 0.5 - x).abs() <= 2.0
+                && r.y0 <= upper.y1 + 2.0
+                && r.y1 >= lower.y0 - 2.0
+                && (r.y0 <= upper.y0 - 5.0 || r.y1 >= lower.y1 + 5.0)
+        })
+    };
+    if framed || (lines.len() <= 4 && goes_on(upper.x0) && goes_on(upper.x1)) {
         return false;
     }
     let split = lines.iter().filter(|l| l.segments.len() >= 2).count();

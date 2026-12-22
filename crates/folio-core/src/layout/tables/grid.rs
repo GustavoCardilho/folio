@@ -113,7 +113,8 @@ impl<'a> Grid<'a> {
         grid
     }
 
-    /// Columns of a table whose vertical rules divide it in three or more parts.
+    /// Columns of a table whose vertical rules divide it in three or more parts,
+    /// or in two parts of plain text.
     ///
     /// Each part is studied on its own. Spaces inside it only are gutters if the
     /// header has labels on both sides: a framed cell can hold several numbers.
@@ -137,8 +138,21 @@ impl<'a> Grid<'a> {
             })
             .map(|(x, _)| x)
             .collect();
-        if frames.len() < 2 {
-            return None;
+        let halves_are_text = |x: f32| {
+            let several = |l: &&TableLine| {
+                let (left, right): (Vec<&Segment>, Vec<&Segment>) =
+                    l.segments.iter().partition(|s| s.center() < x);
+                // The number of an item is part of its text.
+                [left, right].iter().any(|half| {
+                    half.len() >= 3 || (half.len() == 2 && !is_item_number(&half[0].text(self.words)))
+                })
+            };
+            self.full.len() >= 3 && self.lines.iter().filter(several).count() * 4 <= self.lines.len()
+        };
+        match frames[..] {
+            [] => return None,
+            [x] if !halves_are_text(x) => return None,
+            _ => {}
         }
 
         // The second band counts too: the first may hold only a spanning title.
@@ -157,7 +171,7 @@ impl<'a> Grid<'a> {
                 })
                 .collect();
             let labels = header.iter().map(|&l| part[l].segments.len()).max().unwrap_or(0);
-            if labels >= 2 {
+            if labels >= 2 && frames.len() >= 2 {
                 columns.extend(find_columns(&part, header_lines));
                 continue;
             }
@@ -180,6 +194,9 @@ impl<'a> Grid<'a> {
         // Two lines without a rule between them are no table yet.
         if self.lines.len() == 2 && self.bands().len() < 2 {
             return false;
+        }
+        if self.is_closed_grid() {
+            return !self.is_sideways() && !self.is_form();
         }
         let split_lines = self.lines.iter().filter(|l| l.segments.len() >= 2).count();
         if split_lines < 2 || split_lines * 3 < self.lines.len() {
@@ -226,6 +243,23 @@ impl<'a> Grid<'a> {
             }
         }
         prose_columns < 2 || (ruled_columns && self.full.len() >= 3)
+    }
+
+    /// Whether rules separate all the columns and at least two rows. Then the
+    /// cells are what the rules enclose, and may well hold whole paragraphs:
+    /// how many lines each of them has says nothing.
+    fn is_closed_grid(&self) -> bool {
+        if self.full.len() < 3 || !self.columns_are_ruled(self.bbox.y0, self.bbox.y1) {
+            return false;
+        }
+        let bands = self.bands();
+        let has_cells = |band: &&Vec<usize>| {
+            let placed = band.iter().flat_map(|&l| self.place(&self.lines[l]));
+            let single: Vec<usize> = placed.filter(|p| p.first == p.last).map(|p| p.first).collect();
+            single.iter().any(|c| *c != single[0])
+        };
+        let rows = bands.iter().filter(has_cells).count();
+        rows >= 2 && rows * 2 > bands.len()
     }
 
     /// Text set sideways has no lines. Labels of groups of rows, in the first
@@ -648,12 +682,17 @@ impl<'a> Grid<'a> {
                 |c: usize| below.iter().flatten().any(|p| p.first <= c && c <= p.last);
             for p in 0..placed.len() {
                 let (first, last) = self.header_span(line, &placed, p, &below, &labelled);
-                let targets: Vec<usize> = (first..=last).filter(|&c| labelled(c)).collect();
+                // The next line of a wrapped title is as wide, and no label.
+                let own_label = |c: usize| {
+                    let narrower = |o: &Placed| o.last - o.first < last - first;
+                    below.iter().flatten().any(|o| o.first <= c && c <= o.last && narrower(o))
+                };
+                let targets: Vec<usize> = (first..=last).filter(|&c| own_label(c)).collect();
                 // A sentence is not a label: it is written once.
                 let text = placed[p].segment.text(self.words);
                 let sentence = is_phrase(&text) && text.split_whitespace().count() >= 12;
                 if first == last || targets.is_empty() || sentence {
-                    row[first].push(placed[p].segment.words.clone());
+                    push_line(&mut row[first], &placed[p].segment.words, self.words);
                 } else {
                     for c in targets {
                         row[c].push(placed[p].segment.words.clone());
@@ -875,7 +914,7 @@ impl<'a> Grid<'a> {
             for (column, segment) in lines.iter().flat_map(|(_, cells)| cells) {
                 inside[*column].push(segment);
             }
-            return vec![inside.into_iter().map(side_by_side).collect()];
+            return vec![inside.into_iter().map(|cell| side_by_side(cell, self.words)).collect()];
         }
 
         // A label centered beside several rows belongs to the first of them.
@@ -1246,7 +1285,7 @@ impl<'a> Grid<'a> {
 
 /// The text of a framed cell: blocks that stand side by side are read one after
 /// the other (`[3×3, 64 / 3×3, 64]` and then its `×2`), not line by line.
-fn side_by_side(segments: Vec<&Segment>) -> Cell {
+fn side_by_side(segments: Vec<&Segment>, all: &[Word]) -> Cell {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| segments[a].x0.total_cmp(&segments[b].x0));
     let mut blocks: Vec<(f32, Vec<usize>)> = Vec::new();
@@ -1263,16 +1302,33 @@ fn side_by_side(segments: Vec<&Segment>) -> Cell {
     for (_, mut block) in blocks {
         // `segments` is ordered from top to bottom.
         block.sort_unstable();
-        cell.extend(block.into_iter().map(|i| segments[i].words.clone()));
+        for i in block {
+            push_line(&mut cell, &segments[i].words, all);
+        }
     }
     cell
 }
 
-/// `1.`, `12:`, `(3)` or `[4]`, alone or in front of a text.
+/// Add a line to `cell`. What follows a hyphen on the same height is no new
+/// line: the hyphen of `1-   Introduction` does not cut a word.
+fn push_line(cell: &mut Cell, words: &[usize], all: &[Word]) {
+    let same_line = |line: &&mut Vec<usize>| {
+        let (Some(&a), Some(&b)) = (line.last(), words.first()) else { return false };
+        all[a].run.text.ends_with('-')
+            && (all[a].baseline - all[b].baseline).abs() <= all[b].size * 0.22
+            && all[a].x1() <= all[b].x0()
+    };
+    match cell.last_mut().filter(same_line) {
+        Some(line) => line.extend(words),
+        None => cell.push(words.to_vec()),
+    }
+}
+
+/// `1.`, `1-`, `12:`, `(3)` or `[4]`, alone or in front of a text.
 fn is_item_number(text: &str) -> bool {
     let Some(first) = text.split_whitespace().next() else { return false };
     let bare = first.trim_start_matches(['(', '[']);
-    let digits = bare.trim_end_matches(['.', ':', ')', ']']);
+    let digits = bare.trim_end_matches(['.', ':', ')', ']', '-', '–']);
     digits.len() < bare.len() && digits.len() <= 3 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
