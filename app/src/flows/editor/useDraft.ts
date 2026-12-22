@@ -144,7 +144,8 @@ export function useDraft(id: string, catalogue: Catalogue | null): DraftState {
             const now = historyRef.current;
             if (!now) return;
             const changedThere = content(details.flow) !== savedRef.current;
-            const unsaved = saver.state !== "saved";
+            // While the user has not chosen, their version is still only here.
+            const unsaved = conflictRef.current || saver.state !== "saved";
             if (changedThere && unsaved) {
               saver.discard();
               conflictRef.current = true;

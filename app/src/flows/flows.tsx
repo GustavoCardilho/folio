@@ -228,7 +228,8 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
     };
   }, [commit, reload, withClient]);
 
-  const value = useMemo<FlowsValue>(() => {
+  // Apart from the data, so a reload does not make every function a new one.
+  const actions = useMemo(() => {
     const orNull = async <T,>(ask: (client: FlowsClient) => Promise<T>): Promise<T | null> => {
       try {
         return await withClient(ask);
@@ -238,34 +239,34 @@ export function FlowsProvider({ children }: { children: ReactNode }) {
       }
     };
     return {
-      catalogue,
-      templates,
-      flows,
-      loadError,
       reload,
-      create: async (flow) => {
+      create: async (flow: Flow) => {
         const made = await orNull((c) => c.save({ ...flow, id: "", enabled: false }));
         if (made) navigate(flowView(made.flow.id));
       },
-      setEnabled: (id, enabled) => orNull((c) => c.setEnabled(id, enabled)),
-      remove: async (id) => (await orNull((c) => c.remove(id).then(() => true))) ?? false,
-      run: (id, files) => orNull((c) => c.run(id, files)),
-      test: (id, files) => orNull((c) => c.test(id, files)),
-      cancel: (runId) => void orNull((c) => c.cancel(runId)),
-      answer: (runId, pauseId, answer) => withClient((c) => c.answer(runId, pauseId, answer)),
-      adoptRuns: (stored) => {
+      setEnabled: (id: string, enabled: boolean) => orNull((c) => c.setEnabled(id, enabled)),
+      remove: async (id: string) => (await orNull((c) => c.remove(id).then(() => true))) ?? false,
+      run: (id: string, files: string[]) => orNull((c) => c.run(id, files)),
+      test: (id: string, files: string[]) => orNull((c) => c.test(id, files)),
+      cancel: (runId: string) => void orNull((c) => c.cancel(runId)),
+      answer: (runId: string, pauseId: string, answer: FlowAnswer) => withClient((c) => c.answer(runId, pauseId, answer)),
+      adoptRuns: (stored: FlowRun[]) => {
         const missing = stored.filter((run) => !liveRef.current.runs[run.runId]);
         if (missing.length === 0) return;
         const added = Object.fromEntries(missing.map((run) => [run.runId, viewOfRecord(run)]));
         commit({ ...liveRef.current, runs: { ...liveRef.current.runs, ...added } });
       },
-      listen: (handler) => {
+      listen: (handler: (event: FlowEvent) => void) => {
         listeners.current.add(handler);
-        return () => listeners.current.delete(handler);
+        return () => void listeners.current.delete(handler);
       },
       withClient,
     };
-  }, [catalogue, commit, complain, flows, loadError, navigate, reload, templates, withClient]);
+  }, [commit, complain, navigate, reload, withClient]);
+  const value = useMemo<FlowsValue>(
+    () => ({ catalogue, templates, flows, loadError, ...actions }),
+    [actions, catalogue, flows, loadError, templates],
+  );
 
   return (
     <FlowsContext.Provider value={value}>
