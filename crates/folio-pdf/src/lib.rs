@@ -6,6 +6,7 @@
 //! bookmarks and is recursive with one exception frame per level (see `copy.rs`).
 
 mod copy;
+mod edit;
 mod error;
 mod forms;
 mod io;
@@ -17,8 +18,10 @@ mod ranges;
 mod security;
 mod source;
 mod split;
+mod stamp;
 mod view;
 
+pub use edit::{organize, rotate, EditPhase, EditProgress, EditReport, PageEdit, Turn};
 pub use error::ToolError;
 pub use merge::{merge, MergeError, MergePhase, MergeProgress, MergeReport};
 pub use ranges::{parse_ranges, PageRange, RangeError};
@@ -27,6 +30,10 @@ pub use source::{inspect, inspect_all, inspect_with, PdfProblem, PdfSummary};
 pub use split::{
     plan_split, split, PlannedPart, SplitPartReport, SplitPhase, SplitPlan, SplitProgress,
     SplitReport, MAX_SPLIT_PARTS,
+};
+pub use stamp::{
+    number_pages, preview, watermark, Color, Layer, NumberPosition, Numbering, Stamp, Watermark,
+    WatermarkContent, WatermarkPosition, MAX_WATERMARK_IMAGE_BYTES, MAX_WATERMARK_IMAGE_PIXELS,
 };
 pub use view::{
     OutlineItem, PageSearchHits, PageSize, PdfView, Rect, SearchHit, TextLine, MAX_RENDER_PIXELS,
