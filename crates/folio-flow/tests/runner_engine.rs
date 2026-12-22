@@ -1026,3 +1026,12 @@ fn pause_does_not_block_another_flow() {
     assert_eq!(slow_rec.status, RunStatus::Succeeded);
     assert!(slow_rec.steps["ap"].outputs.contains_key("rejected"));
 }
+
+#[test]
+fn a_copy_that_cannot_be_read_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let gone = dir.path().join("fatura.pdf");
+    assert!(copy_without_overwrite(&gone, &out, None).is_err());
+    assert!(!out.exists());
+}

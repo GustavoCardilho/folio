@@ -576,6 +576,8 @@ pub fn run() {
                     engine.shutdown();
                 }
                 state.agent.stop_all();
+                state.merger.shutdown();
+                state.pdf_tools.shutdown();
                 if let Some(watcher) = &state.live {
                     watcher.stop();
                 }

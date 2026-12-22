@@ -1626,3 +1626,64 @@ fn agent_sessions_refuse_writing_into_hidden_folders_under_home_including_symlin
     );
     assert!(human_hidden.exists());
 }
+
+#[test]
+fn a_very_deep_page_tree_fails_to_convert_without_taking_the_process_down() {
+    const DEPTH: usize = 50_000;
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    let mut push = |body: String| {
+        offsets.push(data.len());
+        data.extend(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).bytes());
+    };
+    push("<< /Type /Catalog /Pages 2 0 R >>".into());
+    for number in 2..DEPTH + 2 {
+        let parent = if number > 2 { format!(" /Parent {} 0 R", number - 1) } else { String::new() };
+        push(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1{parent} >>", number + 1));
+    }
+    push(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 200 200] >>", DEPTH + 1));
+    let xref = data.len();
+    data.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+    for offset in &offsets {
+        data.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    let size = offsets.len() + 1;
+    data.extend(format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    let pdf = dir.path().join("deep.pdf");
+    fs::write(&pdf, data).unwrap();
+
+    let out = folio_cmd(&dir.path().join("live"), &dir.path().join("cfg"))
+        .arg("convert")
+        .arg(&pdf)
+        .arg("--vault")
+        .arg(dir.path())
+        .args(["--no-images", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(parse_json(&out)["error"]["code"], "failed");
+}
+
+#[test]
+fn agents_only_write_pdfs() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    write_three_page_pdf(&input);
+    // The text of a PDF ends up in the file: with such a name it could run.
+    for name in ["x.bat", "x.cmd", "x.desktop", "x", "x.pdf.", "AGENTS.md"] {
+        let output = dir.path().join(name);
+        let run = |agent: bool| {
+            let mut cmd = folio_cmd(&dir.path().join("live"), &dir.path().join("cfg"));
+            if agent {
+                cmd.env("FOLIO_AGENT", "1");
+            }
+            cmd.arg("rotate").arg(&input).args(["--turn", "right", "--json", "-o"]).arg(&output).output().unwrap()
+        };
+        let refused = run(true);
+        assert!(!refused.status.success(), "{name}");
+        assert_eq!(parse_json(&refused)["error"]["code"], "invalid_args", "{name}");
+        assert!(!output.exists(), "{name}");
+        assert!(run(false).status.success(), "{name}: the user may");
+    }
+}

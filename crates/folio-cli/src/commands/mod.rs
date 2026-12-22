@@ -198,6 +198,12 @@ pub fn run(command: Command) -> Result<(), CliError> {
         }
         if let Some(output) = command.output_path() {
             common::check_agent_output_path(output)?;
+            // What a PDF says ends up in the file: under another name, such as
+            // `x.bat`, it could be run. A split names its own files.
+            let pdf = output.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+            if !pdf && !matches!(command, Command::Split(_)) {
+                return Err(CliError::new("invalid_args", "the name in --output must end in .pdf"));
+            }
         }
     }
     match command {

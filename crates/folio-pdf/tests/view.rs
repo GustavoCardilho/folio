@@ -255,3 +255,66 @@ fn reads_outline_searches_multipage_and_opens_encrypted_with_non_ascii_password(
     let png = view.render(2, 1.0).unwrap();
     assert_eq!(png_dimensions(&png), (612, 792));
 }
+
+#[test]
+fn a_very_deep_outline_does_not_overflow_the_stack() {
+    const DEPTH: usize = 50_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.pdf");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_string(),
+        "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>".to_string(),
+    ];
+    for index in 0..DEPTH {
+        let number = 5 + index;
+        let child = if index + 1 < DEPTH {
+            format!(" /First {0} 0 R /Last {0} 0 R /Count 1", number + 1)
+        } else {
+            String::new()
+        };
+        objects.push(format!("<< /Title (t) /Parent {} 0 R /Dest [3 0 R /Fit]{child} >>", number - 1));
+    }
+    write_pdf(&path, &objects);
+
+    // The stack of the threads that serve the app.
+    let read = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let view = PdfView::open(&path, None).unwrap();
+            let outline = view.outline().unwrap_or_default();
+            let (mut depth, mut level) = (0, outline.first());
+            while let Some(item) = level {
+                depth += 1;
+                level = item.children.first();
+            }
+            depth
+        })
+        .unwrap();
+    assert!(read.join().unwrap() <= 1_000);
+}
+
+#[test]
+fn a_very_deep_page_tree_is_refused_instead_of_overflowing_the_stack() {
+    const DEPTH: usize = 50_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.pdf");
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    for index in 0..DEPTH {
+        let number = 2 + index;
+        let parent = if index > 0 { format!(" /Parent {} 0 R", number - 1) } else { String::new() };
+        objects.push(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1{parent} >>", number + 1));
+    }
+    objects.push(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 200 200] >>", DEPTH + 1));
+    write_pdf(&path, &objects);
+
+    // The stack of the threads that serve the app.
+    let read = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || (PdfView::open(&path, None).err(), folio_pdf::info(&path, None).err()))
+        .unwrap();
+    let (view, info) = read.join().unwrap();
+    assert!(matches!(view, Some(ToolError::Unreadable { .. })), "{view:?}");
+    assert!(matches!(info, Some(ToolError::Unreadable { .. })), "{info:?}");
+}

@@ -1652,6 +1652,8 @@ pub fn copy_without_overwrite(
     dest_dir: &Path,
     desired_name: Option<&str>,
 ) -> io::Result<PathBuf> {
+    // First: a source that cannot be read must not leave an empty file behind.
+    let mut src_file = fs::File::open(src)?;
     fs::create_dir_all(dest_dir)?;
 
     let raw_name = desired_name.map(str::to_string).unwrap_or_else(|| {
@@ -1680,7 +1682,6 @@ pub fn copy_without_overwrite(
             .open(&candidate)
         {
             Ok(mut dst_file) => {
-                let mut src_file = fs::File::open(src)?;
                 if let Err(err) = io::copy(&mut src_file, &mut dst_file) {
                     drop(dst_file);
                     let _ = fs::remove_file(&candidate);

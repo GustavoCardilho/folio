@@ -734,7 +734,28 @@ pub struct PdfTools {
     running: Running,
 }
 
+/// Cancels the running job because the app is closing, and waits a moment for
+/// it to remove its unfinished files.
+pub(crate) fn stop_for_exit(running: &Mutex<Option<Arc<AtomicBool>>>) {
+    const PATIENCE: Duration = Duration::from_secs(2);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match running.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            Some(cancel) => cancel.store(true, Ordering::Relaxed),
+            None => return,
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 impl PdfTools {
+    pub fn shutdown(&self) {
+        stop_for_exit(&self.running);
+    }
+
     /// Reserves the single job slot until the returned guard is dropped.
     pub fn start(&self) -> Result<PdfToolJob, PdfToolError> {
         let mut running = lock(&self.running);
@@ -1513,5 +1534,36 @@ mod tests {
             })
             .collect();
         assert_eq!(done_tools, vec!["rotate", "organize", "watermark", "number"]);
+    }
+
+    #[test]
+    fn closing_the_app_leaves_no_unfinished_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("grande.pdf");
+        let one = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pt-one-column.pdf");
+        let pages = vec![PageEdit { source: 1, turn: None }; 1_500];
+        folio_pdf::organize(&one, None, &pages, &input, false, |_| {}, &AtomicBool::new(false)).unwrap();
+        let out = dir.path().join("partes");
+        std::fs::create_dir(&out).unwrap();
+        let files = || std::fs::read_dir(&out).unwrap().count();
+
+        let tools = PdfTools::default();
+        let job = tools.start().unwrap();
+        let request = SplitPdfRequest {
+            input: input.to_string_lossy().into_owned(),
+            password: None,
+            plan: SplitModeInput::EachPage,
+            out_dir: out.to_string_lossy().into_owned(),
+            replace: false,
+        };
+        let live = LiveWriter::in_dir(dir.path().join("live"));
+        let work = std::thread::spawn(move || job.run_split(request, &live, |_| {}).err().map(|err| err.code));
+        while files() < 5 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tools.shutdown();
+        // The process ends here: what is on disk now stays there.
+        assert_eq!(files(), 0);
+        assert_eq!(work.join().unwrap(), Some("cancelled"));
     }
 }
