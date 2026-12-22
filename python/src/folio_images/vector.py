@@ -16,6 +16,8 @@ from .report import CandidateFigure, Rect, normalize_rect, page_bounds
 
 THIN_RULE_MAX = 3.0
 CLUSTER_GAP = 14.0
+# Widest space between a chart and the framed legend at its side.
+LEGEND_GAP = 40.0
 SECONDARY_ABSORB_GAP = 18.0
 FULL_PAGE_RATIO = 0.88
 FULL_CLUSTER_BORDER_RATIO = 0.90
@@ -58,8 +60,40 @@ def _separate_rectangles(raw: dict[str, Any]) -> list[dict[str, Any]]:
     return [{**raw, "items": [item], "rect": item[1]} for item in items]
 
 
+def _visible_drawings(page: pymupdf.Page) -> list[dict[str, Any]]:
+    """The drawings of `page`, each with the area it is clipped to in `visible`.
+
+    The line of a chart often runs far beyond its axes, and only the clip keeps
+    it from being painted over the rest of the page.
+    """
+    drawings: list[dict[str, Any]] = []
+    clips: list[tuple[int, pymupdf.Rect]] = []
+    for raw in page.get_drawings(extended=True):
+        level = raw.get("level") or 0
+        while clips and clips[-1][0] >= level:
+            clips.pop()
+        if raw.get("type") == "clip":
+            area = raw.get("scissor")
+            if area is not None:
+                clips.append((level, area))
+        elif raw.get("type") != "group":
+            drawings.append({**raw, "visible": clips[-1][1] if clips else None})
+    return drawings
+
+
+def _visible_rect(raw: dict[str, Any]) -> pymupdf.Rect | None:
+    """The part of a drawing's box inside its clip. A line has no area, so an
+    empty box is only out of sight if its sides are the wrong way round."""
+    rect, area = raw.get("rect"), raw.get("visible")
+    if rect is None or area is None:
+        return rect
+    x0, y0 = max(rect[0], area[0]), max(rect[1], area[1])
+    x1, y1 = min(rect[2], area[2]), min(rect[3], area[3])
+    return pymupdf.Rect(x0, y0, x1, y1) if x0 <= x1 and y0 <= y1 else None
+
+
 def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> _DrawingItem | None:
-    raw_rect = raw.get("rect")
+    raw_rect = _visible_rect(raw)
     if raw_rect is None:
         return None
     norm = normalize_rect(raw_rect, page)
@@ -591,6 +625,23 @@ def _merge_nearby_figure_bboxes(bboxes: list[Rect], gap: float = CLUSTER_GAP) ->
     return merged
 
 
+def _is_legend(cluster: list[_DrawingItem], c_bbox: Rect) -> bool:
+    """One frame around short samples of lines. The rules of a table go across it."""
+    frames = [d for d in cluster if d.is_stroked_box and d.bbox.width >= c_bbox.width * 0.9]
+    samples = [d for d in cluster if d not in frames]
+    return (
+        len(frames) == 1
+        and len(samples) >= 2
+        and all(d.bbox.width <= c_bbox.width * 0.4 and d.bbox.height <= 12.0 for d in samples)
+    )
+
+
+def _is_beside(legend: Rect, chart: Rect) -> bool:
+    """Whether `legend` stands at the left or right of `chart`, near and level with it."""
+    level = legend.y0 >= chart.y0 - 2.0 and legend.y1 <= chart.y1 + 2.0
+    return level and legend.width < chart.width and chart.gap_to(legend) <= LEGEND_GAP
+
+
 def extract_vector_candidates(
     page: pymupdf.Page,
     page_number: int,
@@ -606,7 +657,7 @@ def extract_vector_candidates(
     """
     pbounds = page_bounds(page)
     try:
-        raw_drawings = page.get_drawings()
+        raw_drawings = _visible_drawings(page)
     except Exception as exc:
         warnings.append(f"page {page_number}: failed to read vector drawings: {exc}")
         return [], raster_candidates
@@ -628,6 +679,7 @@ def extract_vector_candidates(
 
     valid_bboxes: list[Rect] = []
     small_clusters: list[Rect] = []
+    legends: list[Rect] = []
 
     for cluster in raw_clusters:
         c_bbox = _cluster_bbox(cluster)
@@ -637,6 +689,8 @@ def extract_vector_candidates(
             # Small nearby legend markers / tick marks that may belong to an adjacent chart.
             if any(d.is_filled_shape or d.n_curves > 0 or d.n_diag_lines > 0 for d in cluster):
                 small_clusters.append(c_bbox)
+        elif _is_legend(cluster, c_bbox):
+            legends.append(c_bbox)
 
     if not valid_bboxes:
         return [], raster_candidates
@@ -647,6 +701,9 @@ def extract_vector_candidates(
         for small in small_clusters:
             if updated.gap_to(small) <= SECONDARY_ABSORB_GAP:
                 updated = updated.union(small)
+        for legend in legends:
+            if _is_beside(legend, updated):
+                updated = updated.union(legend)
         valid_bboxes[idx] = updated
 
     valid_bboxes = _merge_nearby_figure_bboxes(valid_bboxes, gap=CLUSTER_GAP)
