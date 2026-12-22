@@ -21,6 +21,7 @@ FULL_CLUSTER_BORDER_RATIO = 0.90
 ROW_STRIPE_WIDTH_RATIO = 0.85
 ROW_STRIPE_MAX_HEIGHT = 32.0
 TABLE_CAPTION_GAP = 28.0
+CELL_EDGE_TOLERANCE = 2.0
 RENDER_PAD = 1.5
 
 
@@ -40,6 +41,7 @@ class _DrawingItem:
     n_diag_lines: int
     n_hv_lines: int
     item_count: int
+    fill: tuple[float, ...] | None = None
 
 
 def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> _DrawingItem | None:
@@ -138,6 +140,7 @@ def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> 
         n_diag_lines=n_diag_lines,
         n_hv_lines=n_hv_lines,
         item_count=len(items),
+        fill=tuple(round(float(c), 2) for c in fill_color) if has_fill else None,
     )
 
 
@@ -246,6 +249,71 @@ def _has_adjacent_table_caption(c_bbox: Rect, text_blocks: list[TextBlock]) -> b
     return False
 
 
+def _full_width_levels(cluster: list[_DrawingItem], c_bbox: Rect) -> list[float]:
+    """Heights at which horizontal lines cross (nearly) the whole cluster.
+
+    Borders drawn cell by cell count as one line, and boxes contribute their edges.
+    """
+    edges: list[tuple[float, float, float]] = []
+    for item in cluster:
+        b = item.bbox
+        if item.is_thin_rule and b.width >= b.height:
+            edges.append(((b.y0 + b.y1) / 2, b.x0, b.x1))
+        elif item.is_stroked_box:
+            edges.extend(((b.y0, b.x0, b.x1), (b.y1, b.x0, b.x1)))
+    edges.sort()
+
+    levels: list[float] = []
+    start = 0
+    while start < len(edges):
+        end = start
+        while end < len(edges) and edges[end][0] - edges[start][0] <= 1.0:
+            end += 1
+        covered, reach = 0.0, float("-inf")
+        for _, x0, x1 in sorted(edges[start:end], key=lambda e: e[1]):
+            covered += max(0.0, x1 - max(x0, reach))
+            reach = max(reach, x1)
+        if covered >= ROW_STRIPE_WIDTH_RATIO * c_bbox.width:
+            levels.append(edges[start][0])
+        start = end
+    return levels
+
+
+def _is_shaded_table(
+    cluster: list[_DrawingItem],
+    c_bbox: Rect,
+    filled: list[_DrawingItem],
+    text_blocks: list[TextBlock],
+) -> bool:
+    """True when the filled shapes are shaded cells of a table, not bars or boxes.
+
+    Shaded cells hold text, and either reach exactly from one rule of the table to
+    another, or touch each other in one or two flat colors (a highlighted column).
+    Bars end anywhere between grid lines, and boxes of a diagram stand apart.
+    """
+    centers = [(line.bbox.cx, line.bbox.cy) for blk in text_blocks for line in blk.lines]
+    with_text = sum(
+        any(d.bbox.x0 <= x <= d.bbox.x1 and d.bbox.y0 <= y <= d.bbox.y1 for x, y in centers) for d in filled
+    )
+    if with_text * 2 < len(filled):
+        return False
+
+    levels = _full_width_levels(cluster, c_bbox)
+    if len(levels) >= 3 and all(
+        min(abs(edge - level) for level in levels) <= CELL_EDGE_TOLERANCE
+        for d in filled
+        for edge in (d.bbox.y0, d.bbox.y1)
+    ):
+        return True
+
+    block = _cluster_bbox(filled)
+    return (
+        all(d.bbox.height <= ROW_STRIPE_MAX_HEIGHT for d in filled)
+        and len({d.fill for d in filled}) <= 2
+        and sum(d.bbox.area for d in filled) >= 0.95 * block.area
+    )
+
+
 def _is_figure_cluster(
     cluster: list[_DrawingItem],
     c_bbox: Rect,
@@ -284,6 +352,12 @@ def _is_figure_cluster(
         return True
     if n_diag_lines == 1 and (len(non_stripe_filled) >= 1 or len(stroked_boxes) >= 1 or n_hv_lines >= 2):
         return True
+
+    if non_stripe_filled:
+        boxes = set(non_stripe_filled)
+        shaded = [d for d in cluster if d.is_filled_shape and d.bbox in boxes]
+        if _is_shaded_table(cluster, c_bbox, shaded, text_blocks):
+            return False
 
     # Multiple non-stripe filled shapes (e.g. bar chart, stacked bars, colored diagram).
     if len(non_stripe_filled) >= 2:
