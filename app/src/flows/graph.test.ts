@@ -188,6 +188,27 @@ describe("edits", () => {
   });
 });
 
+describe("a step picked from the list", () => {
+  const flow = template("prepare-for-sharing");
+  const best = (kind: string, selected?: string) => g.bestSource(catalogue, flow, spec(kind), selected);
+  test("goes after the selected step, else after the last loose end that fits", () => {
+    expect(best("output.save_copy", "watermark")).toEqual({ from: "watermark", output: "main" });
+    expect(best("output.save_copy")?.from).toMatch(/^notify_/);
+    expect(g.bestSource(catalogue, build(["c", "pdf.convert"]), spec("pdf.merge"))).toBeNull();
+  });
+  test("a new start takes the place of the old one", () => {
+    const { flow: next, id } = g.setStart(catalogue, flow, spec("trigger.folder"));
+    expect(id).toBe("trigger");
+    expect(next.nodes[0]).toMatchObject({ kind: "trigger.folder", position: flow.nodes[0].position });
+    expect(next.edges).toBe(flow.edges);
+  });
+  test("only answers that already came can be used in a text", () => {
+    const flow = template("downloads-triage");
+    expect(g.answersBefore(catalogue, flow, "save_summary").map((n) => n.id)).toEqual(["classify", "summarize_article"]);
+    expect(g.answersBefore(catalogue, flow, "classify")).toEqual([]);
+  });
+});
+
 describe("tidying up", () => {
   test("leaves no step over another and keeps the start still", () => {
     for (const { slug } of templatesJson) {

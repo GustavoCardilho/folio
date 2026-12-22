@@ -498,3 +498,51 @@ export function emptyFlow(catalogue: Catalogue, id: string, name: string, trigge
     edges: [],
   };
 }
+
+/**
+ * Where a step picked from the list goes: after the selected step, else after
+ * the last loose end that fits, else nowhere in particular.
+ */
+export function bestSource(
+  catalogue: Catalogue,
+  flow: Flow,
+  spec: StepSpec,
+  selected?: string,
+): { from: string; output: string } | null {
+  const order = readingOrder(catalogue, flow).map((n) => n.id);
+  const free = (id: string) =>
+    portsOf(catalogue, flow, id).filter(
+      (p) =>
+        !p.isError &&
+        !flow.edges.some((e) => e.from === id && e.output === p.id) &&
+        p.produces.some((kind) => spec.input.accepts.includes(kind)),
+    );
+  if (selected) {
+    const port =
+      free(selected)[0] ??
+      portsOf(catalogue, flow, selected).find((p) => p.produces.some((kind) => spec.input.accepts.includes(kind)));
+    if (port) return { from: selected, output: port.id };
+  }
+  for (const id of order.reverse()) {
+    const port = free(id)[0];
+    if (port) return { from: id, output: port.id };
+  }
+  return null;
+}
+
+/** A flow starts in one way: a new start takes the place of the old one. */
+export function setStart(catalogue: Catalogue, flow: Flow, spec: StepSpec): Added {
+  const old = flow.nodes.find((n) => isTrigger(catalogue, n));
+  if (!old) {
+    const left = Math.min(0, ...flow.nodes.map((n) => n.position.x - NODE_WIDTH - GAP_X));
+    return addStep(catalogue, flow, spec, { x: left, y: flow.nodes[0]?.position.y ?? 0 });
+  }
+  const next = newNode(spec, old.id, old.position);
+  return { flow: { ...flow, nodes: flow.nodes.map((n) => (n === old ? next : n)) }, id: old.id };
+}
+
+/** Steps whose answer can be used in the text of `id`, in the order they run. */
+export function answersBefore(catalogue: Catalogue, flow: Flow, id: string): FlowNode[] {
+  const before = upstream(flow.edges, id);
+  return readingOrder(catalogue, flow).filter((n) => n.id !== id && before.has(n.id) && catalogue.get(n.kind)?.isAi);
+}
