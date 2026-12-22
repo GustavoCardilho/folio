@@ -16,6 +16,7 @@
 //! the normal flow, exactly as if there were no table detection. Every word of
 //! an accepted region ends up in a cell, so text is never lost.
 
+mod furniture;
 mod grid;
 mod regions;
 mod unruled;
@@ -25,6 +26,7 @@ mod words;
 use crate::model::{Block, Lang, Page, Rect, TextRun};
 
 use super::columns::{layout_page, PageLayout};
+pub use furniture::without_page_rules;
 use grid::Grid;
 pub(crate) use regions::starts_table_caption;
 use regions::PageWords;
@@ -42,16 +44,17 @@ pub struct FoundTable {
     pub block: Block,
 }
 
-/// Find the ruled tables of `page` and return them with the runs that are not
+/// Find the ruled tables of a page and return them with the runs that are not
 /// part of any. `figures` are areas to ignore: plots have rules too.
 pub fn extract_ruled(
-    page: &Page,
+    page: u32,
+    page_rules: &[Rect],
     runs: Vec<TextRun>,
     figures: &[Rect],
     lang: Lang,
     vocabulary: &Vocabulary,
 ) -> (Vec<FoundTable>, Vec<TextRun>) {
-    let rules = regions::usable_rules(&page.rules, figures);
+    let rules = regions::usable_rules(page_rules, figures);
     if rules.horizontal.is_empty() || runs.is_empty() {
         return (Vec::new(), runs);
     }
@@ -63,6 +66,7 @@ pub fn extract_ruled(
 
     let page_words = PageWords::new(&words);
     let rules = regions::without_underlines(rules, &page_words);
+    let rules = regions::join_halves(rules, &page_words);
     let mut used = vec![false; words.len()];
     let mut tables = Vec::new();
     for region in regions::find(&page_words, &rules) {
@@ -85,7 +89,7 @@ pub fn extract_ruled(
         }
         let bbox = members.iter().fold(region.bbox, |b, &w| b.union(&words[w].run.bbox));
         let cells = grid.cells();
-        tables.push(FoundTable { page: page.number, bbox, block: grid.into_block(cells, lang, vocabulary) });
+        tables.push(FoundTable { page, bbox, block: grid.into_block(cells, lang, vocabulary) });
     }
     if tables.is_empty() {
         return (tables, runs);

@@ -3,12 +3,14 @@
 use crate::model::Rect;
 
 use super::super::lines::is_finite_rect;
-use super::words::{build_lines, is_phrase, Segment, TableLine, Word};
+use super::words::{build_lines, is_number, is_phrase, Segment, TableLine, Word};
 
 /// Rules of one table start and end at the same place, give or take this.
 const SAME_EXTENT: f32 = 1.5;
 /// Shortest rule that can delimit a table (points).
 const MIN_WIDTH: f32 = 40.0;
+/// Widest empty strip between the two halves of one table (points).
+const MAX_STRIP: f32 = 30.0;
 /// Largest empty height inside a table, in ems.
 const MAX_BLANK: f32 = 4.0;
 
@@ -74,7 +76,75 @@ pub fn without_underlines(rules: Rules, page: &PageWords) -> Rules {
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
             .is_some_and(|(x0, x1)| r.x0 >= x0 - 1.0 && r.x1 <= x1 + 1.0)
     };
-    let horizontal = rules.horizontal.iter().filter(|r| !underlines(r)).copied().collect();
+    // Lines that go down from both ends make it the top of a box, however near
+    // the text above is.
+    let opens_box = |r: &Rect| {
+        [r.x0, r.x1].iter().all(|x| {
+            rules.vertical.iter().any(|v| {
+                ((v.x0 + v.x1) * 0.5 - x).abs() <= 2.0
+                    && (v.y0 - r.y1).abs() <= 2.0
+                    && v.height() >= 5.0
+            })
+        })
+    };
+    let horizontal =
+        rules.horizontal.iter().filter(|r| !underlines(r) || opens_box(r)).copied().collect();
+    Rules { horizontal, vertical: rules.vertical }
+}
+
+/// An empty strip from `x0` to `x1`, and the rules that end on both sides of it.
+struct Strip {
+    x0: f32,
+    x1: f32,
+    pairs: Vec<(Rect, Rect)>,
+}
+
+/// Join the rules of a table that has an empty strip from top to bottom, with
+/// its own lines on each side. The strip separates two groups of columns; two
+/// tables side by side seldom have all their rows level, and have two captions.
+pub fn join_halves(rules: Rules, page: &PageWords) -> Rules {
+    let mut sorted = rules.horizontal.clone();
+    sorted.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+    let level = |a: &Rect, b: &Rect| (a.y0 - b.y0).abs() <= 1.0;
+    // Every pair of neighbors on one level, by the strip between them.
+    let mut strips: Vec<Strip> = Vec::new();
+    for a in &sorted {
+        let next = sorted
+            .iter()
+            .filter(|b| level(a, b) && b.x0 > a.x1)
+            .min_by(|x, y| x.x0.total_cmp(&y.x0));
+        let Some(b) = next.filter(|b| b.x0 - a.x1 <= MAX_STRIP) else { continue };
+        let same = |s: &&mut Strip| {
+            (s.x0 - a.x1).abs() <= SAME_EXTENT && (s.x1 - b.x0).abs() <= SAME_EXTENT
+        };
+        match strips.iter_mut().find(same) {
+            Some(strip) => strip.pairs.push((*a, *b)),
+            None => strips.push(Strip { x0: a.x1, x1: b.x0, pairs: vec![(*a, *b)] }),
+        }
+    }
+    let mut horizontal = rules.horizontal;
+    for Strip { x0, x1, pairs } in strips {
+        let (Some(first), Some(last)) = (pairs.first(), pairs.last()) else { continue };
+        let area = Rect::new(x0, first.0.y0 - 1.0, x1, last.0.y1 + 1.0);
+        // On both sides no level without its other half.
+        let halves = |side: &dyn Fn(&Rect) -> bool| {
+            let within = |r: &&Rect| r.y0 >= area.y0 && r.y1 <= area.y1 && side(r);
+            sorted.iter().filter(within).count()
+        };
+        let left = halves(&|r| (r.x1 - x0).abs() <= SAME_EXTENT);
+        let right = halves(&|r| (r.x0 - x1).abs() <= SAME_EXTENT);
+        let empty = !page.between(area.y0, area.y1).any(|w| w.x1() > x0 + 1.0 && w.x0() < x1 - 1.0);
+        let own_caption = page.between(area.y0 - 40.0, area.y1 + 40.0).any(|w| {
+            w.x0() >= x1 - 2.0 && w.x0() <= x1 + 60.0 && is_caption_label(&w.run.text)
+        });
+        if pairs.len() < 4 || left != right || left != pairs.len() || !empty || own_caption {
+            continue;
+        }
+        for (a, b) in pairs {
+            horizontal.retain(|r| *r != a && *r != b);
+            horizontal.push(a.union(&b));
+        }
+    }
     Rules { horizontal, vertical: rules.vertical }
 }
 
@@ -184,6 +254,12 @@ fn join_lone_rules(page: &PageWords, rules: &Rules, mut stacks: Vec<Vec<Rect>>) 
         let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
         shared >= (a.x1.max(b.x1) - a.x0.min(b.x0)) * 0.93
     };
+    // Three rules already close a table: only more rows can follow the last.
+    let has_rows = |stack: &[Rect], upper: &Rect, lower: &Rect| {
+        let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
+        let lines = lines_between(page, rules, x0, x1, upper.y1, lower.y0);
+        stack.len() < 3 || lines.iter().filter(|l| l.segments.len() >= 2).count() * 2 >= lines.len()
+    };
     let mut i = 0;
     while i < stacks.len() {
         let [lone] = stacks[i][..] else {
@@ -196,13 +272,16 @@ fn join_lone_rules(page: &PageWords, rules: &Rules, mut stacks: Vec<Vec<Rect>>) 
             .max_by(|&a, &b| bottom(&stacks[a]).total_cmp(&bottom(&stacks[b])))
             .filter(|&j| {
                 let last = stacks[j][stacks[j].len() - 1];
-                same_table(page, &last, &lone, rules)
+                same_table(page, &last, &lone, rules) && has_rows(&stacks[j], &last, &lone)
             });
         let lower = || {
             (0..stacks.len())
                 .filter(|&j| j != i && stacks[j][0].y0 >= lone.y1 && alike(&stacks[j][0], &lone))
                 .min_by(|&a, &b| stacks[a][0].y0.total_cmp(&stacks[b][0].y0))
-                .filter(|&j| same_table(page, &lone, &stacks[j][0], rules))
+                .filter(|&j| {
+                    let first = stacks[j][0];
+                    same_table(page, &lone, &first, rules) && has_rows(&stacks[j], &lone, &first)
+                })
         };
         let Some(j) = upper.or_else(lower) else {
             i += 1;
@@ -222,6 +301,52 @@ fn lines_between(page: &PageWords, rules: &Rules, x0: f32, x1: f32, y0: f32, y1:
     build_lines(page.words, &page.inside(&area), &rules.vertical_in(&area))
 }
 
+/// Whether one of two rules is the border of a closed box that the other is not
+/// part of: the first line of a framed note does not end what is above it.
+fn crosses_box(rules: &Rules, upper: &Rect, lower: &Rect) -> bool {
+    // Lines at both ends of `rule`, going from it up or down.
+    let sides = |rule: &Rect, down: bool| {
+        [rule.x0, rule.x1].iter().all(|x| {
+            rules.vertical.iter().any(|v| {
+                let reaches = if down {
+                    v.y0 <= rule.y1 + 2.0 && v.y1 >= rule.y1 + 5.0
+                } else {
+                    v.y1 >= rule.y0 - 2.0 && v.y0 <= rule.y0 - 5.0
+                };
+                ((v.x0 + v.x1) * 0.5 - x).abs() <= 2.0 && reaches
+            })
+        })
+    };
+    let opens = sides(lower, true) && !sides(lower, false) && !sides(upper, true);
+    let closes = sides(upper, false) && !sides(upper, true) && !sides(lower, false);
+    opens || closes
+}
+
+/// Whether `lines`, between two rules, go on with the columns of a box that
+/// ends or starts at one of them: often only the header has lines around it.
+fn keeps_columns(rules: &Rules, lines: &[TableLine], upper: &Rect, lower: &Rect) -> bool {
+    let dividers = |rule: &Rect, up: bool| -> Vec<f32> {
+        let ends = |v: &&Rect| {
+            let past = if up { v.y0 <= rule.y0 - 5.0 } else { v.y1 >= rule.y1 + 5.0 };
+            past && v.y0 <= rule.y1 + 2.0
+                && v.y1 >= rule.y0 - 2.0
+                && v.x0 > rule.x0 + 3.0
+                && v.x1 < rule.x1 - 3.0
+        };
+        rules.vertical.iter().filter(ends).map(|v| (v.x0 + v.x1) * 0.5).collect()
+    };
+    let same = |xs: Vec<f32>| {
+        let part = |x: f32| xs.iter().filter(|d| **d < x).count();
+        !xs.is_empty()
+            && !lines.is_empty()
+            && lines.iter().all(|l| {
+                l.segments.iter().all(|s| part(s.x0 + 1.0) == part(s.x1 - 1.0))
+                    && l.segments.windows(2).any(|w| part(w[0].x0 + 1.0) != part(w[1].x0 + 1.0))
+            })
+    };
+    same(dividers(upper, true)) || same(dividers(lower, false))
+}
+
 /// Whether what lies between two rules can be part of one table.
 fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bool {
     let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
@@ -229,6 +354,9 @@ fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bo
     let Some(size) = lines.iter().map(|l| l.size).reduce(f32::max) else {
         return lower.y0 - upper.y1 <= 12.0;
     };
+    if crosses_box(rules, upper, lower) && !keeps_columns(rules, &lines, upper, lower) {
+        return false;
+    }
     let mut y = upper.y1;
     for line in &lines {
         if line.y - y > size * MAX_BLANK
@@ -266,7 +394,17 @@ fn is_running_text(words: &[Word], lines: &[TableLine], rules: &Rules, upper: &R
             && x < upper.x1 - 3.0
             && r.y1.min(lower.y0) - r.y0.max(upper.y1) >= height * 0.8
     });
-    if framed {
+    // The sides of a box that go on past one of the rules: a long title in a
+    // merged cell. More lines than this are a framed text above or below.
+    let goes_on = |x: f32| {
+        rules.vertical.iter().any(|r| {
+            ((r.x0 + r.x1) * 0.5 - x).abs() <= 2.0
+                && r.y0 <= upper.y1 + 2.0
+                && r.y1 >= lower.y0 - 2.0
+                && (r.y0 <= upper.y0 - 5.0 || r.y1 >= lower.y1 + 5.0)
+        })
+    };
+    if framed || (lines.len() <= 4 && goes_on(upper.x0) && goes_on(upper.x1)) {
         return false;
     }
     let split = lines.iter().filter(|l| l.segments.len() >= 2).count();
@@ -286,25 +424,29 @@ fn without_titles<'s>(page: &PageWords, rules: &Rules, stack: &'s [Rect]) -> &'s
             && (labelled || lines.iter().any(|l| is_phrase(&l.segments[0].text(page.words))))
     };
     let mut rest = stack;
+    // In a closed box, a text alone in its row is a merged cell instead.
+    let boxed = |above: &Rect, below: &Rect| {
+        let area = Rect::new(above.x0, above.y1, above.x1, below.y0);
+        let crossing = |r: &&Rect| {
+            r.y1.min(area.y1) - r.y0.max(area.y0) >= area.height() * 0.8
+        };
+        rules.vertical_in(&area).iter().any(|r| crossing(&r))
+    };
     while let [first, second, _, ..] = rest {
         // "Tabela 2" alone above its rule, and the title itself below it.
         let above = lines_between(page, rules, first.x0, first.x1, first.y0 - 30.0, first.y0);
         let labelled = above.last().is_some_and(|l| {
-            first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l)
+            let words: usize = l.segments.iter().map(|s| s.words.len()).sum();
+            first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l) && words <= 3
         });
-        if !is_title(first, second, labelled) {
+        if boxed(first, second) || !is_title(first, second, labelled) {
             break;
         }
         rest = &rest[1..];
     }
     while let [_, .., above, last] = rest {
-        // A source, a link or a note. In a box it is a merged row instead.
-        let area = Rect::new(above.x0, above.y1, above.x1, last.y0);
-        let boxed = rules
-            .vertical_in(&area)
-            .iter()
-            .any(|r| r.y1.min(area.y1) - r.y0.max(area.y0) >= area.height() * 0.8);
-        if boxed || !is_title(above, last, true) {
+        // A source, a link or a note.
+        if boxed(above, last) || !is_title(above, last, true) {
             break;
         }
         rest = &rest[..rest.len() - 1];
@@ -349,6 +491,11 @@ pub fn is_caption(words: &[Word], line: &TableLine) -> bool {
     })
 }
 
+fn is_caption_label(word: &str) -> bool {
+    let label = word.trim_end_matches('.').to_lowercase();
+    ["table", "tab", "tabela", "quadro"].contains(&label.as_str())
+}
+
 pub fn starts_caption(text: &str) -> bool {
     let mut parts = text.split_whitespace();
     let Some(label) = parts.next() else { return false };
@@ -387,6 +534,26 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
     let x1 = stack.iter().map(|r| r.x1).fold(first.x1, f32::max);
     let mut bbox = Rect::new(x0, first.y0, x1, bottom(stack));
 
+    // Lines between columns that go on past the first or last rule show that
+    // the table does too: its border is often only the edge of a color.
+    let columns: Vec<&Rect> = rules
+        .vertical
+        .iter()
+        .filter(|v| v.x0 > x0 + 3.0 && v.x1 < x1 - 3.0)
+        .collect();
+    let past = |edge: f32, up: bool| {
+        let reaching: Vec<f32> = columns
+            .iter()
+            .filter(|v| v.y0 <= edge + 2.0 && v.y1 >= edge - 2.0)
+            .map(|v| if up { v.y0 } else { v.y1 })
+            .filter(|y| if up { *y < edge - 5.0 } else { *y > edge + 5.0 })
+            .collect();
+        let pick = if up { f32::min } else { f32::max };
+        if reaching.len() >= 2 { reaching.into_iter().reduce(pick) } else { None }
+    };
+    bbox.y0 = past(bbox.y0, true).unwrap_or(bbox.y0);
+    bbox.y1 = past(bbox.y1, false).unwrap_or(bbox.y1);
+
     let tall = 200.0;
     let upper = lines_between(page, rules, x0, x1, (bbox.y0 - tall).max(above), bbox.y0);
     let lower_end = if stack.len() == 1 { bbox.y1 + tall * 4.0 } else { bbox.y1 + tall * 2.0 };
@@ -397,6 +564,9 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
     let up = adjacent_rows(page, upper.iter().rev(), start, bbox.y0, x0, x1);
     if let Some(last) = up.last() {
         bbox.y0 = last.y - last.size;
+    }
+    if let Some(top) = banded_header(page, rules, &bbox, start) {
+        bbox.y0 = top;
     }
     let inside = if inner.is_empty() { &upper } else { &inner };
     let down = adjacent_rows(page, lower.iter(), inside, bbox.y1, x0, x1);
@@ -411,6 +581,27 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
     Some(Region { bbox, weak })
 }
 
+/// The top of a header above `table` that is told apart by its color, with no
+/// rule around it: only one between a group name and the labels of its columns.
+fn banded_header(page: &PageWords, rules: &Rules, table: &Rect, inside: &[TableLine]) -> Option<f32> {
+    let size = inside.first()?.size;
+    let group = rules.horizontal.iter().rev().find(|r| {
+        let near = r.y1 < table.y0 && table.y0 - r.y1 <= size * 2.5;
+        near && r.x0 > table.x0 + size && r.x1 <= table.x1 + 3.0
+    })?;
+    let labels = lines_between(page, rules, group.x0, group.x1, group.y1, table.y0);
+    let [labels] = labels.as_slice() else { return None };
+    let names = lines_between(page, rules, group.x0, group.x1, group.y0 - size * 1.8, group.y0);
+    let [name] = names.as_slice() else { return None };
+    let center = (group.x0 + group.x1) * 0.5;
+    let centered = name.segments.len() == 1 && (name.segments[0].center() - center).abs() <= 3.0;
+    let top = name.y - name.size;
+    // Nothing else may be cut by the new top of the table.
+    let header = lines_between(page, rules, table.x0, table.x1, top, table.y0);
+    let fits = !header.iter().any(|l| leaves(page, l, table.x0, table.x1) || is_caption(page.words, l));
+    (centered && fits && labels.segments.len() >= 2 && shares_columns(labels, inside)).then_some(top)
+}
+
 /// Lines next to a rule that look like rows of its table, nearest first.
 fn adjacent_rows<'l>(
     page: &PageWords,
@@ -422,16 +613,22 @@ fn adjacent_rows<'l>(
 ) -> Vec<&'l TableLine> {
     let mut rows: Vec<&TableLine> = Vec::new();
     let mut y = edge;
+    // Distance between two rows, if known to be larger than usual.
+    let mut pitch = 0.0_f32;
     for line in lines {
-        let close = (line.y - y).abs() <= line.size * if rows.is_empty() { 2.2 } else { 1.7 };
+        let reach = line.size * if rows.is_empty() { 2.2 } else { 1.7 };
+        let close = (line.y - y).abs() <= reach.max(pitch);
         let wordy = |s: &Segment| s.words.len() >= 5 && s.width() > (x1 - x0) * 0.35;
+        // A long label is no sentence when all the rest are values.
+        let value = |s: &Segment| is_number(&s.text(page.words).replace(' ', ""));
+        let labelled = line.segments.len() >= 3 && line.segments[1..].iter().all(value);
         let is_row = line.segments.len() >= 2
             // A lone short label on top of a column whose label wraps.
             || (rows.first().is_some_and(|r| r.segments.len() >= 3)
                 && line.segments.iter().all(|s| s.width() <= (x1 - x0) * 0.25));
         if !close
             || !is_row
-            || line.segments.iter().any(wordy)
+            || (!labelled && line.segments.iter().any(wordy))
             || leaves(page, line, x0, x1)
             || is_caption(page.words, line)
         {
@@ -439,12 +636,30 @@ fn adjacent_rows<'l>(
         }
         // The first one decides, so it has to share columns with the table.
         if rows.is_empty() && !shares_columns(line, inside) {
-            break;
+            if !matches_labels(line, inside) {
+                break;
+            }
+            pitch = (line.y - inside[0].y).abs().min(line.size * 2.5);
         }
         rows.push(line);
         y = line.y;
     }
     rows
+}
+
+/// Whether `line` has one cell for each label of a header alone between its
+/// rules, and each is nearest to its own: centered labels over numbers at the
+/// right of their columns have no edge in common.
+fn matches_labels(line: &TableLine, table: &[TableLine]) -> bool {
+    let [header] = table else { return false };
+    let (labels, cells) = (&header.segments, &line.segments);
+    let nearest = |x: f32| {
+        let distance = |i: &usize| (labels[*i].center() - x).abs();
+        (0..labels.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    };
+    labels.len() >= 3
+        && labels.len() == cells.len()
+        && cells.iter().enumerate().all(|(i, c)| nearest(c.center()) == Some(i))
 }
 
 /// Whether at least two cells of `line` line up with cells of a line in `table`.

@@ -8,6 +8,7 @@
 //! `dvips` document (much of arXiv) into one-pixel images stretched to size.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use folio_core::model::Rect;
@@ -32,6 +33,9 @@ const MIN_LENGTH: f32 = 5.0;
 /// Upper bounds that keep pathological pages cheap.
 const MAX_PIECES: usize = 200_000;
 const MAX_RULES: usize = 10_000;
+const MAX_AREAS: usize = 50_000;
+/// Lengths and distances that show that a line crosses another (points).
+const CROSSING: f32 = 5.0;
 
 /// Read the ruling lines of `page`, relative to the page origin `(ox, oy)`.
 /// They only help layout, so a page that cannot be read has none.
@@ -49,7 +53,7 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
 
     let mut horizontal = Vec::new();
     let mut vertical = Vec::new();
-    for piece in std::mem::take(&mut collector.borrow_mut().pieces) {
+    let on_page = |piece: &Rect| {
         let r = Rect::new(
             (piece.x0 - ox).max(0.0),
             (piece.y0 - oy).max(0.0),
@@ -57,9 +61,11 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
             (piece.y1 - oy).min(height),
         );
         // Written so that NaN is dropped too.
-        if !(r.width() >= 0.0 && r.height() >= 0.0) {
-            continue;
-        }
+        (r.width() >= 0.0 && r.height() >= 0.0).then_some(r)
+    };
+    let mut device = std::mem::take(&mut *collector.borrow_mut());
+    let areas: Vec<Rect> = device.areas.iter().filter_map(on_page).collect();
+    for r in device.take_pieces().iter().filter_map(on_page) {
         if r.width() >= r.height() {
             horizontal.push(r);
         } else {
@@ -68,13 +74,42 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
     }
 
     let mut rules = join_pieces(horizontal);
-    rules.extend(join_pieces(vertical).iter().map(transpose));
+    let vertical: Vec<Rect> = join_pieces(vertical).iter().map(transpose).collect();
+    rules.extend(color_borders(&areas, &rules, &vertical));
+    rules.extend(vertical);
     if rules.len() > MAX_RULES {
         let length = |r: &Rect| r.width().max(r.height());
         rules.sort_by(|a, b| length(b).total_cmp(&length(a)));
         rules.truncate(MAX_RULES);
     }
     rules
+}
+
+/// Edges of colored areas that the lines between columns cross: the color alone
+/// separates two rows, as a header without a rule from the first of them.
+fn color_borders(areas: &[Rect], horizontal: &[Rect], vertical: &[Rect]) -> Vec<Rect> {
+    if vertical.len() < 2 || vertical.len() > MAX_RULES / 10 {
+        return Vec::new();
+    }
+    let edges = areas.iter().flat_map(|a| [a.y0, a.y1].map(|y| Rect::new(a.x0, y, a.x1, y)));
+    let mut edges = join_pieces(edges.collect());
+    edges.truncate(MAX_RULES);
+    edges.retain(|e| {
+        let crossing = vertical.iter().filter(|v| {
+            v.x0 > e.x0 + CROSSING
+                && v.x1 < e.x1 - CROSSING
+                && v.y0 < e.y0 - CROSSING
+                && v.y1 > e.y1 + CROSSING
+        });
+        crossing.take(2).count() == 2
+    });
+    // Next to a rule it is only the end of the color that fills the row.
+    edges.retain(|e| {
+        !horizontal.iter().any(|h| {
+            (h.y0 - e.y0).abs() <= CROSSING && h.x0 < e.x1 - CROSSING && h.x1 > e.x0 + CROSSING
+        })
+    });
+    edges
 }
 
 fn transpose(r: &Rect) -> Rect {
@@ -117,27 +152,73 @@ fn join_pieces(mut pieces: Vec<Rect>) -> Vec<Rect> {
 #[derive(Default)]
 struct RuleDevice {
     pieces: Vec<Rect>,
+    /// White lines, and the colored areas they may be visible against.
+    white: Vec<Rect>,
+    areas: Vec<Rect>,
     /// Bounding boxes of the active clips, each already inside the previous.
     clips: Vec<Rect>,
 }
 
 impl RuleDevice {
     fn add(&mut self, found: Vec<Rect>, color_space: &Colorspace, color: &[f32], alpha: f32, cp: ColorParams) {
-        if found.is_empty() || alpha <= 0.0 || is_white(color_space, color, cp) {
+        if found.is_empty() || alpha <= 0.0 {
             return;
         }
-        self.keep(found);
+        if is_white(color_space, color, cp) {
+            let visible = self.visible(found);
+            let room = MAX_PIECES.saturating_sub(self.white.len());
+            self.white.extend(visible.into_iter().take(room));
+        } else {
+            self.keep(found);
+        }
     }
 
     /// Store what is visible of `found`.
     fn keep(&mut self, found: Vec<Rect>) {
+        let visible = self.visible(found);
+        let room = MAX_PIECES.saturating_sub(self.pieces.len());
+        self.pieces.extend(visible.into_iter().take(room));
+    }
+
+    fn visible(&self, found: Vec<Rect>) -> Vec<Rect> {
         let clip = self.clips.last().copied();
         let visible = found.into_iter().filter_map(|r| match clip {
             Some(clip) => intersection(&r, &clip),
             None => Some(r),
         });
-        let room = MAX_PIECES.saturating_sub(self.pieces.len());
-        self.pieces.extend(visible.take(room));
+        visible.collect()
+    }
+
+    /// All the lines a reader sees. White ones only show against a color: they
+    /// are the borders of many tables with colored cells.
+    fn take_pieces(&mut self) -> Vec<Rect> {
+        // By height, to look only at the areas near each line.
+        let row = |y: f32| (y / 16.0).floor() as i32;
+        let mut rows: HashMap<i32, Vec<usize>> = HashMap::new();
+        for (i, area) in self.areas.iter().enumerate() {
+            for r in row(area.y0 - 1.5)..=row(area.y1 + 1.5) {
+                rows.entry(r).or_default().push(i);
+            }
+        }
+        let on_color = |line: &Rect| {
+            let near = Rect::new(line.x0 - 1.5, line.y0 - 1.5, line.x1 + 1.5, line.y1 + 1.5);
+            let length = line.width().max(line.height());
+            let mut touched = 0.0;
+            for r in row(near.y0)..=row(near.y1) {
+                for &i in rows.get(&r).map(Vec::as_slice).unwrap_or_default() {
+                    if let Some(shared) = intersection(&self.areas[i], &near) {
+                        touched += shared.width().max(shared.height()).min(length);
+                    }
+                }
+                if touched >= length * 0.5 {
+                    return true;
+                }
+            }
+            false
+        };
+        let shown: Vec<Rect> = self.white.iter().filter(|line| on_color(line)).copied().collect();
+        self.pieces.extend(shown);
+        std::mem::take(&mut self.pieces)
     }
 
     /// Every clip operator has a matching `pop_clip`, so one is pushed even
@@ -178,7 +259,13 @@ impl NativeDevice for RuleDevice {
         cp: ColorParams,
     ) {
         if let Ok(outlines) = Outlines::read(path, &ctm) {
-            self.add(outlines.thin_rects(), color_space, color, alpha, cp);
+            let (thin, areas) = outlines.rects();
+            if !areas.is_empty() && alpha > 0.0 && !is_white(color_space, color, cp) {
+                let visible = self.visible(areas);
+                let room = MAX_AREAS.saturating_sub(self.areas.len());
+                self.areas.extend(visible.into_iter().take(room));
+            }
+            self.add(thin, color_space, color, alpha, cp);
         }
     }
 
@@ -325,9 +412,9 @@ impl<'a> Outlines<'a> {
         boxes.reduce(|a, b| a.union(&b))
     }
 
-    /// Filled subpaths that are thin rectangles.
-    fn thin_rects(&self) -> Vec<Rect> {
-        let mut out = Vec::new();
+    /// Filled subpaths that are rectangles: the thin ones, and the others.
+    fn rects(&self) -> (Vec<Rect>, Vec<Rect>) {
+        let (mut thin, mut areas) = (Vec::new(), Vec::new());
         for sub in &self.subpaths {
             if sub.points.len() < 3 || sub.curved.contains(&true) {
                 continue;
@@ -337,11 +424,12 @@ impl<'a> Outlines<'a> {
                 let near = |v: f32, a: f32, b: f32| (v - a).abs().min((v - b).abs()) <= SKEW_TOLERANCE;
                 near(p.x, b.x0, b.x1) && near(p.y, b.y0, b.y1)
             });
-            if axis_aligned && b.width().min(b.height()) <= MAX_THICKNESS {
-                out.push(b);
+            if axis_aligned {
+                let is_thin = b.width().min(b.height()) <= MAX_THICKNESS;
+                if is_thin { &mut thin } else { &mut areas }.push(b);
             }
         }
-        out
+        (thin, areas)
     }
 
     /// Horizontal and vertical edges of stroked subpaths.

@@ -231,6 +231,28 @@ def build_clipped_rules(out_path: Path) -> None:
     doc.close()
 
 
+def build_colored_table(out_path: Path) -> None:
+    """White lines over colors, and colors that end where a row does."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    # A dark header and pale rows, the way layout programs color a table.
+    page.draw_rect((100, 100, 400, 130), color=None, fill=(0.1, 0.2, 0.5))
+    page.draw_rect((100, 130, 400, 190), color=None, fill=(0.9, 0.9, 0.95))
+    for x in (200, 300):
+        page.draw_line((x, 100), (x, 190), width=0.5, color=(1, 1, 1))
+    page.draw_line((100, 160), (400, 160), width=0.5, color=(1, 1, 1))
+    # White on white, and the edges of a colored box without columns.
+    page.draw_line((100, 300), (400, 300), width=0.5, color=(1, 1, 1))
+    page.draw_rect((100, 400, 400, 450), color=None, fill=(0.8, 0.9, 0.8))
+    # Only the soft hyphen at the end of a line means something.
+    # The built-in fonts write it as an ordinary one.
+    page.insert_font(fontname="LSerif", fontfile=find_font("LiberationSerif-Regular.ttf"))
+    page.insert_text((100, 500), "auto\xadmatic informa\xad", fontsize=10, fontname="LSerif")
+    doc.subset_fonts()
+    doc.save(str(out_path), garbage=4, deflate=True, no_new_id=True)
+    doc.close()
+
+
 def build_font_descriptor_flags(out_path: Path) -> None:
     """Build a minimal PDF whose font names carry no style hints so only
     the PDF FontDescriptor (/Flags and /FontWeight) determines style."""
@@ -361,6 +383,7 @@ def main() -> None:
     build_rules(OUT_DIR / "rules.pdf")
     build_mask_rules(OUT_DIR / "mask_rules.pdf")
     build_clipped_rules(OUT_DIR / "clipped_rules.pdf")
+    build_colored_table(OUT_DIR / "colored_table.pdf")
     build_font_descriptor_flags(OUT_DIR / "font_descriptor_flags.pdf")
     build_encrypted_pdfs(
         OUT_DIR / "encrypted_empty_user.pdf",

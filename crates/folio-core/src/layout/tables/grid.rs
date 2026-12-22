@@ -12,6 +12,7 @@ const RULE_SLACK: f32 = 4.0;
 /// Largest distance between the middle of a cell and the middle of the columns
 /// it is centered over (points).
 const CENTER_TOLERANCE: f32 = 3.0;
+const BULLETS: [char; 4] = ['•', '▪', '●', '◦'];
 
 #[derive(Debug, Clone, Copy)]
 struct Column {
@@ -51,6 +52,11 @@ pub struct Grid<'a> {
     columns: Vec<Column>,
     /// Heights of the rules across the whole table, top to bottom.
     full: Vec<f32>,
+    group_titles: bool,
+    /// Smallest distance between two lines of values.
+    row_pitch: Option<f32>,
+    /// Whether some row has a value and its error above and below its middle.
+    straddled: bool,
 }
 
 impl Cells {
@@ -86,8 +92,18 @@ impl<'a> Grid<'a> {
         horizontal: Vec<Rect>,
         vertical: Vec<Rect>,
     ) -> Self {
-        let mut grid =
-            Self { words, bbox, lines, horizontal, vertical, columns: Vec::new(), full: Vec::new() };
+        let mut grid = Self {
+            words,
+            bbox,
+            lines,
+            horizontal,
+            vertical,
+            columns: Vec::new(),
+            full: Vec::new(),
+            group_titles: false,
+            row_pitch: None,
+            straddled: false,
+        };
         grid.full = grid.full_rules();
         let bands = grid.bands();
         let header = if bands.len() > 1 { bands[0].len() } else { 0 };
@@ -95,11 +111,15 @@ impl<'a> Grid<'a> {
         if let Some(framed) = grid.framed_columns(header) {
             grid.columns = framed;
         }
-        split_joined_cells(&mut grid.lines, &grid.columns, words);
+        split_joined_cells(&mut grid.lines, &grid.columns, words, &grid.vertical);
+        grid.group_titles = grid.has_group_titles();
+        grid.row_pitch = grid.find_row_pitch();
+        grid.straddled = (0..grid.lines.len()).any(|l| grid.is_straddled(l));
         grid
     }
 
-    /// Columns of a table whose vertical rules divide it in three or more parts.
+    /// Columns of a table whose vertical rules divide it in three or more parts,
+    /// or in two parts of plain text.
     ///
     /// Each part is studied on its own. Spaces inside it only are gutters if the
     /// header has labels on both sides: a framed cell can hold several numbers.
@@ -123,12 +143,28 @@ impl<'a> Grid<'a> {
             })
             .map(|(x, _)| x)
             .collect();
-        if frames.len() < 2 {
-            return None;
+        let halves_are_text = |x: f32| {
+            let several = |l: &&TableLine| {
+                let (left, right): (Vec<&Segment>, Vec<&Segment>) =
+                    l.segments.iter().partition(|s| s.center() < x);
+                // The number of an item is part of its text.
+                [left, right].iter().any(|half| {
+                    half.len() >= 3 || (half.len() == 2 && !is_item_number(&half[0].text(self.words)))
+                })
+            };
+            self.full.len() >= 3 && self.lines.iter().filter(several).count() * 4 <= self.lines.len()
+        };
+        match frames[..] {
+            [] => return None,
+            [x] if !halves_are_text(x) => return None,
+            _ => {}
         }
 
         // The second band counts too: the first may hold only a spanning title.
-        let header: Vec<usize> = self.bands().into_iter().take(2).flatten().take(4).collect();
+        // A rule ends the first one, however many lines its labels wrap into.
+        let bands = self.bands();
+        let ruled = if bands.len() > 1 { bands[0].len() } else { 0 };
+        let header: Vec<usize> = bands.into_iter().take(2).flatten().take(ruled.max(4)).collect();
         let mut columns = Vec::new();
         for f in 0..=frames.len() {
             let x0 = if f == 0 { bbox.x0 - 5.0 } else { frames[f - 1] };
@@ -143,7 +179,7 @@ impl<'a> Grid<'a> {
                 })
                 .collect();
             let labels = header.iter().map(|&l| part[l].segments.len()).max().unwrap_or(0);
-            if labels >= 2 {
+            if labels >= 2 && frames.len() >= 2 {
                 columns.extend(find_columns(&part, header_lines));
                 continue;
             }
@@ -166,6 +202,9 @@ impl<'a> Grid<'a> {
         // Two lines without a rule between them are no table yet.
         if self.lines.len() == 2 && self.bands().len() < 2 {
             return false;
+        }
+        if self.is_closed_grid() {
+            return !self.is_sideways() && !self.is_form();
         }
         let split_lines = self.lines.iter().filter(|l| l.segments.len() >= 2).count();
         if split_lines < 2 || split_lines * 3 < self.lines.len() {
@@ -214,6 +253,23 @@ impl<'a> Grid<'a> {
         prose_columns < 2 || (ruled_columns && self.full.len() >= 3)
     }
 
+    /// Whether rules separate all the columns and at least two rows. Then the
+    /// cells are what the rules enclose, and may well hold whole paragraphs:
+    /// how many lines each of them has says nothing.
+    fn is_closed_grid(&self) -> bool {
+        if self.full.len() < 3 || !self.columns_are_ruled(self.bbox.y0, self.bbox.y1) {
+            return false;
+        }
+        let bands = self.bands();
+        let has_cells = |band: &&Vec<usize>| {
+            let placed = band.iter().flat_map(|&l| self.place(&self.lines[l]));
+            let single: Vec<usize> = placed.filter(|p| p.first == p.last).map(|p| p.first).collect();
+            single.iter().any(|c| *c != single[0])
+        };
+        let rows = bands.iter().filter(has_cells).count();
+        rows >= 2 && rows * 2 > bands.len()
+    }
+
     /// Text set sideways has no lines. Labels of groups of rows, in the first
     /// columns, are fine; a page or a table printed sideways is not.
     fn is_sideways(&self) -> bool {
@@ -243,10 +299,58 @@ impl<'a> Grid<'a> {
         if blanks >= 2 && blanks * 4 >= segments().count() {
             return true;
         }
+        if self.numeric_share() < 0.1 && (self.has_leaders() || self.is_outline() || self.asks()) {
+            return true;
+        }
         let cells: usize = self.lines.iter().map(|l| self.place(l).len()).sum();
         let sentences = segments().filter(|s| is_phrase(&s.text(self.words))).count();
         let sparse = cells * 10 < self.lines.len() * self.columns.len() * 3;
         self.columns.len() >= 4 && sparse && sentences * 5 >= self.lines.len()
+    }
+
+    /// Dots that lead from a text to the box at its right, apart from each other.
+    fn has_leaders(&self) -> bool {
+        let is_dots = |s: &Segment| s.text(self.words).chars().all(|c| matches!(c, '.' | ' ' | '…'));
+        self.lines.iter().any(|l| l.segments.windows(3).any(|w| w.iter().all(is_dots)))
+    }
+
+    /// Section titles and numbered questions: `Part V | Certified bank` and
+    /// then `18 | I certify that`.
+    fn is_outline(&self) -> bool {
+        let is_question = |text: &str| {
+            text.len() <= 4 && text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(char::is_alphanumeric)
+        };
+        let mut titles = 0;
+        for (i, line) in self.lines.iter().enumerate() {
+            let Some(first) = line.segments.first() else { continue };
+            // The next line of a wrapped text.
+            if overlapped(&self.columns, first).first() != Some(&0) {
+                continue;
+            }
+            let text = first.text(self.words);
+            if is_section_label(&text) {
+                titles += 1;
+            } else if i == 0 || !is_question(text.split_whitespace().next().unwrap_or_default()) {
+                return false;
+            }
+        }
+        // `Part 1`, `Part 2`... with a text each are the rows of a real table.
+        titles > 0 && titles < self.lines.len() && self.columns.len() == 2
+    }
+
+    /// Several cells only say what to write in them.
+    fn asks(&self) -> bool {
+        const PROMPTS: &[&str] = &[
+            "signature", "assinatura", "zip code", "postal code", "phone no", "see instructions",
+            "if different from", "check if", "assinale", "marque com", "preencher",
+        ];
+        let segments = self.lines.iter().flat_map(|l| &l.segments);
+        let prompts = segments.filter(|s| {
+            let text = s.text(self.words).to_lowercase();
+            PROMPTS.iter().any(|p| text.contains(p))
+        });
+        let prompts = prompts.count();
+        prompts >= 2 && prompts * 8 >= self.lines.len()
     }
 
     /// Numbered items (references, steps of an algorithm) whose numbers look
@@ -375,10 +479,21 @@ impl<'a> Grid<'a> {
                 let (first, last) = match (hit.first(), hit.last()) {
                     (Some(&first), Some(&last)) => (first, last),
                     _ => {
-                        // In a gutter: over the two columns around it.
+                        // In a gutter: over the two columns around it, but for
+                        // one behind a vertical rule.
                         let right = self.columns.iter().take_while(|c| c.x1 <= segment.center()).count();
                         let max = self.columns.len().saturating_sub(1);
-                        (right.saturating_sub(1).min(max), right.min(max))
+                        let (first, last) = (right.saturating_sub(1).min(max), right.min(max));
+                        let apart = |x0: f32, x1: f32| rule_between(&self.vertical, x0, x1, line.y);
+                        match (
+                            apart(self.columns[first].x1, segment.x0),
+                            apart(segment.x1, self.columns[last].x0),
+                        ) {
+                            _ if first == last => (first, last),
+                            (true, false) => (last, last),
+                            (false, true) => (first, first),
+                            _ => (first, last),
+                        }
                     }
                 };
                 Placed { segment, first, last }
@@ -418,10 +533,11 @@ impl<'a> Grid<'a> {
         let (first, last, _, _) = self.section(&all[i], y);
         let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
         let separated = |c: usize| {
-            let (a, b) = (self.columns[c].x1, self.columns[c + 1].x0);
+            // The merged cell itself may have made a column too wide.
+            let (a, b) = (self.columns[c].center(), self.columns[c + 1].center());
             self.vertical.iter().any(|r| {
                 let x = (r.x0 + r.x1) * 0.5;
-                x >= a - 1.0 && x <= b + 1.0 && r.height() >= self.lines[0].size
+                x > a && x < b && r.height() >= self.lines[0].size
             })
         };
         (alone && last > first && (first..last).all(separated)).then_some((first, last))
@@ -434,6 +550,9 @@ impl<'a> Grid<'a> {
             return first;
         }
         let (first, last, x0, x1) = self.section(placed, line.y);
+        if all.len() == 1 && self.is_alone_in_band(line) {
+            return first;
+        }
         let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
         if alone && last > first {
             let by_text = (self.columns[first].x0 + self.columns[last].x1) * 0.5;
@@ -452,19 +571,23 @@ impl<'a> Grid<'a> {
         placed.first
     }
 
+    /// Whether rules across the table enclose only this line: with a single
+    /// text, it is the title of the rows below, wherever it is centered.
+    fn is_alone_in_band(&self, line: &TableLine) -> bool {
+        let band = |l: &TableLine| self.full.partition_point(|y| *y < l.y);
+        let own = band(line);
+        let first = self.lines.partition_point(|l| band(l) < own);
+        let inside = self.lines[first..].iter().take_while(|l| band(l) == own).take(2).count();
+        inside == 1 && own > 0 && own < self.full.len()
+    }
+
     // --- Rows --------------------------------------------------------------
 
     pub fn cells(&mut self) -> Cells {
         let bands = self.bands();
         let (header_lines, body) = self.split_header(&bands);
         let header = self.header_row(&header_lines);
-        let style = if self.bands_hold_rows(&bands) {
-            RowStyle::Grouped
-        } else if bands.len() >= 4 || body.iter().any(|band| !self.cuts(band).is_empty()) {
-            RowStyle::Ruled
-        } else {
-            RowStyle::Unknown
-        };
+        let style = self.row_style(&bands, &body);
         let rows = body.iter().flat_map(|band| self.band_rows(band, style)).collect();
         let mut cells = Cells { header, rows };
         // A label at the left of its column and numbers at the right may have
@@ -518,8 +641,15 @@ impl<'a> Grid<'a> {
             let segments = &self.lines[l].segments;
             let numbers =
                 segments.iter().filter(|s| is_number(&s.text(self.words).replace(' ', ""))).count();
-            segments.len() * 2 > self.columns.len() && numbers * 2 >= segments.len()
+            segments.len() * 2 > self.columns.len()
+                && numbers * 2 >= segments.len()
+                && !self.counts_up(segments)
         };
+        if let Some(end) = self.banded_header(first).or_else(|| self.bold_header(first)) {
+            let mut body = vec![first[end..].to_vec()];
+            body.extend(bands[1..].iter().cloned());
+            return (first[..end].to_vec(), body);
+        }
         let numeric_rows = first.iter().filter(|&&l| is_data(l)).count();
         if bands.len() < 2 || numeric_rows >= 4 {
             // No rule under the header: it is the first line, or first row
@@ -534,6 +664,11 @@ impl<'a> Grid<'a> {
             let mut body = vec![first[end..].to_vec()];
             body.extend(bands[1..].iter().cloned());
             return (first[..end].to_vec(), body);
+        }
+
+        let has_data = bands[2..].iter().flatten().take(2).any(|&l| is_data(l));
+        if has_data && self.is_above_labels(first, &bands[1]) {
+            return ([&first[..], &bands[1][..]].concat(), bands[2..].to_vec());
         }
 
         // The labels of the columns under a wide one may be below a rule. Take
@@ -552,6 +687,98 @@ impl<'a> Grid<'a> {
             next += 1;
         }
         (header, bands[next..].to_vec())
+    }
+
+    /// Lines of a header that only its color separates from the first row: the
+    /// labels under the rule of a group name, and then a row with its own label.
+    fn banded_header(&self, lines: &[usize]) -> Option<usize> {
+        let partial = |r: &&Rect| !self.is_full(r) && r.x0 > self.columns[0].x1;
+        let last = lines.last().map(|&l| self.lines[l].y)?;
+        let group = self.horizontal.iter().filter(partial).rfind(|r| r.y0 < last)?;
+        let named = lines.iter().any(|&l| {
+            let line = &self.lines[l];
+            let over = |s: &Segment| s.x0 >= group.x0 - 3.0 && s.x1 <= group.x1 + 3.0;
+            line.y < group.y0 && group.y0 - line.y <= line.size * 1.8 && line.segments.iter().any(over)
+        });
+        let below = |l: usize| self.lines[l].y > group.y1;
+        let labels = lines.iter().position(|&l| below(l) && self.lines[l].segments.len() >= 2)?;
+        let row = self.place(&self.lines[*lines.get(labels + 1)?]);
+        let own = self.place(&self.lines[lines[labels]]);
+        let value = |p: &Placed| is_number(&p.segment.text(self.words).replace(' ', ""));
+        let is_row = row.len() >= 3 && row[0].first == 0 && !value(&row[0]) && row[1..].iter().all(value);
+        (named && own[0].first > 0 && is_row).then_some(labels + 1)
+    }
+
+    /// Bold lines above rows of values that are not, with no rule between them.
+    fn bold_header(&self, lines: &[usize]) -> Option<usize> {
+        let bold = |l: usize| {
+            let mut words = self.lines[l].segments.iter().flat_map(|s| &s.words).map(|&w| &self.words[w].run);
+            words.all(|run| run.bold)
+        };
+        let end = lines.iter().position(|&l| !bold(l)).filter(|&end| end > 0)?;
+        let rows_have_values = lines[end..].iter().all(|&l| {
+            let row = self.place(&self.lines[l]);
+            let value = |p: &Placed| is_number(&p.segment.text(self.words).replace(' ', ""));
+            row.len() >= 3 && row[0].first == 0 && !value(&row[0]) && row[1..].iter().all(value)
+        });
+        rows_have_values.then_some(end)
+    }
+
+    /// Whether `top` is a line of group names with a rule under all of it, and
+    /// `labels` are the names of the columns in those groups.
+    fn is_above_labels(&self, top: &[usize], labels: &[usize]) -> bool {
+        let [top] = top else { return false };
+        let placed: Vec<Placed> = labels.iter().flat_map(|&l| self.place(&self.lines[l])).collect();
+        labels.len() <= 5
+            && !placed.iter().any(|p| {
+                let text = p.segment.text(self.words).replace(' ', "");
+                is_number(&text) && !is_year(&text)
+            })
+            && (0..self.columns.len()).all(|c| placed.iter().any(|p| p.first == c && p.last == c))
+            && self.centered_groups(&self.lines[*top]).is_some()
+    }
+
+    /// The columns under each text of `line`, when each is centered over its
+    /// own and together they take all the columns.
+    fn centered_groups(&self, line: &TableLine) -> Option<Vec<(usize, usize)>> {
+        let count = self.columns.len();
+        if line.segments.is_empty() || line.segments.len() >= count {
+            return None;
+        }
+        // A cell goes from the middle of a gutter to the middle of the next.
+        let edge = |c: usize| match c {
+            0 => self.bbox.x0,
+            c if c == count => self.bbox.x1,
+            c => (self.columns[c - 1].x1 + self.columns[c].x0) * 0.5,
+        };
+        let mut groups = Vec::new();
+        let mut first = 0;
+        for (i, segment) in line.segments.iter().enumerate() {
+            let left = line.segments.len() - i - 1;
+            let off = |last: usize| {
+                let text = (self.columns[first].x0 + self.columns[last].x1) * 0.5;
+                let cell = (edge(first) + edge(last + 1)) * 0.5;
+                (text - segment.center()).abs().min((cell - segment.center()).abs())
+            };
+            let ends = if left == 0 { count - 1..count } else { first..count - left };
+            let last = ends.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+            if off(last) > CENTER_TOLERANCE * 2.0 {
+                return None;
+            }
+            groups.push((first, last));
+            first = last + 1;
+        }
+        Some(groups)
+    }
+
+    /// Whether the cells are `1 2 3 4` or `2019 2020 2021`, the names of rounds
+    /// or years, and not values.
+    fn counts_up(&self, segments: &[Segment]) -> bool {
+        let numbers: Vec<i64> =
+            segments.iter().filter_map(|s| s.text(self.words).trim().parse().ok()).collect();
+        numbers.len() >= 3
+            && numbers.len() + 1 >= segments.len()
+            && numbers.windows(2).all(|w| w[1] == w[0] + 1)
     }
 
     /// Lines before the first number of a table of numbers without rules.
@@ -593,7 +820,10 @@ impl<'a> Grid<'a> {
             };
             (0..placed.len()).any(|p| {
                 let own = (placed[p].first, placed[p].last);
-                let (first, last) = self.ruled_span(line, &placed, p).unwrap_or(own);
+                let (first, last) = self
+                    .ruled_span(line, &placed, p)
+                    .or_else(|| self.merged_span(&placed, p, line.y))
+                    .unwrap_or(own);
                 last > first && (first..=last).filter(|&c| labelled(c)).count() < 2
             })
         })
@@ -603,6 +833,12 @@ impl<'a> Grid<'a> {
     /// repeated in front of the label of each.
     fn header_row(&self, header: &[usize]) -> Row {
         let mut row: Row = vec![Vec::new(); self.columns.len()];
+        let groups = match header {
+            [top, labels @ ..] if self.full.iter().any(|y| self.lines[*top].y < *y && labels.iter().all(|&l| *y < self.lines[l].y)) => {
+                self.is_above_labels(&[*top], labels).then(|| self.centered_groups(&self.lines[*top])).flatten()
+            }
+            _ => None,
+        };
         for (i, &l) in header.iter().enumerate() {
             let line = &self.lines[l];
             let placed = self.place(line);
@@ -610,14 +846,33 @@ impl<'a> Grid<'a> {
                 header[i + 1..].iter().map(|&b| self.place(&self.lines[b])).collect();
             let labelled =
                 |c: usize| below.iter().flatten().any(|p| p.first <= c && c <= p.last);
+            // The name of a group may also be under its labels. A label alone,
+            // centered beside both lines, may come between them.
+            let above = header[..i].iter().rev().map(|&a| self.place(&self.lines[a]));
+            let above: Vec<Vec<Placed>> =
+                above.filter(|a| below.is_empty() && a.len() > 1).take(1).collect();
             for p in 0..placed.len() {
-                let (first, last) = self.header_span(line, &placed, p, &below, &labelled);
-                let targets: Vec<usize> = (first..=last).filter(|&c| labelled(c)).collect();
+                if let Some((first, last)) = self.repeated_span(&placed, p, &above) {
+                    for cell in &mut row[first..=last] {
+                        cell.push(placed[p].segment.words.clone());
+                    }
+                    continue;
+                }
+                let (first, last) = match &groups {
+                    Some(groups) if i == 0 => groups[p],
+                    _ => self.header_span(line, &placed, p, &below, &labelled),
+                };
+                // The next line of a wrapped title is as wide, and no label.
+                let own_label = |c: usize| {
+                    let narrower = |o: &Placed| o.last - o.first < last - first;
+                    below.iter().flatten().any(|o| o.first <= c && c <= o.last && narrower(o))
+                };
+                let targets: Vec<usize> = (first..=last).filter(|&c| own_label(c)).collect();
                 // A sentence is not a label: it is written once.
                 let text = placed[p].segment.text(self.words);
                 let sentence = is_phrase(&text) && text.split_whitespace().count() >= 12;
                 if first == last || targets.is_empty() || sentence {
-                    row[first].push(placed[p].segment.words.clone());
+                    push_line(&mut row[first], &placed[p].segment.words, self.words);
                 } else {
                     for c in targets {
                         row[c].push(placed[p].segment.words.clone());
@@ -756,7 +1011,16 @@ impl<'a> Grid<'a> {
             placed.iter().enumerate().any(|(j, o)| j != i && o.first <= *c && *c <= o.last)
         };
         if covered.iter().any(taken) {
-            return None;
+            // One rule under `2023` and `2024`, each at the left of its group:
+            // a group goes on until the next label. Centered labels would
+            // leave the first column under the rule free.
+            let under = |p: &&Placed| covered.contains(&p.first) && covered.contains(&p.last);
+            let labels: Vec<&Placed> = placed.iter().filter(under).collect();
+            let at = labels.iter().position(|p| std::ptr::eq(*p, &placed[i]))?;
+            let last = labels.get(at + 1).map_or(*covered.last()?, |next| next.first.saturating_sub(1));
+            let narrow = labels.iter().all(|p| p.first == p.last);
+            let from_the_left = labels[0].first == covered[0];
+            return (narrow && from_the_left).then_some((placed[i].first, last));
         }
         Some((*covered.first()?, *covered.last()?))
     }
@@ -825,8 +1089,14 @@ impl<'a> Grid<'a> {
         // The label may have several short lines (`m = 4`, `n = 8`).
         let one_label = labels <= 1
             || self.column_wraps(lines, 0)
+            // Centered beside cells that are one text each.
+            || (self.columns_wrap(lines) && !self.spanning_label(lines).is_empty())
             || (style == RowStyle::Ruled && complete <= 1);
-        let whole = self.columns_are_ruled(y0 - 2.0, y1 + 2.0)
+        // Without lines between the columns, only if the whole table agrees.
+        let one_row = style == RowStyle::Ruled && !self.stacks_values(lines);
+        let framed = self.columns_are_ruled(y0 - 2.0, y1 + 2.0);
+        let whole = (one_row && !framed)
+            || framed
             && (complete <= 1 || self.columns_wrap(lines))
             && !(style == RowStyle::Grouped && covers_all(&lines[0]))
             && one_label;
@@ -835,7 +1105,7 @@ impl<'a> Grid<'a> {
             for (column, segment) in lines.iter().flat_map(|(_, cells)| cells) {
                 inside[*column].push(segment);
             }
-            return vec![inside.into_iter().map(side_by_side).collect()];
+            return vec![inside.into_iter().map(|cell| side_by_side(cell, self.words)).collect()];
         }
 
         // A label centered beside several rows belongs to the first of them.
@@ -848,7 +1118,9 @@ impl<'a> Grid<'a> {
             if rest.is_empty() {
                 continue;
             }
-            let continues = label.is_empty() && previous.is_some_and(|p| self.continues(p, *l));
+            let continues = label.is_empty()
+                && !self.is_label_around(*l)
+                && previous.is_some_and(|p| self.continues(p, *l) || self.completes_row(p, *l));
             if !continues || rows.is_empty() {
                 rows.push(empty());
             }
@@ -894,6 +1166,44 @@ impl<'a> Grid<'a> {
         }
     }
 
+    /// Read the table both ways, one row for each band or one for each line,
+    /// and keep the reading that its cells do not contradict.
+    fn row_style(&self, bands: &[Vec<usize>], body: &[Vec<usize>]) -> RowStyle {
+        let lines = |band: &[usize]| -> Vec<PlacedLine> {
+            let place = |&l: &usize| {
+                let line = &self.lines[l];
+                let placed = self.place(line);
+                let cells =
+                    (0..placed.len()).map(|i| (self.body_column(line, &placed, i), placed[i].segment));
+                (l, cells.collect())
+            };
+            band.iter().map(place).collect()
+        };
+        if self.bands_hold_rows(bands) {
+            return RowStyle::Grouped;
+        }
+        if body.iter().any(|band| !self.cuts(band).is_empty()) {
+            return RowStyle::Ruled;
+        }
+        if body.len() < 3 {
+            return RowStyle::Unknown;
+        }
+        // Two values on top of each other are two rows.
+        if body.iter().any(|band| self.stacks_values(&lines(band))) {
+            return RowStyle::Grouped;
+        }
+        RowStyle::Ruled
+    }
+
+    /// Whether a column has several values, one on top of the other, in `lines`.
+    fn stacks_values(&self, lines: &[PlacedLine]) -> bool {
+        (0..self.columns.len()).any(|c| {
+            let cells = lines.iter().flat_map(|(_, cells)| cells).filter(|(column, _)| *column == c);
+            let texts: Vec<String> = cells.map(|(_, s)| s.text(self.words)).collect();
+            texts.windows(2).any(|w| w.iter().all(|t| is_number(&t.replace(' ', ""))))
+        })
+    }
+
     /// Whether some band has several full rows, so that rules only separate
     /// groups of rows, even though every column has a frame.
     fn bands_hold_rows(&self, bands: &[Vec<usize>]) -> bool {
@@ -926,18 +1236,87 @@ impl<'a> Grid<'a> {
         cells.windows(2).all(|w| self.wraps(w[0].1, w[1].1, column, w[1].0))
     }
 
+    /// Whether the lines from `top` are a row with one cell of two lines, a
+    /// value over its `(error)`, and the others centered beside it.
+    fn is_straddled(&self, top: usize) -> bool {
+        let Some([value, row, error]) = self.lines.get(top..top + 3) else { return false };
+        let ([v], [e]) = (&self.place(value)[..], &self.place(error)[..]) else { return false };
+        let beside = self.place(row);
+        v.first > 0
+            && (v.first, v.last) == (e.first, e.last)
+            && is_number(&v.segment.text(self.words).replace(' ', ""))
+            && is_error(&e.segment.text(self.words))
+            && beside.len() >= 2
+            && beside[0].first == 0
+            && beside.iter().all(|p| p.last < v.first || p.first > v.last)
+            && error.baseline - value.baseline <= value.size.max(row.size) * 3.0
+    }
+
+    /// Whether the lines from `top` are one row whose label has two lines, with
+    /// the values centered beside them: as near to one line as to the other,
+    /// and nearer than two lines of text are.
+    fn is_label_around(&self, top: usize) -> bool {
+        let Some([upper, row, lower]) = self.lines.get(top..top + 3) else { return false };
+        let is_label = |line: &TableLine| matches!(self.place(line)[..], [ref p] if p.last == 0);
+        let (before, after) = (row.baseline - upper.baseline, lower.baseline - row.baseline);
+        is_label(upper)
+            && is_label(lower)
+            && self.place(row).iter().all(|p| p.first > 0)
+            && (before - after).abs() <= row.size * 0.15
+            && before.max(after) <= row.size * 0.8
+    }
+
+    /// Whether `line` is of the same row as `previous` though it is no wrapped
+    /// cell: the middle or end of [`Self::is_label_around`], or an error in a
+    /// table that sets the error of a value under it, inside the cell. Some row
+    /// has to show that by being centered; in others the errors are rows.
+    fn completes_row(&self, previous: usize, line: usize) -> bool {
+        if self.is_label_around(previous) || (previous > 0 && self.is_label_around(previous - 1)) {
+            return true;
+        }
+        if !self.straddled {
+            return false;
+        }
+        let starts = |l: usize| self.is_straddled(l);
+        if starts(previous) || (previous > 0 && starts(previous - 1)) {
+            return true;
+        }
+        // `PIB  36.127  7.336***` and then only `(122,1)`.
+        let [error] = &self.place(&self.lines[line])[..] else { return false };
+        let above = self.place(&self.lines[previous]);
+        error.first > 0
+            && is_error(&error.segment.text(self.words))
+            && above.iter().any(|p| (p.first, p.last) == (error.first, error.last))
+    }
+
     /// Whether `line` holds the rest of the wrapped cells of `previous`.
     fn continues(&self, previous: usize, line: usize) -> bool {
         let (above, below) = (&self.lines[previous], &self.lines[line]);
         if below.baseline - above.baseline > above.size.max(below.size) * 1.7 {
             return false;
         }
+        if self.is_closer_than_rows(previous, line) {
+            return true;
+        }
         let (upper, lower) = (self.place(above), self.place(below));
+        // The file itself says that this word is cut in two.
+        let cut = |u: &Placed| u.segment.text(self.words).ends_with('\u{AD}');
+        if upper.iter().any(|u| cut(u) && lower.iter().any(|p| p.first == u.first)) {
+            return true;
+        }
+        let above_of = |p: &Placed| upper.iter().find(|u| u.first == p.first && u.last == p.last);
+        // Next to a sentence that goes on, a label of one word may too.
+        let goes_on = lower.len() < upper.len()
+            && lower.iter().any(|p| {
+                p.first > 0
+                    && p.segment.text(self.words).starts_with(char::is_lowercase)
+                    && above_of(p).is_some_and(|u| self.wraps(u.segment, p.segment, p.first, below.size))
+            });
         let all_wrap = lower.iter().all(|p| {
-            upper
-                .iter()
-                .find(|u| u.first == p.first && u.last == p.last)
-                .is_some_and(|u| self.wraps(u.segment, p.segment, p.first, below.size))
+            above_of(p).is_some_and(|u| {
+                self.wraps(u.segment, p.segment, p.first, below.size)
+                    || (goes_on && self.overflows(u.segment, p.segment, p.first, below.size))
+            })
         });
         if !all_wrap {
             return false;
@@ -946,23 +1325,100 @@ impl<'a> Grid<'a> {
             // Only the row label: a new label is as likely as a wrapped one.
             let ends = upper[0].segment.text(self.words);
             let starts = lower[0].segment.text(self.words);
+            // A title of the rows below is set in another style than a label.
+            let style = |s: &Segment| {
+                let run = &self.words[s.words[0]].run;
+                (run.bold, run.italic)
+            };
+            // And it stands further left than rows that belong to another one.
+            let has_values = upper.len() >= 2 && lower[0].segment.x0 >= upper[0].segment.x0 - 1.0;
             return starts.starts_with(|c: char| c.is_lowercase() || c == '(')
-                || ends.ends_with(['-', ',', '&', '/']);
+                || ends.ends_with(['-', ',', '&', '/'])
+                || (has_values && !self.group_titles && style(upper[0].segment) == style(lower[0].segment));
         }
         true
+    }
+
+    /// Whether `line` is nearer to `previous` than any two rows are, and only
+    /// has text under some of its cells: they are lines of the same row.
+    fn is_closer_than_rows(&self, previous: usize, line: usize) -> bool {
+        let (above, below) = (&self.lines[previous], &self.lines[line]);
+        if self.row_pitch.is_none_or(|pitch| below.baseline - above.baseline > pitch * 0.75) {
+            return false;
+        }
+        let (upper, lower) = (self.place(above), self.place(below));
+        // As near to the next row, it may be the first line of a cell of that one.
+        let distance = below.baseline - above.baseline;
+        let nearer_below = self.lines.get(line + 1).is_some_and(|next| {
+            next.segments.len() > lower.len() && next.baseline - below.baseline < distance * 1.2
+        });
+        if nearer_below {
+            return false;
+        }
+        let bold = |p: &Placed| self.words[p.segment.words[0]].run.bold;
+        // A number under another one, such as an error, is a value of its own.
+        let under = lower.iter().all(|p| {
+            !is_number(&p.segment.text(self.words).replace(' ', ""))
+                && upper.iter().any(|u| {
+                    u.first == p.first && u.last == p.last && bold(u) == bold(p) && p.segment.x0 >= u.segment.x0 - 1.0
+                })
+        });
+        under
+            && (upper.len() > lower.len().max(1)
+                || (previous > 0 && upper.len() == lower.len() && self.is_closer_than_rows(previous - 1, previous)))
+    }
+
+    /// Smallest distance between two lines with values, below the header.
+    fn find_row_pitch(&self) -> Option<f32> {
+        let bands = self.bands();
+        let has_value = |l: usize| {
+            let line = &self.lines[l];
+            line.segments.len() >= 2
+                && self
+                    .place(line)
+                    .iter()
+                    .any(|p| p.first > 0 && is_number(&p.segment.text(self.words).replace(' ', "")))
+        };
+        let body: Vec<f32> = bands
+            .iter()
+            .skip(usize::from(bands.len() > 1))
+            .flatten()
+            .filter(|&&l| has_value(l))
+            .map(|&l| self.lines[l].baseline)
+            .collect();
+        if body.len() < 3 {
+            return None;
+        }
+        body.windows(2).map(|w| w[1] - w[0]).reduce(f32::min)
+    }
+
+    /// Whether the table has titles of groups of rows: a label alone in its line
+    /// that had room after the label above, so it is not the rest of it.
+    fn has_group_titles(&self) -> bool {
+        self.bands().iter().any(|band| {
+            band.windows(2).any(|w| {
+                let (upper, lower) = (self.place(&self.lines[w[0]]), self.place(&self.lines[w[1]]));
+                let ([label], Some(above)) = (&lower[..], upper.first()) else { return false };
+                label.first == 0
+                    && above.first == 0
+                    && !self.wraps(above.segment, label.segment, 0, self.lines[w[1]].size)
+            })
+        })
     }
 
     /// Whether the first word of `next` did not fit after `segment`, so that
     /// both are lines of one wrapped cell.
     fn wraps(&self, segment: &Segment, next: &Segment, column: usize, size: f32) -> bool {
-        let width = self.columns[column].width();
         let text = segment.text(self.words);
-        if width < size * 6.0 || !(text.contains(' ') || text.ends_with('-')) {
-            return false;
-        }
+        self.columns[column].width() >= size * 6.0
+            && (text.contains(' ') || text.ends_with('-'))
+            && (self.overflows(segment, next, column, size) || goes_on(&text, &next.text(self.words)))
+    }
+
+    fn overflows(&self, segment: &Segment, next: &Segment, column: usize, size: f32) -> bool {
         let Some(&word) = next.words.first() else { return false };
         let word = self.words[word].run.bbox.width();
-        segment.width() + size * 0.25 + word > width
+        segment.width() + size * 0.25 + word > self.columns[column].width()
     }
 
     // --- Output ------------------------------------------------------------
@@ -1075,7 +1531,7 @@ impl<'a> Grid<'a> {
 
 /// The text of a framed cell: blocks that stand side by side are read one after
 /// the other (`[3×3, 64 / 3×3, 64]` and then its `×2`), not line by line.
-fn side_by_side(segments: Vec<&Segment>) -> Cell {
+fn side_by_side(segments: Vec<&Segment>, all: &[Word]) -> Cell {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| segments[a].x0.total_cmp(&segments[b].x0));
     let mut blocks: Vec<(f32, Vec<usize>)> = Vec::new();
@@ -1092,16 +1548,64 @@ fn side_by_side(segments: Vec<&Segment>) -> Cell {
     for (_, mut block) in blocks {
         // `segments` is ordered from top to bottom.
         block.sort_unstable();
-        cell.extend(block.into_iter().map(|i| segments[i].words.clone()));
+        for i in block {
+            push_line(&mut cell, &segments[i].words, all);
+        }
     }
     cell
 }
 
-/// `1.`, `12:`, `(3)` or `[4]`, alone or in front of a text.
+/// `Part IV`, `Seção 2`: the number of a section, alone.
+fn is_section_label(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let (Some(name), Some(number)) = (words.next(), words.next()) else { return false };
+    let number = number.trim_end_matches(['.', ':', '-', '–', '—']);
+    ["part", "parte", "section", "seção", "schedule"].contains(&name.to_lowercase().as_str())
+        && !number.is_empty()
+        && (number.chars().all(|c| c.is_ascii_digit())
+            || number.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L')))
+}
+
+/// A number in parentheses or brackets: an error or a test statistic.
+fn is_error(text: &str) -> bool {
+    let text = text.trim();
+    let inner = text.strip_prefix(['(', '[']).and_then(|t| t.strip_suffix([')', ']']));
+    inner.is_some_and(|t| is_number(&t.replace(' ', "")))
+}
+
+/// Add a line to `cell`. What follows a hyphen on the same height is no new
+/// line: the hyphen of `1-   Introduction` does not cut a word.
+fn push_line(cell: &mut Cell, words: &[usize], all: &[Word]) {
+    let same_line = |line: &&mut Vec<usize>| {
+        let (Some(&a), Some(&b)) = (line.last(), words.first()) else { return false };
+        all[a].run.text.ends_with('-')
+            && (all[a].baseline - all[b].baseline).abs() <= all[b].size * 0.22
+            && all[a].x1() <= all[b].x0()
+    };
+    match cell.last_mut().filter(same_line) {
+        Some(line) => line.extend(words),
+        None => cell.push(words.to_vec()),
+    }
+}
+
+/// Whether `next` can only be more of the same cell as `text`: another item of
+/// its list, or the rest of a phrase that a narrow column broke early.
+fn goes_on(text: &str, next: &str) -> bool {
+    let open = text.split_whitespace().count() >= 3 && !text.ends_with(['.', '?', '!', ';', ':']);
+    let aside = next.starts_with('(') && !text.ends_with(')');
+    next.starts_with(BULLETS) || (open && (aside || next.starts_with(char::is_lowercase)))
+}
+
+/// `2024`, the name of a column more often than a value.
+fn is_year(text: &str) -> bool {
+    text.len() == 4 && text.parse::<u32>().is_ok_and(|year| (1900..2100).contains(&year))
+}
+
+/// `1.`, `1-`, `12:`, `(3)` or `[4]`, alone or in front of a text.
 fn is_item_number(text: &str) -> bool {
     let Some(first) = text.split_whitespace().next() else { return false };
     let bare = first.trim_start_matches(['(', '[']);
-    let digits = bare.trim_end_matches(['.', ':', ')', ']']);
+    let digits = bare.trim_end_matches(['.', ':', ')', ']', '-', '–']);
     digits.len() < bare.len() && digits.len() <= 3 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
@@ -1209,8 +1713,9 @@ fn find_columns(lines: &[TableLine], header: usize) -> Vec<Column> {
 
 /// Cut segments that hold the cells of several columns because these are only
 /// a word space apart in this line. A text that spans the columns also has
-/// spaces near their gutters, so every piece must line up with its column.
-fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word]) {
+/// spaces near their gutters, so every piece must line up with its column. And
+/// where the line between two columns stops, their cells are merged.
+fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word], vertical: &[Rect]) {
     let mut known: Vec<Vec<(f32, f32)>> = vec![Vec::new(); columns.len()];
     for segment in lines.iter().flat_map(|l| &l.segments) {
         if let [c] = overlapped(columns, segment)[..] {
@@ -1223,8 +1728,22 @@ fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word
         if covered * 2 < columns.len() {
             continue;
         }
+        let merged = |segment: &Segment| {
+            overlapped(columns, segment).windows(2).any(|pair| {
+                let (a, b) = (columns[pair[0]].x1, columns[pair[1]].x0);
+                let between = |r: &&Rect| {
+                    let x = (r.x0 + r.x1) * 0.5;
+                    x >= a - 1.0 && x <= b + 1.0 && r.height() >= line.size
+                };
+                vertical.iter().any(|r| between(&r)) && !rule_between(vertical, a, b, line.y)
+            })
+        };
         let mut segments = Vec::with_capacity(line.segments.len());
         for segment in std::mem::take(&mut line.segments) {
+            if merged(&segment) {
+                segments.push(segment);
+                continue;
+            }
             match split_at_gutters(&segment, columns, words, line.size) {
                 Some(pieces) if {
                     // The space between words of one text is about 0.25 em.

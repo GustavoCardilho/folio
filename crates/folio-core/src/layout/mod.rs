@@ -61,10 +61,11 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
     let vocabulary = tables::Vocabulary::new(raw.pages.iter().flat_map(|p| &p.runs));
     let mut found_tables: Vec<tables::FoundTable> = Vec::new();
     let mut runs_no_tables = Vec::with_capacity(runs_no_figs.len());
-    for (page, runs) in raw.pages.iter().zip(runs_no_figs) {
+    let page_rules = tables::without_page_rules(&raw.pages);
+    for ((page, rules), runs) in raw.pages.iter().zip(&page_rules).zip(runs_no_figs) {
         let boxes: Vec<_> =
             figures.iter().filter(|f| f.page == page.number).map(|f| f.bbox).collect();
-        let (found, rest) = tables::extract_ruled(page, runs, &boxes, doc_lang, &vocabulary);
+        let (found, rest) = tables::extract_ruled(page.number, rules, runs, &boxes, doc_lang, &vocabulary);
         found_tables.extend(found);
         runs_no_tables.push(rest);
     }

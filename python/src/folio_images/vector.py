@@ -11,11 +11,13 @@ from typing import Any
 
 import pymupdf
 
-from .captions import TextBlock, TextLine, is_caption_text, is_table_caption_text
+from .captions import TextBlock, TextLine, is_caption_text, is_number_text, is_table_caption_text
 from .report import CandidateFigure, Rect, normalize_rect, page_bounds
 
 THIN_RULE_MAX = 3.0
 CLUSTER_GAP = 14.0
+# Widest space between a chart and the framed legend at its side.
+LEGEND_GAP = 40.0
 SECONDARY_ABSORB_GAP = 18.0
 FULL_PAGE_RATIO = 0.88
 FULL_CLUSTER_BORDER_RATIO = 0.90
@@ -23,7 +25,14 @@ ROW_STRIPE_WIDTH_RATIO = 0.85
 ROW_STRIPE_MAX_HEIGHT = 32.0
 TABLE_CAPTION_GAP = 28.0
 CELL_EDGE_TOLERANCE = 2.0
+MAX_SHADED_CELLS = 2_000
 RENDER_PAD = 1.5
+# Tallest label written sideways under an axis: a long category name.
+SIDEWAYS_LABEL_MAX = 90.0
+# How far a label must reach into a figure to be cut by its edge.
+CUT_TOLERANCE = 1.0
+# Text this many times larger than most of the page is a title, not a label.
+TITLE_SIZE_RATIO = 1.6
 
 
 def _is_near_white(color: tuple[float, ...] | list[float] | None) -> bool:
@@ -45,8 +54,52 @@ class _DrawingItem:
     fill: tuple[float, ...] | None = None
 
 
+def _separate_rectangles(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Split one filled path made only of rectangles into one drawing for each.
+
+    Layout programs paint all the shaded rows of a table as a single path, and
+    charts all the bars of a series. Only their rectangles tell which one it is.
+    """
+    items = raw.get("items") or []
+    if len(items) < 2 or raw.get("fill") is None or any(item[0] != "re" for item in items):
+        return [raw]
+    return [{**raw, "items": [item], "rect": item[1]} for item in items]
+
+
+def _visible_drawings(page: pymupdf.Page) -> list[dict[str, Any]]:
+    """The drawings of `page`, each with the area it is clipped to in `visible`.
+
+    The line of a chart often runs far beyond its axes, and only the clip keeps
+    it from being painted over the rest of the page.
+    """
+    drawings: list[dict[str, Any]] = []
+    clips: list[tuple[int, pymupdf.Rect]] = []
+    for raw in page.get_drawings(extended=True):
+        level = raw.get("level") or 0
+        while clips and clips[-1][0] >= level:
+            clips.pop()
+        if raw.get("type") == "clip":
+            area = raw.get("scissor")
+            if area is not None:
+                clips.append((level, area))
+        elif raw.get("type") != "group":
+            drawings.append({**raw, "visible": clips[-1][1] if clips else None})
+    return drawings
+
+
+def _visible_rect(raw: dict[str, Any]) -> pymupdf.Rect | None:
+    """The part of a drawing's box inside its clip. A line has no area, so an
+    empty box is only out of sight if its sides are the wrong way round."""
+    rect, area = raw.get("rect"), raw.get("visible")
+    if rect is None or area is None:
+        return rect
+    x0, y0 = max(rect[0], area[0]), max(rect[1], area[1])
+    x1, y1 = min(rect[2], area[2]), min(rect[3], area[3])
+    return pymupdf.Rect(x0, y0, x1, y1) if x0 <= x1 and y0 <= y1 else None
+
+
 def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> _DrawingItem | None:
-    raw_rect = raw.get("rect")
+    raw_rect = _visible_rect(raw)
     if raw_rect is None:
         return None
     norm = normalize_rect(raw_rect, page)
@@ -250,20 +303,25 @@ def _has_adjacent_table_caption(c_bbox: Rect, text_blocks: list[TextBlock]) -> b
     return False
 
 
-def _horizontal_edges(cluster: list[_DrawingItem]) -> list[tuple[float, float, float]]:
-    """`(y, x0, x1)` of every horizontal line, including the edges of boxes, by height."""
-    edges: list[tuple[float, float, float]] = []
+Edge = tuple[float, float, float]
+"""Position of a line across, and where it starts and ends along."""
+
+
+def _edges(cluster: list[_DrawingItem], *, horizontal: bool) -> list[Edge]:
+    """Every horizontal (or vertical) line, including the sides of boxes, in order."""
+    edges: list[Edge] = []
     for item in cluster:
         b = item.bbox
-        if item.is_thin_rule and b.width >= b.height:
-            edges.append(((b.y0 + b.y1) / 2, b.x0, b.x1))
+        x0, y0, x1, y1 = (b.x0, b.y0, b.x1, b.y1) if horizontal else (b.y0, b.x0, b.y1, b.x1)
+        if item.is_thin_rule and x1 - x0 >= y1 - y0:
+            edges.append(((y0 + y1) / 2, x0, x1))
         elif item.is_stroked_box:
-            edges.extend(((b.y0, b.x0, b.x1), (b.y1, b.x0, b.x1)))
+            edges.extend(((y0, x0, x1), (y1, x0, x1)))
     edges.sort()
     return edges
 
 
-def _covers(edges: list[tuple[float, float, float]], y: float, x0: float, x1: float) -> bool:
+def _covers(edges: list[Edge], y: float, x0: float, x1: float) -> bool:
     """True when lines at height `y` run along (nearly) all of `x0..x1`.
 
     Borders drawn cell by cell count as one line.
@@ -277,6 +335,35 @@ def _covers(edges: list[tuple[float, float, float]], y: float, x0: float, x1: fl
     return covered >= ROW_STRIPE_WIDTH_RATIO * (x1 - x0)
 
 
+def _tiles(cluster: list[_DrawingItem], c_bbox: Rect, filled: list[_DrawingItem]) -> bool:
+    """True when the filled boxes fit together as the cells of a grid.
+
+    Every side of every box meets a line, the opposite side of another box, or the
+    border of the whole. Bars, even stacked ones, have empty space beside them.
+    """
+    if len(filled) < 4:
+        return False
+    for horizontal in (True, False):
+        def spans_of(items: list[_DrawingItem]) -> list[tuple[float, float, float, float]]:
+            boxes = [d.bbox for d in items]
+            if horizontal:  # noqa: B023 - called right away
+                return [(b.y0, b.y1, b.x0, b.x1) for b in boxes]
+            return [(b.x0, b.x1, b.y0, b.y1) for b in boxes]
+
+        spans = spans_of(filled)
+        neighbors = spans_of([d for d in cluster if d.is_filled_shape])
+        low, high = (c_bbox.y0, c_bbox.y1) if horizontal else (c_bbox.x0, c_bbox.x1)
+        lines = _edges(cluster, horizontal=horizontal)
+        ends = sorted(lines + [(end, x0, x1) for _, end, x0, x1 in neighbors])
+        starts = sorted(lines + [(start, x0, x1) for start, _, x0, x1 in neighbors])
+        for start, end, x0, x1 in spans:
+            if start - low > CELL_EDGE_TOLERANCE and not _covers(ends, start, x0, x1):
+                return False
+            if high - end > CELL_EDGE_TOLERANCE and not _covers(starts, end, x0, x1):
+                return False
+    return True
+
+
 def _is_shaded_table(
     cluster: list[_DrawingItem],
     c_bbox: Rect,
@@ -287,6 +374,7 @@ def _is_shaded_table(
 
     Shaded cells hold text, and one of these is true:
 
+    - They fit together as the cells of a grid.
     - Each reaches exactly from one rule to another. The rules only have to be as wide
       as the cell: next to merged cells they do not cross the whole table.
     - They touch each other in one or two flat colors (a highlighted column).
@@ -310,7 +398,16 @@ def _is_shaded_table(
     if with_text * 2 < len(filled):
         return False
 
-    edges = _horizontal_edges(cluster)
+    # Word processors paint the background of the text again inside its cell.
+    holders = [
+        d
+        for d in filled
+        if not any(o is not d and o.fill == d.fill and o.bbox != d.bbox and o.bbox.contains(d.bbox) for o in filled)
+    ] if len(filled) <= MAX_SHADED_CELLS else filled
+    if _tiles(cluster, c_bbox, holders):
+        return True
+
+    edges = _edges(cluster, horizontal=True)
     levels = sorted({round(y) for y, _, _ in edges if _covers(edges, y, c_bbox.x0, c_bbox.x1)})
     distinct = sum(b - a > 2 * CELL_EDGE_TOLERANCE for a, b in zip(levels, levels[1:])) + 1
     if (
@@ -426,7 +523,8 @@ def _is_label_candidate(line: TextLine, parent: TextBlock) -> bool:
     if parent.is_caption or parent.is_table_caption or parent.is_prose_paragraph:
         return False
     text = line.text.strip()
-    if not text or len(text) > 48:
+    # The ticks of an axis often come as one long line without spaces.
+    if not text or (len(text) > 48 and not is_number_text(text)):
         return False
     if is_caption_text(text) or is_table_caption_text(text):
         return False
@@ -436,12 +534,34 @@ def _is_label_candidate(line: TextLine, parent: TextBlock) -> bool:
     return True
 
 
+def _usual_font_size(text_blocks: list[TextBlock]) -> float:
+    """The size of the letter in the middle, when all of the page are put in order of size."""
+    sizes = sorted((line.font_size, len(line.text)) for blk in text_blocks for line in blk.lines)
+    half = sum(count for _, count in sizes) / 2
+    for size, count in sizes:
+        half -= count
+        if half <= 0:
+            return size
+    return 0.0
+
+
+def _is_cut(label: TextLine, figure: Rect, title_size: float) -> bool:
+    """Whether the edge of `figure` runs through `label`. Titles are not labels."""
+    inside = label.bbox.intersect(figure)
+    return (
+        label.font_size < title_size
+        and min(inside.width, inside.height) > CUT_TOLERANCE
+        and not figure.contains(label.bbox)
+    )
+
+
 def _expand_with_labels(
     fig_bbox: Rect,
     text_blocks: list[TextBlock],
     pbounds: Rect,
 ) -> Rect:
     """Expand a vector figure bbox to include internal text and adjacent axis/tick/legend labels."""
+    title_size = TITLE_SIZE_RATIO * _usual_font_size(text_blocks)
     line_pairs: list[tuple[TextLine, TextBlock]] = [
         (line, blk)
         for blk in text_blocks
@@ -483,7 +603,7 @@ def _expand_with_labels(
                 and lb.x1 <= base.x1 + 20.0
                 and lb.horizontal_overlap(base.expand(12.0)) > 0.0
                 and -4.0 <= (lb.y0 - base.y1) <= 16.0
-                and lb.height <= 22.0
+                and (lb.height <= 22.0 or (is_vertical and lb.height <= SIDEWAYS_LABEL_MAX))
             )
             # Right of plot (legend items or secondary y-axis ticks)
             right_ok = (
@@ -493,7 +613,7 @@ def _expand_with_labels(
             )
             # Above plot (bar value labels or single-line short chart title)
             above_ok = (
-                len(blk.lines) == 1
+                (len(blk.lines) == 1 or blk.is_axis)
                 and len(line.text.strip()) <= 42
                 and lb.x0 >= base.x0 - 10.0
                 and lb.x1 <= base.x1 + 10.0
@@ -502,13 +622,18 @@ def _expand_with_labels(
                 and lb.height <= 22.0
             )
 
-            if left_ok or below_ok or right_ok or above_ok:
+            if left_ok or below_ok or right_ok or above_ok or _is_cut(line, base, title_size):
                 expanded = expanded.union(lb)
                 included.add(idx)
                 changed = True
 
         if not changed:
             break
+
+    # The labels taken last may have moved an edge into others.
+    for idx, (line, _blk) in enumerate(line_pairs):
+        if idx not in included and _is_cut(line, expanded, title_size):
+            expanded = expanded.union(line.bbox)
 
     return expanded.clamp(pbounds)
 
@@ -534,6 +659,23 @@ def _merge_nearby_figure_bboxes(bboxes: list[Rect], gap: float = CLUSTER_GAP) ->
     return merged
 
 
+def _is_legend(cluster: list[_DrawingItem], c_bbox: Rect) -> bool:
+    """One frame around short samples of lines. The rules of a table go across it."""
+    frames = [d for d in cluster if d.is_stroked_box and d.bbox.width >= c_bbox.width * 0.9]
+    samples = [d for d in cluster if d not in frames]
+    return (
+        len(frames) == 1
+        and len(samples) >= 2
+        and all(d.bbox.width <= c_bbox.width * 0.4 and d.bbox.height <= 12.0 for d in samples)
+    )
+
+
+def _is_beside(legend: Rect, chart: Rect) -> bool:
+    """Whether `legend` stands at the left or right of `chart`, near and level with it."""
+    level = legend.y0 >= chart.y0 - 2.0 and legend.y1 <= chart.y1 + 2.0
+    return level and legend.width < chart.width and chart.gap_to(legend) <= LEGEND_GAP
+
+
 def extract_vector_candidates(
     page: pymupdf.Page,
     page_number: int,
@@ -549,13 +691,13 @@ def extract_vector_candidates(
     """
     pbounds = page_bounds(page)
     try:
-        raw_drawings = page.get_drawings()
+        raw_drawings = _visible_drawings(page)
     except Exception as exc:
         warnings.append(f"page {page_number}: failed to read vector drawings: {exc}")
         return [], raster_candidates
 
     items: list[_DrawingItem] = []
-    for raw in raw_drawings:
+    for raw in (part for drawing in raw_drawings for part in _separate_rectangles(drawing)):
         analyzed = _analyze_drawing(raw, page, pbounds)
         if analyzed is not None:
             items.append(analyzed)
@@ -571,6 +713,7 @@ def extract_vector_candidates(
 
     valid_bboxes: list[Rect] = []
     small_clusters: list[Rect] = []
+    legends: list[Rect] = []
 
     for cluster in raw_clusters:
         c_bbox = _cluster_bbox(cluster)
@@ -580,6 +723,8 @@ def extract_vector_candidates(
             # Small nearby legend markers / tick marks that may belong to an adjacent chart.
             if any(d.is_filled_shape or d.n_curves > 0 or d.n_diag_lines > 0 for d in cluster):
                 small_clusters.append(c_bbox)
+        elif _is_legend(cluster, c_bbox):
+            legends.append(c_bbox)
 
     if not valid_bboxes:
         return [], raster_candidates
@@ -590,6 +735,9 @@ def extract_vector_candidates(
         for small in small_clusters:
             if updated.gap_to(small) <= SECONDARY_ABSORB_GAP:
                 updated = updated.union(small)
+        for legend in legends:
+            if _is_beside(legend, updated):
+                updated = updated.union(legend)
         valid_bboxes[idx] = updated
 
     valid_bboxes = _merge_nearby_figure_bboxes(valid_bboxes, gap=CLUSTER_GAP)

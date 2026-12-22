@@ -258,6 +258,9 @@ pub fn insert_floats(
     }
 
     let mut result = anchored_blocks;
+    // Side by side, from left to right.
+    let mut floats = floats;
+    floats.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
     let mut items: Vec<(PlacementAnchor, Block)> = floats
         .into_iter()
         .map(|(page, bbox, block)| (box_anchor(page, &bbox, page_layouts), block))
@@ -272,7 +275,8 @@ pub fn insert_floats(
             .then_with(|| a.y0.total_cmp(&b.y0))
     });
 
-    for (anchor, block) in items {
+    // From the last one: each goes in front of what starts at the same height.
+    for (anchor, block) in items.into_iter().rev() {
         let insert_pos = result
             .iter()
             .position(|(b_anchor, _)| {
