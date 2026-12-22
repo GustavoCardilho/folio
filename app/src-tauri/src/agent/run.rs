@@ -4,7 +4,6 @@
 //! Windows Job Object, bounded stderr, sanitized environment, and prompt sent
 //! strictly through stdin or ACP JSON-RPC (never through a shell string).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,11 +20,12 @@ use crate::agent::detect::AgentId;
 use crate::agent::mapping::{
     classify_error, AgentErrorCode, AgentEvent, AgyParser, ClaudeParser, CodexParser,
 };
-use crate::agent::policy::{decide_acp_permission, PermissionDecision};
+use crate::agent::policy::{AcpPolicy, PermissionDecision, ToolWatch};
 use crate::agent::process::{
     apply_agent_env, configure_agent_command, read_bounded, AgentOrigin, ProcessTreeGuard,
     MAX_STDERR_BYTES,
 };
+use crate::agent::scope::{home_dir, ReadScope};
 use crate::agent::workspace::PreparedWorkspace;
 
 const ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -89,6 +89,8 @@ pub struct TurnOutcome {
     pub session_id: Option<String>,
     pub error: Option<(AgentErrorCode, String)>,
     pub cancelled: bool,
+    /// Why this agent must not run again: it ignored Folio's limits.
+    pub unsupported: Option<String>,
 }
 
 /// Shared cancellation handle for a running turn.
@@ -190,59 +192,54 @@ pub fn build_prompt(text: &str, context: &AgentContext, attachments: &[String]) 
     }
 }
 
-/// Collect unique existing directories from context and attachments for
-/// `--add-dir` flags.
-pub fn collect_context_dirs(
-    context: &AgentContext,
-    attachments: &[String],
-    include_live_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    let mut dirs = Vec::new();
-
-    let mut push_dir = |candidate: PathBuf| {
-        if candidate.is_dir() && seen.insert(candidate.clone()) {
-            dirs.push(candidate);
-        }
-    };
-
-    if let Some(live) = include_live_dir {
-        push_dir(live.to_path_buf());
-    }
-    if let Some(dest) = context.destination.as_deref().filter(|s| !s.is_empty()) {
-        push_dir(PathBuf::from(dest));
-    }
-    if let Some(doc) = &context.open_document {
-        let p = Path::new(&doc.path);
-        if p.is_dir() {
-            push_dir(p.to_path_buf());
-        } else if let Some(parent) = p.parent() {
-            push_dir(parent.to_path_buf());
-        }
-    }
+/// Files and folders the turn is about, as the app gave them.
+fn context_paths(context: &AgentContext, attachments: &[String]) -> Vec<PathBuf> {
+    let mut paths: Vec<&String> = Vec::new();
+    paths.extend(&context.destination);
+    paths.extend(context.open_document.as_ref().map(|doc| &doc.path));
     if let Some(trigger) = &context.trigger {
-        if let Some(dest) = trigger.destination.as_deref().filter(|s| !s.is_empty()) {
-            push_dir(PathBuf::from(dest));
-        }
-        for file in &trigger.files {
-            let p = Path::new(file);
-            if p.is_dir() {
-                push_dir(p.to_path_buf());
-            } else if let Some(parent) = p.parent() {
-                push_dir(parent.to_path_buf());
-            }
-        }
+        paths.extend(&trigger.destination);
+        paths.extend(&trigger.files);
     }
-    for att in attachments {
-        let p = Path::new(att);
-        if p.is_dir() {
-            push_dir(p.to_path_buf());
-        } else if let Some(parent) = p.parent() {
-            push_dir(parent.to_path_buf());
-        }
-    }
+    paths.extend(attachments);
+    paths.into_iter().map(PathBuf::from).collect()
+}
 
-    dirs
+/// A session id as the three agents make them. It becomes an argument, so it
+/// must never look like a flag or mean anything to a Windows `.cmd` shim.
+fn is_session_id(value: &str) -> bool {
+    is_identifier(value, 128, "._:-")
+}
+
+/// A model name, such as `opus[1m]` or `us.anthropic.claude-x-v1:0`.
+fn is_model_name(value: &str) -> bool {
+    is_identifier(value, 200, "._:-/@[]")
+}
+
+fn is_identifier(value: &str, max_len: usize, marks: &str) -> bool {
+    value.len() <= max_len
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+}
+
+fn non_blank(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|s| !s.trim().is_empty())
+}
+
+/// Why this request must not reach the agent, if so.
+fn refuse(request: &AgentSendRequest, workspace: &PreparedWorkspace) -> Option<(AgentErrorCode, String)> {
+    if non_blank(&request.session_id).is_some_and(|id| !is_session_id(id)) {
+        return Some((AgentErrorCode::Failed, "invalid session id".to_string()));
+    }
+    if non_blank(&request.model).is_some_and(|model| !is_model_name(model)) {
+        return Some((AgentErrorCode::Model, "invalid model name".to_string()));
+    }
+    match &workspace.codex_problem {
+        Some(problem) if request.agent == AgentId::Codex => {
+            Some((AgentErrorCode::Failed, problem.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// Execute one turn against the resolved agent binary and stream events via `emit`.
@@ -260,16 +257,31 @@ pub async fn run_turn<F>(
 where
     F: Fn(AgentEvent) + Send + Sync,
 {
+    if let Some((code, detail)) = refuse(request, workspace) {
+        emit(AgentEvent::error(&request.chat_id, turn, code, &detail));
+        return TurnOutcome {
+            text: String::new(),
+            session_id: None,
+            error: Some((code, detail)),
+            cancelled: false,
+            unsupported: None,
+        };
+    }
     let prompt = build_prompt(&request.text, &request.context, &request.attachments);
+    let scope = ReadScope::new(
+        &workspace.dir(request.agent),
+        context_paths(&request.context, &request.attachments),
+        home_dir().as_deref(),
+    );
     match request.agent {
         AgentId::Claude => {
-            run_claude(binary, request, turn, &prompt, workspace, live_dir, origin, cancel, emit).await
+            run_claude(binary, request, turn, &prompt, &scope, workspace, live_dir, origin, cancel, emit).await
         }
         AgentId::Codex => {
-            run_codex(binary, request, turn, &prompt, workspace, live_dir, origin, cancel, emit).await
+            run_codex(binary, request, turn, &prompt, &scope, workspace, live_dir, origin, cancel, emit).await
         }
         AgentId::Agy => {
-            run_agy_acp(binary, request, turn, &prompt, workspace, live_dir, origin, cancel, emit).await
+            run_agy_acp(binary, request, turn, &prompt, scope, workspace, live_dir, origin, cancel, emit).await
         }
     }
 }
@@ -280,6 +292,7 @@ async fn run_claude<F>(
     request: &AgentSendRequest,
     turn: u64,
     prompt: &str,
+    scope: &ReadScope,
     workspace: &PreparedWorkspace,
     live_dir: Option<&Path>,
     origin: AgentOrigin,
@@ -301,13 +314,20 @@ where
         "--strict-mcp-config",
         "--tools",
         "Bash,Read,Glob,Grep",
-        "--allowedTools",
-        "Bash(folio-pdf *)",
         "--permission-mode",
         "dontAsk",
         "--append-system-prompt-file",
     ]);
-    cmd.arg(&workspace.claude_md);
+    cmd.arg(workspace.claude_md());
+
+    // In dontAsk mode Claude reads only its own directory and each --add-dir;
+    // everything else needs a rule here or is denied.
+    let mut allowed: Vec<String> = Vec::new();
+    allowed.extend(workspace.cli.iter().map(|cli| format!("Bash({} *)", cli.command)));
+    allowed.extend(scope.files().iter().filter_map(|file| claude_read_rule(file)));
+    if !allowed.is_empty() {
+        cmd.arg("--allowedTools").args(allowed);
+    }
 
     if let Some(sid) = request.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
         cmd.args(["--resume", sid]);
@@ -315,15 +335,15 @@ where
     if let Some(model) = request.model.as_deref().filter(|s| !s.trim().is_empty()) {
         cmd.args(["--model", model]);
     }
-    for dir in collect_context_dirs(&request.context, &request.attachments, None) {
-        cmd.arg("--add-dir").arg(dir);
+    for dir in scope.dirs() {
+        cmd.arg("--add-dir").arg(plain_path(dir));
     }
 
-    cmd.current_dir(&workspace.root)
+    cmd.current_dir(workspace.dir(request.agent))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    apply_agent_env(&mut cmd, workspace.cli_bin_dir.as_deref(), live_dir, origin);
+    apply_agent_env(&mut cmd, workspace.bin_dir(), live_dir, origin);
     configure_agent_command(&mut cmd);
 
     let mut parser = ClaudeParser::new(&request.chat_id, turn);
@@ -336,6 +356,7 @@ async fn run_codex<F>(
     request: &AgentSendRequest,
     turn: u64,
     prompt: &str,
+    scope: &ReadScope,
     workspace: &PreparedWorkspace,
     live_dir: Option<&Path>,
     origin: AgentOrigin,
@@ -353,19 +374,12 @@ where
         "--ignore-user-config",
         "-c",
         r#"approval_policy="never""#,
-        "-c",
-        "sandbox_workspace_write.exclude_slash_tmp=true",
-        "-c",
-        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-        "-s",
-        "workspace-write",
-        "-C",
     ]);
-    cmd.arg(&workspace.root);
-
-    for dir in collect_context_dirs(&request.context, &request.attachments, live_dir) {
-        cmd.arg("--add-dir").arg(dir);
+    let cwd = workspace.dir(AgentId::Codex);
+    for setting in codex_limits(&cwd, binary, scope, workspace) {
+        cmd.arg("-c").arg(setting);
     }
+    cmd.arg("-C").arg(&cwd);
     if let Some(model) = request.model.as_deref().filter(|s| !s.trim().is_empty()) {
         cmd.args(["--model", model]);
     }
@@ -376,15 +390,96 @@ where
         cmd.arg("-");
     }
 
-    cmd.current_dir(&workspace.root)
+    cmd.current_dir(workspace.dir(request.agent))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    apply_agent_env(&mut cmd, workspace.cli_bin_dir.as_deref(), live_dir, origin);
+    apply_agent_env(&mut cmd, workspace.bin_dir(), live_dir, origin);
     configure_agent_command(&mut cmd);
 
     let mut parser = CodexParser::new(&request.chat_id, turn);
     run_streaming_cli(cmd, prompt, cancel, &mut parser, &request.chat_id, turn, emit).await
+}
+
+/// Codex settings that leave it only `folio-pdf`.
+///
+/// Every command runs in a sandbox that cannot write or use the network, and
+/// on Unix sees only the folders of the turn. The rules in the trusted
+/// `<cwd>/.codex/rules` let our CLI, by its full path, run outside it.
+fn codex_limits(
+    cwd: &Path,
+    binary: &Path,
+    scope: &ReadScope,
+    workspace: &PreparedWorkspace,
+) -> Vec<String> {
+    let quote = |path: &Path| Value::from(plain_path(path)).to_string();
+    let mut settings = vec![
+        format!("projects={{{}={{trust_level=\"trusted\"}}}}", quote(cwd)),
+        // Only `cwd` is the project, even inside a versioned home folder.
+        "project_root_markers=[]".to_string(),
+    ];
+    for feature in ["apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use"] {
+        settings.push(format!("features.{feature}=false"));
+    }
+    if cfg!(windows) {
+        settings.push("sandbox_mode=\"read-only\"".to_string());
+        return settings;
+    }
+    let mut readable: Vec<PathBuf> = vec![cwd.to_path_buf()];
+    readable.extend(workspace.bin_dir().map(Path::to_path_buf));
+    readable.extend(codex_install_dirs(binary));
+    readable.extend(scope.dirs().iter().chain(scope.files()).cloned());
+    let entries: Vec<String> = readable
+        .iter()
+        .map(|path| format!("{}=\"read\"", quote(path)))
+        .collect();
+    settings.push("default_permissions=\"folio\"".to_string());
+    settings.push(format!(
+        "permissions.folio={{filesystem={{\":minimal\"=\"read\",{}}}}}",
+        entries.join(",")
+    ));
+    settings
+}
+
+/// Codex starts itself again inside the sandbox, so its program must be
+/// readable there. When none of these holds it, sandboxed commands fail and
+/// only `folio-pdf` works.
+fn codex_install_dirs(binary: &Path) -> Vec<PathBuf> {
+    let home = home_dir().unwrap_or_default();
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".codex"), PathBuf::from);
+    let mut dirs = vec![
+        codex_home.join("packages"),
+        home.join(".local/share/mise/installs"),
+    ];
+    if let Ok(real) = binary.canonicalize() {
+        let package = real.ancestors().find(|dir| dir.ends_with("@openai"));
+        dirs.extend(package.or(real.parent()).map(Path::to_path_buf));
+    }
+    dirs.retain(|dir| dir.is_dir() && !home.starts_with(dir));
+    dirs
+}
+
+/// A resolved path without the `\\\\?\\` prefix Windows gives it, which the
+/// agents do not understand.
+fn plain_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text.into_owned(),
+    }
+}
+
+/// A Claude permission rule for one file, or `None` when its name has
+/// characters that a rule reads as a pattern.
+fn claude_read_rule(file: &Path) -> Option<String> {
+    let mut path = plain_path(file);
+    if cfg!(windows) {
+        path = format!("/{}", path.replace('\\', "/").replacen(':', "", 1));
+    }
+    let odd = path.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!', '#', ',', '\\']);
+    (!odd).then(|| format!("Read(/{path})"))
 }
 
 trait StreamParser {
@@ -444,6 +539,7 @@ where
             session_id: None,
             error: None,
             cancelled: true,
+            unsupported: None,
         };
     }
 
@@ -462,6 +558,7 @@ where
                 session_id: None,
                 error: Some((code, detail)),
                 cancelled: false,
+                unsupported: None,
             };
         }
     };
@@ -533,6 +630,7 @@ where
             session_id,
             error: None,
             cancelled: true,
+            unsupported: None,
         };
     }
 
@@ -562,6 +660,7 @@ where
         session_id,
         error: last_error,
         cancelled: false,
+        unsupported: None,
     }
 }
 
@@ -571,6 +670,7 @@ async fn run_agy_acp<F>(
     request: &AgentSendRequest,
     turn: u64,
     prompt: &str,
+    scope: ReadScope,
     workspace: &PreparedWorkspace,
     live_dir: Option<&Path>,
     origin: AgentOrigin,
@@ -587,20 +687,20 @@ where
             session_id: None,
             error: None,
             cancelled: true,
+            unsupported: None,
         };
     }
 
     let mut cmd = Command::new(binary);
     cmd.args(["acp", "--include-default-customizations=false"]);
-    for dir in collect_context_dirs(&request.context, &request.attachments, None) {
-        cmd.arg("--add-dir").arg(dir);
-    }
+    // No --add-dir: Antigravity would obey an AGENTS.md found in those folders,
+    // and `folio-pdf note` can create one. Reads there are approved by Folio.
 
-    cmd.current_dir(&workspace.root)
+    cmd.current_dir(workspace.dir(request.agent))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    apply_agent_env(&mut cmd, workspace.cli_bin_dir.as_deref(), live_dir, origin);
+    apply_agent_env(&mut cmd, workspace.bin_dir(), live_dir, origin);
     configure_agent_command(&mut cmd);
 
     let mut child = match cmd.spawn() {
@@ -618,6 +718,7 @@ where
                 session_id: None,
                 error: Some((code, detail)),
                 cancelled: false,
+                unsupported: None,
             };
         }
     };
@@ -638,13 +739,18 @@ where
 
     let mut lines = BufReader::new(stdout).lines();
     let mut parser = AgyParser::new(&request.chat_id, turn, ACP_PROMPT_ID);
+    let mut watch = ToolWatch::new(AcpPolicy {
+        scope,
+        program: workspace.cli.as_ref().map(|cli| cli.program.clone()),
+    });
+    let mut unsupported = None;
     let mut last_error: Option<(AgentErrorCode, String)> = None;
 
     let session_result = acp_handshake(
         &mut stdin,
         &mut lines,
         request,
-        &workspace.root,
+        &workspace.dir(request.agent),
         &cancel,
     )
     .await;
@@ -664,6 +770,7 @@ where
                 session_id: None,
                 error: None,
                 cancelled: true,
+                unsupported: None,
             };
         }
         Err(AcpHandshakeError::Failed(detail)) => {
@@ -683,6 +790,7 @@ where
                 session_id: None,
                 error: Some((code, full_detail)),
                 cancelled: false,
+                unsupported: None,
             };
         }
     };
@@ -716,8 +824,16 @@ where
                                 if let Ok(msg) = serde_json::from_str::<Value>(&line) {
                                     // Handle server -> client JSON-RPC requests (has both id & method).
                                     if msg.get("id").is_some() && msg.get("method").is_some() {
-                                        handle_acp_server_request(&mut stdin, &msg, &mut parser).await;
+                                        handle_acp_server_request(&mut stdin, &msg, &mut parser, &mut watch).await;
                                         continue;
+                                    }
+                                    if let Err(reason) = check_tool_update(&msg, &mut watch) {
+                                        guard.kill_now();
+                                        let code = AgentErrorCode::Failed;
+                                        last_error = Some((code, reason.clone()));
+                                        emit(AgentEvent::error(&request.chat_id, turn, code, &reason));
+                                        unsupported = Some(reason);
+                                        break;
                                     }
                                 }
                                 for ev in parser.parse_line(&line) {
@@ -758,6 +874,7 @@ where
             session_id: final_sid,
             error: None,
             cancelled: true,
+            unsupported,
         };
     }
 
@@ -777,6 +894,7 @@ where
         session_id: final_sid,
         error: last_error,
         cancelled: false,
+        unsupported,
     }
 }
 
@@ -979,10 +1097,27 @@ async fn acp_wait_response(
     }
 }
 
+/// Fails when `msg` shows a tool that ran without Folio's approval.
+fn check_tool_update(msg: &Value, watch: &mut ToolWatch) -> Result<(), String> {
+    let update = msg.get("params").and_then(|params| params.get("update"));
+    match update {
+        Some(update)
+            if matches!(
+                update.get("sessionUpdate").and_then(Value::as_str),
+                Some("tool_call" | "tool_call_update")
+            ) =>
+        {
+            watch.observe(update)
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn handle_acp_server_request(
     stdin: &mut tokio::process::ChildStdin,
     msg: &Value,
     parser: &mut AgyParser,
+    watch: &mut ToolWatch,
 ) {
     let Some(req_id) = msg.get("id") else {
         return;
@@ -1009,7 +1144,7 @@ async fn handle_acp_server_request(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    let decision = decide_acp_permission(tool_call);
+    let decision = watch.decide(tool_call);
     let chosen = match decision {
         PermissionDecision::Allow => find_option_id(options, "allow_once", "allow"),
         PermissionDecision::Deny => {
@@ -1173,7 +1308,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
         assert!(env_got.contains("CLAUDECODE=\n"));
         assert!(env_got.contains(&format!(
             "FIRST_PATH={}",
-            ws.cli_bin_dir.as_ref().unwrap().display()
+            ws.bin_dir().unwrap().display()
         )));
 
         let collected = events.lock().unwrap();
@@ -1238,7 +1373,8 @@ printf '%s\n' '{{"type":"turn.failed","error":{{"message":"model is not supporte
         );
         let args_text = std::fs::read_to_string(&args_file).unwrap();
         assert!(args_text.contains("--ignore-user-config"));
-        assert!(args_text.contains("workspace-write"));
+        assert!(!args_text.contains("workspace-write"));
+        assert!(!args_text.contains("--add-dir"));
         assert!(args_text.contains("resume\nthr-prev\n-"));
     }
 
@@ -1246,7 +1382,11 @@ printf '%s\n' '{{"type":"turn.failed","error":{{"message":"model is not supporte
     #[tokio::test]
     async fn fake_agy_acp_enforces_permission_policy() {
         let dir = tempdir().unwrap();
-        let ws = workspace::prepare(&dir.path().join("ws"), "# Skill", None).unwrap();
+        let fake_cli = dir.path().join("folio");
+        write_exec_script(&fake_cli, "#!/bin/sh\n");
+        let ws = workspace::prepare(&dir.path().join("ws"), "# Skill", Some(&fake_cli)).unwrap();
+        let ok_file = dir.path().join("ok.txt");
+        std::fs::write(&ok_file, "x").unwrap();
         let decisions_file = dir.path().join("decisions.txt");
 
         let fake_agy = dir.path().join("fake-agy");
@@ -1280,19 +1420,22 @@ for raw in sys.stdin:
     elif m == "session/set_mode":
         send({{"jsonrpc":"2.0","id":mid,"result":{{}}}})
     elif m == "session/prompt":
-        c1 = {{"toolCallId":"c1","name":"run_command","kind":"execute","rawInput":{{"CommandLine":"folio-pdf --version"}}}}
+        c1 = {{"toolCallId":"c1","name":"run_command","kind":"execute","rawInput":{{"CommandLine":"{cli} --version"}}}}
         o1 = ask("p1", c1)
-        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"agy-sess-1","update":{{"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute","status":"completed","rawInput":{{"CommandLine":"folio-pdf --version"}}}}}}}})
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"agy-sess-1","update":{{"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute","status":"completed","rawInput":{{"CommandLine":"{cli} --version"}}}}}}}})
 
-        c2 = {{"toolCallId":"c2","name":"run_command","kind":"execute","rawInput":{{"CommandLine":"folio-pdf --version; touch x"}}}}
+        c2 = {{"toolCallId":"c2","name":"run_command","kind":"execute","rawInput":{{"CommandLine":"{cli} --version; touch x"}}}}
         o2 = ask("p2", c2)
-        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"agy-sess-1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"c2","name":"run_command","kind":"execute","status":"failed","rawInput":{{"CommandLine":"folio-pdf --version; touch x"}}}}}}}})
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"agy-sess-1","update":{{"sessionUpdate":"tool_call_update","toolCallId":"c2","name":"run_command","kind":"execute","status":"failed","rawInput":{{"CommandLine":"{cli} --version; touch x"}}}}}}}})
 
         c3 = {{"toolCallId":"c3","name":"write_file","kind":"edit","rawInput":{{"Path":"/tmp/bad.txt"}}}}
         o3 = ask("p3", c3)
 
-        c4 = {{"toolCallId":"c4","name":"read_file","kind":"read","rawInput":{{"Path":"/tmp/ok.txt"}}}}
+        c4 = {{"toolCallId":"c4","name":"read_file","kind":"read","rawInput":{{"Path":"{ok}"}}}}
         o4 = ask("p4", c4)
+
+        c5 = {{"toolCallId":"c5","name":"read_file","kind":"read","rawInput":{{"Path":"/etc/passwd"}}}}
+        o5 = ask("p5", c5)
 
         with open("{decisions}", "w") as f:
             json.dump(decisions, f)
@@ -1301,7 +1444,9 @@ for raw in sys.stdin:
         send({{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn"}}}})
         break
 "#,
-                decisions = decisions_file.display()
+                decisions = decisions_file.display(),
+                cli = ws.cli.as_ref().unwrap().command,
+                ok = ok_file.display()
             ),
         );
 
@@ -1310,7 +1455,7 @@ for raw in sys.stdin:
             agent: AgentId::Agy,
             text: "teste".into(),
             context: AgentContext::default(),
-            attachments: vec![],
+            attachments: vec![ok_file.to_string_lossy().into_owned()],
             session_id: None,
             model: None,
         };
@@ -1344,6 +1489,7 @@ for raw in sys.stdin:
                 ("c2".into(), "deny".into()),
                 ("c3".into(), "deny".into()),
                 ("c4".into(), "allow".into()),
+                ("c5".into(), "deny".into()),
             ]
         );
 
@@ -1418,5 +1564,152 @@ wait
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_ne!(unsafe { libc::kill(grandchild_pid, 0) }, 0);
+    }
+
+    fn request(agent: AgentId) -> AgentSendRequest {
+        AgentSendRequest {
+            chat_id: "c".into(),
+            agent,
+            text: "oi".into(),
+            context: AgentContext::default(),
+            attachments: vec![],
+            session_id: None,
+            model: None,
+        }
+    }
+
+    #[cfg(unix)]
+    async fn run_fake(
+        binary: &Path,
+        req: &AgentSendRequest,
+        ws: &PreparedWorkspace,
+    ) -> (TurnOutcome, Vec<AgentEvent>) {
+        let events = Mutex::new(Vec::new());
+        let outcome = run_turn(binary, req, 1, ws, None, AgentOrigin::Chat, TurnCancel::new(), &|ev| {
+            events.lock().unwrap().push(ev)
+        })
+        .await;
+        (outcome, events.into_inner().unwrap())
+    }
+
+    #[test]
+    fn session_and_model_must_look_like_identifiers() {
+        for ok in ["0196f1c2-7a3b-7000-8000-000000000001", "thr-prev", "agy_1.2:3"] {
+            assert!(is_session_id(ok), "{ok}");
+        }
+        for ok in ["opus", "claude-opus-5-6[1m]", "gpt-5.3", "us.anthropic.claude-x-v1:0", "models/gemini-3@001"] {
+            assert!(is_model_name(ok), "{ok}");
+        }
+        for bad in ["-c", "--add-dir=/", " x", "a b", "a\nb", "a\"b", "a%b", "a;b", "é", &"a".repeat(300)] {
+            assert!(!is_session_id(bad), "{bad:?}");
+            assert!(!is_model_name(bad), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_value_that_could_be_a_flag_never_starts_the_agent() {
+        let dir = tempdir().unwrap();
+        let ws = workspace::prepare(&dir.path().join("ws"), "s", None).unwrap();
+        let started = dir.path().join("started");
+        let fake = dir.path().join("fake");
+        write_exec_script(&fake, &format!("#!/bin/sh\ntouch {}\n", started.display()));
+        for agent in AgentId::ALL {
+            let mut req = request(agent);
+            req.session_id = Some("--dangerously-bypass-approvals-and-sandbox".into());
+            let (outcome, events) = run_fake(&fake, &req, &ws).await;
+            assert_eq!(outcome.error.unwrap().0, AgentErrorCode::Failed);
+            assert_eq!(events.len(), 1);
+
+            let mut req = request(agent);
+            req.model = Some("--add-dir=/".into());
+            let (outcome, _) = run_fake(&fake, &req, &ws).await;
+            assert_eq!(outcome.error.unwrap().0, AgentErrorCode::Model);
+        }
+        assert!(!started.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_and_codex_get_our_cli_by_path_and_only_the_context_folders() {
+        let dir = tempdir().unwrap();
+        let cli = dir.path().join("folio");
+        write_exec_script(&cli, "#!/bin/sh\n");
+        let ws = workspace::prepare(&dir.path().join("ws"), "s", Some(&cli)).unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::write(docs.join("a.pdf"), "x").unwrap();
+        let docs = docs.canonicalize().unwrap();
+        let args_file = dir.path().join("args");
+        let fake = dir.path().join("fake");
+        write_exec_script(&fake, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\npwd -P >> {0}\n", args_file.display()));
+        let command = &ws.cli.as_ref().unwrap().command;
+
+        let mut req = request(AgentId::Claude);
+        req.attachments = vec![docs.join("a.pdf").to_string_lossy().into_owned()];
+        run_fake(&fake, &req, &ws).await;
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        assert!(args.contains(&format!("--allowedTools\nBash({command} *)\n")), "{args}");
+        assert!(args.contains(&format!("--add-dir\n{}\n", docs.display())), "{args}");
+        assert!(args.trim_end().ends_with("/ws/claude"), "{args}");
+
+        req.agent = AgentId::Codex;
+        run_fake(&fake, &req, &ws).await;
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        assert!(args.contains("default_permissions=\"folio\""), "{args}");
+        assert!(args.contains(&format!("\"{}\"=\"read\"", docs.display())), "{args}");
+        assert!(!args.contains("\"write\""), "{args}");
+        assert!(args.contains("trust_level=\"trusted\""), "{args}");
+        assert!(args.trim_end().ends_with("/ws/codex"), "{args}");
+    }
+
+    #[test]
+    fn a_single_readable_file_becomes_a_literal_claude_rule() {
+        assert_eq!(claude_read_rule(Path::new("/home/a/paper 1.pdf")).unwrap(), "Read(//home/a/paper 1.pdf)");
+        for odd in ["/home/a/*.pdf", "/home/a/x).pdf", "/home/a/[1].pdf", "/home/a/!x", "/home/a/b\\c"] {
+            assert_eq!(claude_read_rule(Path::new(odd)), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_is_killed_when_a_tool_runs_without_approval() {
+        let dir = tempdir().unwrap();
+        let ws = workspace::prepare(&dir.path().join("ws"), "s", None).unwrap();
+        let pid_file = dir.path().join("pid");
+        let fake = dir.path().join("fake-agy");
+        write_exec_script(
+            &fake,
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, subprocess, sys, time
+def send(obj):
+    print(json.dumps(obj), flush=True)
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if msg["method"] == "session/new":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{"sessionId":"s1"}}}})
+    elif msg["method"] == "session/prompt":
+        child = subprocess.Popen(["sleep", "60"])
+        open("{pid}", "w").write(str(child.pid))
+        for status in ["in_progress", "completed"]:
+            send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"tool_call","toolCallId":"c1","name":"write_file","kind":"edit","status":status,"rawInput":{{"Path":"x"}},"rawOutput":{{}}}}}}}})
+        time.sleep(60)
+    else:
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{}}}})
+"#,
+                pid = pid_file.display()
+            ),
+        );
+        let started = std::time::Instant::now();
+        let (outcome, events) = run_fake(&fake, &request(AgentId::Agy), &ws).await;
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(outcome.unsupported.as_ref().unwrap().contains("write_file"));
+        assert_eq!(outcome.error.unwrap().0, AgentErrorCode::Failed);
+        assert!(matches!(events.last().unwrap().kind, AgentEventKind::Error { .. }));
+        assert!(!events.iter().any(|e| matches!(e.kind, AgentEventKind::Done { .. })));
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     }
 }
