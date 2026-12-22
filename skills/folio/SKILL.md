@@ -20,36 +20,36 @@ Always pass `--json` when invoking `folio-pdf` so stdout contains one final JSON
 
 ### Inspect and read PDFs
 
-- `folio-pdf info <file> --json` — inspect a PDF's page count, dimensions, file size, metadata, and encryption state.
-- `folio-pdf text <file> [--pages <range>] --json` — extract text from a PDF (1-based page ranges such as `1-3, 5, 8-`).
+- `folio-pdf info <file> [--password-stdin | --password-file <path>] --json` — inspect a PDF's page count, dimensions, file size, metadata, signature, and encryption state (`none`, `locked`, `restricted`). Works on locked files without a password.
+- `folio-pdf text <file> [--pages <range>] [--max-chars <n>] [--password-stdin | --password-file <path>] --json` — extract text per page (1-based ranges such as `1-3, 5, 8-`; truncates with `truncated: true` above `--max-chars`, default 50000).
 
 ### Convert PDFs and write Markdown notes
 
-- `folio-pdf convert <input> [--vault <dir>] [--folder <name>] [--no-images] [--overwrite] [--crossref] [--keep-alignment] [--jobs <n>] --json`
+- `folio-pdf convert <input> [--vault <dir>] [--folder <name>] [--no-images] [--crossref] [--keep-alignment] [--jobs <n>] --json`
   Converts a single PDF or every PDF inside a directory into clean Markdown notes (using the configured destination unless `--vault`/`--folder` override it).
-- `folio-pdf note --title <title> --text <markdown> --json`
-  Creates a new Markdown note in the user's destination folder without ever overwriting an existing note. Use this whenever you need to save a summary or written result for the user — it is the only way an agent writes text.
+- `folio-pdf note --title <title> --text <markdown> [--vault <dir>] [--folder <name>] --json`
+  Creates a new Markdown note in the destination folder without ever overwriting an existing note (repeat `--text` for multiple paragraphs). Use this whenever you need to save a summary or written result — it is the only way an agent writes text.
 
 ### Organize and edit PDFs
 
-- `folio-pdf merge <inputs...> --output <file> [--force] --json`
+- `folio-pdf merge <inputs...> --output <file> --json`
   Merges PDFs (or directories of PDFs in natural order) into one file. Originals are never modified.
-- `folio-pdf split <input> (--ranges <spec> | --every <n> | --each-page | --extract <spec>) --output <dir> [--force] --json`
+- `folio-pdf split <input> (--ranges <spec> | --every <n> | --each-page | --extract <spec>) --output <dir> [--password-stdin | --password-file <path>] --json`
   Splits a PDF into multiple files (`--ranges`, `--every`, `--each-page`) or extracts selected pages into one PDF (`--extract`). Page specs are 1-based (`1-3, 5, 8-`).
-- `folio-pdf rotate <input> --turn <right|half|left> [--pages <range>] --output <file> [--force] --json`
+- `folio-pdf rotate <input> --turn <right|half|left> [--pages <range>] --output <file> [--password-stdin | --password-file <path>] --json`
   Rotates all or selected pages of a PDF relative to their current rotation and writes a new file.
-- `folio-pdf organize <input> --pages <spec> --output <file> [--force] --json`
-  Reorders, duplicates, deletes, or rotates pages of a PDF into a new file, preserving bookmarks, links, and form fields for kept pages.
-- `folio-pdf watermark <input> (--text <label> | --image <file>) --output <file> [--pages <range>] [--position <pos>] [--opacity <0-1>] [--angle <deg>] [--force] --json`
-  Stamps a text or PNG/JPEG image watermark over or under selected pages of a PDF.
-- `folio-pdf number <input> --output <file> [--template <tpl>] [--position <pos>] [--start <n>] [--pages <range>] [--force] --json`
-  Adds page numbers (templates with `{n}` and `{total}`, e.g. `"{n} de {total}"`) to selected pages of a PDF.
+- `folio-pdf organize <input> --pages <spec> --output <file> [--password-stdin | --password-file <path>] --json`
+  Reorders, duplicates, deletes, or rotates pages (`"3, 1, 2:right, 5-"`), preserving bookmarks, links, and form fields for kept pages.
+- `folio-pdf watermark <input> (--text <label> | --image <file>) --output <file> [--pages <range>] [--position <pos>] [--opacity <0-1>] [--angle <deg>] [--size <pt>] [--color <hex>] [--layer <over|under>] [--password-stdin | --password-file <path>] --json`
+  Stamps a Latin text or PNG/JPEG image watermark over or under selected pages (`--position`: `top-left`, `top-center`, `top-right`, `middle-left`, `center`, `middle-right`, `bottom-left`, `bottom-center`, `bottom-right`, `tiled`).
+- `folio-pdf number <input> --output <file> [--template <tpl>] [--position <pos>] [--start <n>] [--pages <range>] [--size <pt>] [--margin <pt>] [--color <hex>] [--password-stdin | --password-file <path>] --json`
+  Adds page numbers (templates with `{n}` and `{total}`, e.g. `"{n} de {total}"`) at `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, or `bottom-right`.
 
 ### Protect and unlock PDFs
 
-- `folio-pdf protect <input> --output <file> [--password-stdin | --password-file <path>] [--force] --json`
-  Encrypts a PDF with AES-256 (minimum 4-character password). Passwords are never accepted as command-line arguments.
-- `folio-pdf unlock <input> --output <file> [--password-stdin | --password-file <path>] [--force] --json`
+- `folio-pdf protect <input> --output <file> [--password-stdin | --password-file <path>] [--current-password-stdin | --current-password-file <path>] --json`
+  Encrypts a PDF with AES-256 (minimum 4-character password). For an already-locked input, supply both current and new passwords (or two lines on stdin when both `--current-password-stdin` and `--password-stdin` are set). Passwords are never command-line arguments.
+- `folio-pdf unlock <input> --output <file> [--password-stdin | --password-file <path>] --json`
   Writes an unlocked copy of an encrypted PDF. Output may not overwrite the input.
 
 ### Drive the open Folio desktop app
@@ -92,6 +92,6 @@ When the Folio desktop app is open, `folio-pdf` automatically streams job progre
 - **Passwords never go through chat.** Never ask the user to type a PDF password in chat, never pass passwords in command arguments, and never repeat or log a password.
   - When a PDF is locked, send the user to unlock it in Folio with `folio-pdf app show unlock-pdf <file> --json` (or `folio-pdf app open <file> --json` if they only want to read it).
   - When the user wants to add a password to a PDF, send them to `folio-pdf app show protect-pdf <file> --json`.
-- **Never delete files, and never replace files unasked.** No Folio command deletes user files. Only pass `--force` or `--overwrite` when the user explicitly asked to replace an existing file.
+- **Never delete or replace files.** No Folio command deletes user files, and replacing existing files is refused inside agent sessions (`needs_user`). If an output file already exists, pick a new output name; the user can replace files directly in the Folio app.
 - **Triggers need human approval.** Always create triggers turned off via `folio-pdf automation add`, then let the user review and enable them in Folio. Never try to bypass the `FOLIO_AGENT=1` restriction on `automation enable` or `automation remove`.
 - **Stay within the user's request.** Only read or write files and folders involved in the current task.
