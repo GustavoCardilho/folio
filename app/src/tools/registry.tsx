@@ -52,9 +52,24 @@ export const CATEGORY_LABELS: Record<ToolCategory, string> = {
   convert: "Converter",
   read: "Ler",
   organize: "Organizar",
+  edit: "Editar",
+  security: "Segurança",
   optimize: "Otimizar",
 };
 
 export function findTool(id: string): ToolDefinition | undefined {
   return TOOLS.find((tool) => tool.id === id);
+}
+
+/** Categories in declared order with their tools; empty categories are omitted. */
+export function toolsByCategory(
+  tools: readonly ToolDefinition[] = TOOLS,
+): { category: ToolCategory; label: string; tools: ToolDefinition[] }[] {
+  return (Object.keys(CATEGORY_LABELS) as ToolCategory[])
+    .map((category) => ({
+      category,
+      label: CATEGORY_LABELS[category],
+      tools: tools.filter((tool) => tool.category === category),
+    }))
+    .filter((group) => group.tools.length > 0);
 }

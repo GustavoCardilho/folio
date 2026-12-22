@@ -9,8 +9,8 @@ import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Button } from "@/components/ui/button";
 import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
-import { CATEGORY_LABELS, TOOLS } from "@/tools/registry";
-import type { ToolCategory, ToolDefinition } from "@/tools/types";
+import { toolsByCategory } from "@/tools/registry";
+import type { ToolDefinition } from "@/tools/types";
 import { greetingFor } from "./greeting";
 import { PageLayout, PageSection } from "./PageLayout";
 
@@ -19,13 +19,6 @@ const GREETING_ICON: Record<string, string> = {
   "Boa tarde!": "🌤️",
   "Boa noite!": "🌙",
 };
-
-/** Categories in their declared order, each with its tools; empty ones are left out. */
-function toolsByCategory(): { category: ToolCategory; tools: ToolDefinition[] }[] {
-  return (Object.keys(CATEGORY_LABELS) as ToolCategory[])
-    .map((category) => ({ category, tools: TOOLS.filter((tool) => tool.category === category) }))
-    .filter((group) => group.tools.length > 0);
-}
 
 function ToolCard({ tool }: { tool: ToolDefinition }) {
   const { navigate } = useNavigation();
@@ -123,8 +116,8 @@ export function HomePage() {
 
   const sections = [
     ...(!loading && !config.vault ? [<DestinationCallout key="callout" />] : []),
-    ...groups.map(({ category, tools }) => (
-      <PageSection key={category} title={CATEGORY_LABELS[category]}>
+    ...groups.map(({ category, label, tools }) => (
+      <PageSection key={category} title={label}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {tools.map((tool) => (
             <ToolCard key={tool.id} tool={tool} />
