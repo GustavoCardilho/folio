@@ -147,25 +147,38 @@ type EmitBatchFn = dyn Fn(Vec<ConversionProgressEvent>) + Send + Sync;
 
 struct LibrarySlot {
     dir: PathBuf,
-    open_library: Arc<OpenLibraryFn>,
-    cell: OnceCell<Result<Arc<Library>, String>>,
+    cell: OnceCell<Arc<Library>>,
+    /// Per-batch open errors so remaining jobs in a failed batch fail fast
+    /// without poisoning retries or newly submitted batches.
+    failed_batches: Mutex<HashMap<u64, String>>,
 }
 
 impl LibrarySlot {
-    fn new(dir: PathBuf, open_library: Arc<OpenLibraryFn>) -> Self {
+    fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            open_library,
             cell: OnceCell::new(),
+            failed_batches: Mutex::new(HashMap::new()),
         }
     }
 
-    async fn get(&self) -> Result<Arc<Library>, String> {
+    async fn get(
+        &self,
+        batch_id: u64,
+        open_library: &Arc<OpenLibraryFn>,
+    ) -> Result<Arc<Library>, String> {
+        if let Some(err) = self.failed_batches.lock().unwrap().get(&batch_id).cloned() {
+            return Err(err);
+        }
+
         let res = self
             .cell
-            .get_or_init(|| async {
+            .get_or_try_init(|| async {
+                if let Some(err) = self.failed_batches.lock().unwrap().get(&batch_id).cloned() {
+                    return Err(err);
+                }
                 let dir = self.dir.clone();
-                let open = Arc::clone(&self.open_library);
+                let open = Arc::clone(open_library);
                 match tokio::task::spawn_blocking(move || open(&dir)).await {
                     Ok(Ok(lib)) => Ok(Arc::new(lib)),
                     Ok(Err(err)) => Err(format!("{err:#}")),
@@ -176,7 +189,17 @@ impl LibrarySlot {
                 }
             })
             .await;
-        res.clone()
+
+        match res {
+            Ok(lib) => Ok(Arc::clone(lib)),
+            Err(err) => {
+                self.failed_batches
+                    .lock()
+                    .unwrap()
+                    .insert(batch_id, err.clone());
+                Err(err)
+            }
+        }
     }
 }
 
@@ -188,8 +211,10 @@ struct ActiveLibrary {
 struct QueuedJob {
     id: String,
     path: String,
+    batch_id: u64,
     dest_key: PathBuf,
     library_slot: Arc<LibrarySlot>,
+    open_library: Arc<OpenLibraryFn>,
     options: Arc<ConvertOptions>,
     convert_fn: Arc<ConvertFn>,
 }
@@ -198,6 +223,7 @@ struct QueueInner {
     pending: VecDeque<QueuedJob>,
     running: usize,
     started: bool,
+    next_batch_id: u64,
     libraries: HashMap<PathBuf, ActiveLibrary>,
 }
 
@@ -289,6 +315,7 @@ impl ConversionQueue {
                     pending: VecDeque::new(),
                     running: 0,
                     started: false,
+                    next_batch_id: 1,
                     libraries: HashMap::new(),
                 }),
                 work_available: Notify::new(),
@@ -336,15 +363,23 @@ impl ConversionQueue {
 
         let mut queued_events = Vec::with_capacity(items.len());
 
+        // Lock order across the queue is strictly:
+        //   inner -> batcher.buffer
+        //   batcher.emit_lock -> batcher.buffer
+        // Pushing transition events into `batcher.buffer` while holding `inner`
+        // guarantees per-job Queued -> Converting -> terminal / Queued -> Cancelled order.
         {
             let mut inner = self.shared.inner.lock().unwrap();
+            let batch_id = inner.next_batch_id;
+            inner.next_batch_id += 1;
+
             let slot = match inner.libraries.get_mut(&dest_key) {
                 Some(active) => {
                     active.remaining += items.len();
                     Arc::clone(&active.slot)
                 }
                 None => {
-                    let slot = Arc::new(LibrarySlot::new(dest_dir, open_dyn));
+                    let slot = Arc::new(LibrarySlot::new(dest_dir));
                     inner.libraries.insert(
                         dest_key.clone(),
                         ActiveLibrary {
@@ -364,15 +399,18 @@ impl ConversionQueue {
                 inner.pending.push_back(QueuedJob {
                     id: item.id,
                     path: item.path,
+                    batch_id,
                     dest_key: dest_key.clone(),
                     library_slot: Arc::clone(&slot),
+                    open_library: Arc::clone(&open_dyn),
                     options: Arc::clone(&shared_opts),
                     convert_fn: Arc::clone(&convert_dyn),
                 });
             }
+
+            self.shared.batcher.push_many(queued_events);
         }
 
-        self.shared.batcher.push_many(queued_events);
         self.shared.work_available.notify_waiters();
     }
 
@@ -380,7 +418,7 @@ impl ConversionQueue {
     /// only those still waiting in the FIFO. Running jobs are never interrupted.
     /// Returns the number of jobs cancelled.
     pub fn cancel(&self, ids: Option<Vec<String>>) -> usize {
-        let (cancelled_jobs, drained) = {
+        let (count, drained) = {
             let mut inner = self.shared.inner.lock().unwrap();
             let removed: Vec<QueuedJob> = match ids {
                 None => inner.pending.drain(..).collect(),
@@ -402,17 +440,19 @@ impl ConversionQueue {
             for job in &removed {
                 release_library(&mut inner.libraries, &job.dest_key);
             }
+            let count = removed.len();
+            if count > 0 {
+                self.shared.batcher.push_many(
+                    removed
+                        .into_iter()
+                        .map(|job| ConversionProgressEvent::cancelled(job.id, job.path)),
+                );
+            }
             let drained = inner.pending.is_empty() && inner.running == 0;
-            (removed, drained)
+            (count, drained)
         };
 
-        let count = cancelled_jobs.len();
         if count > 0 {
-            self.shared.batcher.push_many(
-                cancelled_jobs
-                    .into_iter()
-                    .map(|job| ConversionProgressEvent::cancelled(job.id, job.path)),
-            );
             self.shared.batcher.flush_immediately();
         }
         if drained {
@@ -543,6 +583,10 @@ async fn run_worker(shared: Arc<QueueShared>) {
                 let mut inner = shared.inner.lock().unwrap();
                 if let Some(job) = inner.pending.pop_front() {
                     inner.running += 1;
+                    shared.batcher.push(ConversionProgressEvent::converting(
+                        job.id.clone(),
+                        job.path.clone(),
+                    ));
                     Some(job)
                 } else {
                     None
@@ -553,12 +597,7 @@ async fn run_worker(shared: Arc<QueueShared>) {
             notified.await;
         };
 
-        shared.batcher.push(ConversionProgressEvent::converting(
-            job.id.clone(),
-            job.path.clone(),
-        ));
-
-        let event = match job.library_slot.get().await {
+        let event = match job.library_slot.get(job.batch_id, &job.open_library).await {
             Ok(library) => {
                 let pdf_path = PathBuf::from(&job.path);
                 let opts = Arc::clone(&job.options);
@@ -582,10 +621,9 @@ async fn run_worker(shared: Arc<QueueShared>) {
             Err(err) => ConversionProgressEvent::error(job.id, job.path, err),
         };
 
-        shared.batcher.push(event);
-
         let drained = {
             let mut inner = shared.inner.lock().unwrap();
+            shared.batcher.push(event);
             inner.running -= 1;
             release_library(&mut inner.libraries, &job.dest_key);
             inner.pending.is_empty() && inner.running == 0
@@ -1043,5 +1081,171 @@ mod tests {
             .find(|e| e.id == "3" && e.status == FileProgressStatus::Error)
             .expect("missing error event");
         assert_eq!(err_final.error.as_deref(), Some("corrupt pdf header"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn preserves_per_job_event_order_across_busy_batches_and_concurrent_cancel() {
+        let dir = tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::<ConversionProgressEvent>::new()));
+        let events_c = Arc::clone(&events);
+        let queue = Arc::new(ConversionQueue::new(
+            6,
+            Duration::from_millis(5),
+            Arc::new(move |batch: Vec<ConversionProgressEvent>| {
+                events_c.lock().unwrap().extend(batch);
+            }),
+        ));
+
+        let converter = Arc::new(|pdf: &Path, _opts: &ConvertOptions, _lib: &Library| {
+            std::thread::yield_now();
+            Ok(written_report(pdf, "/vault/Articles/out.md"))
+        });
+
+        let opts = sample_options(dir.path());
+        let all_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut submitters = Vec::new();
+        for producer in 0..4usize {
+            let queue = Arc::clone(&queue);
+            let opts = opts.clone();
+            let converter = Arc::clone(&converter);
+            let all_ids = Arc::clone(&all_ids);
+            submitters.push(tokio::spawn(async move {
+                for batch_idx in 0..30usize {
+                    let mut items = Vec::with_capacity(4);
+                    for j in 0..4usize {
+                        let id = format!("p{producer}-b{batch_idx}-j{j}");
+                        all_ids.lock().unwrap().push(id.clone());
+                        items.push(ConvertFileItem {
+                            id,
+                            path: format!("/tmp/p{producer}-{batch_idx}-{j}.pdf"),
+                        });
+                    }
+                    let maybe_cancel_id = items[3].id.clone();
+                    queue.enqueue_with(
+                        items,
+                        opts.clone(),
+                        Arc::new(Library::open),
+                        Arc::clone(&converter),
+                    );
+                    if batch_idx % 2 == 0 {
+                        queue.cancel(Some(vec![maybe_cancel_id]));
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        for h in submitters {
+            h.await.unwrap();
+        }
+        queue.wait_idle().await;
+
+        let recorded = events.lock().unwrap();
+        let mut by_id: HashMap<&str, Vec<FileProgressStatus>> = HashMap::new();
+        for ev in recorded.iter() {
+            by_id.entry(ev.id.as_str()).or_default().push(ev.status);
+        }
+
+        let expected_ids = all_ids.lock().unwrap();
+        assert_eq!(by_id.len(), expected_ids.len());
+        for id in expected_ids.iter() {
+            let seq = by_id
+                .get(id.as_str())
+                .unwrap_or_else(|| panic!("missing events for {id}"));
+            let valid = seq.as_slice()
+                == [
+                    FileProgressStatus::Queued,
+                    FileProgressStatus::Converting,
+                    FileProgressStatus::Written,
+                ]
+                || seq.as_slice() == [FileProgressStatus::Queued, FileProgressStatus::Cancelled];
+            assert!(valid, "invalid event sequence for {id}: {seq:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_library_open_does_not_poison_new_batch_submitted_meanwhile() {
+        let dir = tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::<ConversionProgressEvent>::new()));
+        let events_c = Arc::clone(&events);
+        let queue = ConversionQueue::new(
+            1,
+            Duration::from_millis(20),
+            Arc::new(move |batch: Vec<ConversionProgressEvent>| {
+                events_c.lock().unwrap().extend(batch);
+            }),
+        );
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+        let release_rx = Arc::new(Mutex::new(release_rx));
+
+        let attempts_c = Arc::clone(&attempts);
+        let open_lib = Arc::new(move |p: &Path| {
+            let n = attempts_c.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                if let Some(tx) = started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv();
+                anyhow::bail!("transient mount error");
+            }
+            Library::open(p)
+        });
+
+        let converter = Arc::new(|pdf: &Path, _opts: &ConvertOptions, _lib: &Library| {
+            Ok(written_report(pdf, "/vault/Articles/recovered.md"))
+        });
+
+        // Batch 1 starts and blocks inside its failing Library::open while b1-2 stays queued.
+        queue.enqueue_with(
+            vec![
+                ConvertFileItem {
+                    id: "b1-1".into(),
+                    path: "/tmp/b1-1.pdf".into(),
+                },
+                ConvertFileItem {
+                    id: "b1-2".into(),
+                    path: "/tmp/b1-2.pdf".into(),
+                },
+            ],
+            sample_options(dir.path()),
+            Arc::clone(&open_lib),
+            Arc::clone(&converter),
+        );
+
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+
+        // Batch 2 (retry / new batch) arrives for the SAME destination while Batch 1 is still active.
+        queue.enqueue_with(
+            vec![ConvertFileItem {
+                id: "b2-1".into(),
+                path: "/tmp/b2-1.pdf".into(),
+            }],
+            sample_options(dir.path()),
+            Arc::clone(&open_lib),
+            Arc::clone(&converter),
+        );
+
+        // Let Batch 1's Library::open fail.
+        release_tx.send(()).unwrap();
+        queue.wait_idle().await;
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let all = events.lock().unwrap();
+        let final_status = |id: &str| {
+            all.iter()
+                .rev()
+                .find(|e| e.id == id)
+                .map(|e| e.status)
+                .unwrap()
+        };
+        assert_eq!(final_status("b1-1"), FileProgressStatus::Error);
+        assert_eq!(final_status("b1-2"), FileProgressStatus::Error);
+        assert_eq!(final_status("b2-1"), FileProgressStatus::Written);
     }
 }
