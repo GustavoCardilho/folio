@@ -115,6 +115,9 @@ EOF
     # Real engine copied from python/ (excluding local venv/caches)
     cp "$REPO_ROOT/python/pyproject.toml" "$_pkg/engine/pyproject.toml"
     cp "$REPO_ROOT/python/uv.lock" "$_pkg/engine/uv.lock"
+    if [ -f "$REPO_ROOT/python/.python-version" ]; then
+        cp "$REPO_ROOT/python/.python-version" "$_pkg/engine/.python-version"
+    fi
     cp -R "$REPO_ROOT/python/src" "$_pkg/engine/src"
     find "$_pkg/engine/src" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
 

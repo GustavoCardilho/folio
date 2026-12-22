@@ -146,14 +146,21 @@ jobs:
 
           sh ./install.sh install --yes
 
-          installed_bin="$prefix/bin/folio"
+          installed_bin="$prefix/bin/folio-pdf"
+          test -L "$installed_bin"
           test -x "$installed_bin"
+          test ! -e "$prefix/bin/folio" && test ! -L "$prefix/bin/folio"
           test -x "$prefix/bin/folio-app"
-          test -f "$prefix/applications/folio.desktop"
+          test -f "$prefix/applications/folio-pdf.desktop"
+          test ! -e "$prefix/applications/folio.desktop"
+          grep -qx 'Name=Folio' "$prefix/applications/folio-pdf.desktop"
 
           got_version="$("$installed_bin" --version)"
           echo "Installed version: $got_version"
           test "$got_version" = "folio $version"
+
+          help_out="$("$installed_bin" --help)"
+          printf '%s\n' "$help_out" | grep -q 'Usage: folio-pdf <COMMAND>'
 
           "$installed_bin" convert fixtures/en-figures.pdf --vault "$vault"
 
@@ -165,9 +172,9 @@ jobs:
 
           sh ./install.sh uninstall --yes
           test ! -e "$prefix/current"
-          test ! -e "$prefix/bin/folio"
+          test ! -e "$prefix/bin/folio-pdf"
           test ! -e "$prefix/bin/folio-app"
-          test ! -e "$prefix/applications/folio.desktop"
+          test ! -e "$prefix/applications/folio-pdf.desktop"
 
   smoke-windows:
     name: Smoke test installer (Windows)
@@ -210,22 +217,55 @@ jobs:
             & .\install.ps1 install --yes
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 install failed ($LASTEXITCODE)" }
 
-            $folioExe = Join-Path $prefix "current\bin\folio.exe"
+            $binDir = Join-Path $prefix "current\bin"
+            $folioExe = Join-Path $binDir "folio.exe"
+            $folioShim = Join-Path $binDir "folio-pdf.cmd"
             if (-not (Test-Path $folioExe)) {
-              $folioExe = Join-Path $prefix "bin\folio.exe"
+              throw "Installed folio.exe not found at $folioExe"
             }
-            if (-not (Test-Path $folioExe)) {
-              throw "Installed folio.exe not found under $prefix"
+            if (-not (Test-Path $folioShim)) {
+              throw "Installed folio-pdf.cmd shim not found at $folioShim"
             }
 
+            $env:Path = "$binDir;$env:Path"
+
+            # Direct folio.exe still works on Windows
             $gotVersion = (& $folioExe --version).Trim()
-            Write-Host "Installed version: $gotVersion"
+            Write-Host "Installed version (folio.exe): $gotVersion"
             if ($gotVersion -ne "folio $version") {
               throw "Expected 'folio $version', got '$gotVersion'"
             }
 
-            & $folioExe convert fixtures\en-figures.pdf --vault $vault
-            if ($LASTEXITCODE -ne 0) { throw "folio convert failed ($LASTEXITCODE)" }
+            # PowerShell invocation via folio-pdf shim: version, help, args, exit codes
+            $shimVersion = (& folio-pdf --version).Trim()
+            if ($LASTEXITCODE -ne 0 -or $shimVersion -ne "folio $version") {
+              throw "PowerShell folio-pdf --version failed (exit=$LASTEXITCODE, out='$shimVersion')"
+            }
+            $shimHelp = (& folio-pdf --help | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $shimHelp -notmatch 'Usage: folio-pdf <COMMAND>') {
+              throw "PowerShell folio-pdf --help did not show Usage: folio-pdf <COMMAND>"
+            }
+            & folio-pdf inspect nonexistent-smoke-file.pdf 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              throw "PowerShell folio-pdf did not propagate non-zero exit code"
+            }
+
+            # cmd.exe invocation via folio-pdf shim: version, help, exit codes
+            $cmdVersion = (& cmd.exe /c "folio-pdf --version").Trim()
+            if ($LASTEXITCODE -ne 0 -or $cmdVersion -ne "folio $version") {
+              throw "cmd.exe folio-pdf --version failed (exit=$LASTEXITCODE, out='$cmdVersion')"
+            }
+            $cmdHelp = (& cmd.exe /c "folio-pdf --help" | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $cmdHelp -notmatch 'Usage: folio-pdf <COMMAND>') {
+              throw "cmd.exe folio-pdf --help did not show Usage: folio-pdf <COMMAND>"
+            }
+            & cmd.exe /c "folio-pdf inspect nonexistent-smoke-file.pdf" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              throw "cmd.exe folio-pdf did not propagate non-zero exit code"
+            }
+
+            & folio-pdf convert fixtures\en-figures.pdf --vault $vault
+            if ($LASTEXITCODE -ne 0) { throw "folio-pdf convert failed ($LASTEXITCODE)" }
 
             $notes = @(Get-ChildItem -Path (Join-Path $vault "Articles") -Filter "*.md" -File)
             $pngs = @(Get-ChildItem -Path (Join-Path $vault "Articles\assets") -Filter "*.png" -File -Recurse)
