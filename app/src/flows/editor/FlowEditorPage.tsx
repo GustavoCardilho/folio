@@ -398,6 +398,14 @@ function Editor({ draft, catalogue }: { draft: Draft; catalogue: graph.Catalogue
     wasInspecting.current = inspecting;
   }, [inspecting, singleId]);
 
+  // The question opens under its step: both have to be on screen.
+  const askingId = [...waitingHere.keys()][0];
+  useEffect(() => {
+    if (!askingId) return;
+    const timer = window.setTimeout(() => canvas.current?.reveal(askingId, { width: 288, height: 340 }), 120);
+    return () => window.clearTimeout(timer);
+  }, [askingId]);
+
   const paletteOpen = !list && !run && (palette ?? width >= ROOMY);
   const isReview = flow.createdBy === "chat" && !flow.enabled && history.length === 0 && !run;
   const adds = adding ? graph.stepsThatFit(catalogue, flow, adding.from, adding.output, adding.before) : [];

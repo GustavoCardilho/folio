@@ -25,9 +25,23 @@ const RING: Partial<Record<StepStatus, string>> = {
   cancelled: "opacity-55",
 };
 
-export function StepStatusMark({ status, progress }: { status: StepStatus; progress?: { done: number; total: number } }) {
-  const base = "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] leading-4 font-medium";
-  const label = STEP_STATUS_WORDS[status];
+/** `compact`: only the icon, for cards, where the border already has the color. */
+export function StepStatusMark({
+  status,
+  progress,
+  compact,
+}: {
+  status: StepStatus;
+  progress?: { done: number; total: number };
+  compact?: boolean;
+}) {
+  const base = cn(
+    "inline-flex shrink-0 items-center gap-1 rounded-full py-0.5 text-[11px] leading-4 font-medium",
+    compact && status !== "running" ? "px-1" : "px-1.5",
+    compact && "h-5",
+  );
+  const words = STEP_STATUS_WORDS[status];
+  const label = compact ? <span className="sr-only">{words}</span> : words;
   switch (status) {
     case "running":
       return (
@@ -56,7 +70,7 @@ export function StepStatusMark({ status, progress }: { status: StepStatus; progr
       return (
         <span className={cn(base, "bg-warning/20 text-foreground")}>
           <Icon className="size-3" aria-hidden="true" />
-          Sua vez
+          {compact ? label : "Sua vez"}
         </span>
       );
     }
@@ -149,7 +163,7 @@ export const StepNode = memo(function StepNode({ id, selected }: NodeProps<StepR
         <div className="min-w-0 flex-1">
           <div className="flex items-start gap-1.5">
             <span className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold">{title}</span>
-            {status ? <StepStatusMark status={status} progress={run?.progress[id]} /> : null}
+            {status ? <StepStatusMark compact status={status} progress={run?.progress[id]} /> : null}
             {wrong.length > 0 ? (
               <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             ) : null}
@@ -186,9 +200,10 @@ export const StepNode = memo(function StepNode({ id, selected }: NodeProps<StepR
           top={ports.length > 1 ? `${NODE_HEAD_HEIGHT + PORT_HEIGHT * (i + 0.5)}px` : "50%"}
         />
       ))}
-      {asks ? (
+      {asks && !selected ? (
         <NodeToolbar isVisible position={Position.Bottom} offset={12} className="nodrag nopan nowheel">
-          <div className="w-72 rounded-xl border border-warning/60 bg-popover p-3.5 text-popover-foreground shadow-lg">
+          {/* Answering here is not choosing the step, which would move the form. */}
+          <div onClick={(e) => e.stopPropagation()} className="w-72 rounded-xl border border-warning/60 bg-popover p-3.5 text-popover-foreground shadow-lg">
             <PauseForm request={asks.request} />
           </div>
         </NodeToolbar>

@@ -247,13 +247,13 @@ function ManySettings({ ids }: { ids: string[] }) {
 
 /** The column at the right: the chosen step, or the flow when there is none. */
 export function Inspector({ flowProblems, children }: { flowProblems: string[]; children?: ReactNode }) {
-  const { flow, catalogue, selected, select, stepTitle: titleOf } = useEditor();
+  const { flow, catalogue, selected, select, run, stepTitle: titleOf } = useEditor();
   const ids = [...selected].filter((id) => flow.nodes.some((n) => n.id === id));
   const node = ids.length === 1 ? flow.nodes.find((n) => n.id === ids[0]) : undefined;
   const spec = node && catalogue.get(node.kind);
   const Icon = node ? stepIcon(node.kind) : null;
   return (
-    <aside aria-label={node ? `Ajustes de ${stepTitle(node)}` : "Ajustes do fluxo"} className="flex h-full w-80 shrink-0 flex-col border-l bg-background">
+    <aside aria-label={node ? `Ajustes de ${stepTitle(node)}` : run ? "Esta rodada" : "Ajustes do fluxo"} className="flex h-full w-80 shrink-0 flex-col border-l bg-background">
       <div className={cn("flex items-start gap-2.5 border-b px-4 py-3", groupHue(spec?.group))}>
         {Icon ? (
           <span className="flow-tint grid size-8 shrink-0 place-items-center rounded-lg">
@@ -262,7 +262,7 @@ export function Inspector({ flowProblems, children }: { flowProblems: string[]; 
         ) : null}
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">
-            {node ? stepTitle(node) : ids.length > 1 ? `${ids.length} passos escolhidos` : "Este fluxo"}
+            {node ? stepTitle(node) : ids.length > 1 ? `${ids.length} passos escolhidos` : run ? "Esta rodada" : "Este fluxo"}
           </h2>
           {node ? (
             <p className="text-xs text-pretty text-muted-foreground">

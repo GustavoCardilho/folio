@@ -51,8 +51,8 @@ export interface CanvasHandle {
   placeAt: (x: number, y: number) => Position | null;
   center: () => Position;
   fit: () => void;
-  /** Bring a step into view when it is outside, without changing the zoom. */
-  reveal: (id: string) => void;
+  /** Bring a step, and `room` under it, into view without changing the zoom. */
+  reveal: (id: string, room?: { width: number; height: number }) => void;
 }
 
 function ZoomBar({ onFit }: { onFit: () => void }) {
@@ -171,16 +171,17 @@ function Inner({ ref, showMap }: { ref?: Ref<CanvasHandle>; showMap: boolean }) 
       return { x: middle.x - NODE_WIDTH / 2, y: middle.y - 46 };
     },
     fit: () => fit(),
-    reveal: (id) => {
+    reveal: (id, room = { width: 0, height: 0 }) => {
       const node = flow.nodes.find((n) => n.id === id);
       const at = box.current;
       if (!node || !at) return;
       const { x, y, zoom } = api.getViewport();
       const margin = 32;
-      const left = node.position.x * zoom + x;
+      const middle = (node.position.x + NODE_WIDTH / 2) * zoom + x;
+      const left = Math.min(node.position.x * zoom + x, middle - room.width / 2);
       const top = node.position.y * zoom + y;
-      const right = left + (NODE_WIDTH + 30) * zoom;
-      const bottom = top + nodeHeight(catalogue, node) * zoom;
+      const right = Math.max((node.position.x + NODE_WIDTH + 30) * zoom + x, middle + room.width / 2);
+      const bottom = top + nodeHeight(catalogue, node) * zoom + room.height;
       const push = (start: number, end: number, size: number) =>
         end > size - margin ? size - margin - end : start < margin ? margin - start : 0;
       const dx = push(left, right, at.clientWidth);
