@@ -519,6 +519,31 @@ impl FlowStore {
 
     /// The last runs of a flow, oldest first.
     pub fn runs(&self, id: &str) -> Result<Vec<StoredRun>, FlowError> {
+        match self.read_runs(id) {
+            Err(err) if is_damage(&err) => {
+                let path = self.runs_path(id)?;
+                let _lock = StoreLock::acquire(&path)?;
+                self.read_or_restart_runs(id)
+            }
+            read => read,
+        }
+    }
+
+    /// The history, or an empty one after setting a damaged file aside, so that
+    /// new runs are kept. Only with the lock: the file may just have been replaced.
+    fn read_or_restart_runs(&self, id: &str) -> Result<Vec<StoredRun>, FlowError> {
+        match self.read_runs(id) {
+            Err(err) if is_damage(&err) => {
+                let path = self.runs_path(id)?;
+                let aside = path.with_extension(format!("damaged-{}-{}.json", now_epoch_ms(), generate_id()));
+                rename_replace(&path, &aside)?;
+                Ok(Vec::new())
+            }
+            read => read,
+        }
+    }
+
+    fn read_runs(&self, id: &str) -> Result<Vec<StoredRun>, FlowError> {
         let Some(file) = read_json::<RunsFile>(&self.runs_path(id)?)? else {
             return Ok(Vec::new());
         };
@@ -529,7 +554,7 @@ impl FlowStore {
     fn update_runs<R>(&self, id: &str, change: impl FnOnce(&mut Vec<StoredRun>) -> R) -> Result<R, FlowError> {
         let path = self.runs_path(id)?;
         let _lock = StoreLock::acquire(&path)?;
-        let mut runs = self.runs(id)?;
+        let mut runs = self.read_or_restart_runs(id)?;
         let out = change(&mut runs);
         write_json(&path, &RunsFile { version: STORE_VERSION, runs })?;
         Ok(out)
@@ -609,6 +634,15 @@ fn slim(run: &mut StoredRun) {
     }
 }
 
+/// Whether a file was read but makes no sense.
+fn is_damage(err: &FlowError) -> bool {
+    match err {
+        FlowError::Parse(_) => true,
+        FlowError::Io(err) => err.kind() == io::ErrorKind::InvalidData,
+        _ => false,
+    }
+}
+
 fn check_version(version: u32) -> Result<(), FlowError> {
     if version == STORE_VERSION {
         Ok(())
@@ -659,24 +693,25 @@ fn write_json(path: &Path, payload: &impl Serialize) -> Result<(), FlowError> {
     Ok(())
 }
 
+/// On Windows, a file that another program has open (an antivirus, a backup)
+/// cannot be replaced until it is let go, so it is worth waiting for.
 fn rename_replace(src: &Path, dst: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        for attempt in 0..8 {
-            match fs::rename(src, dst) {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt < 7 => {
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-                Err(e) => return Err(e),
+    // Less than others wait for the lock held meanwhile.
+    let deadline = Instant::now() + LOCK_TIMEOUT / 2;
+    loop {
+        match fs::rename(src, dst) {
+            Err(err) if is_in_use(&err, cfg!(windows)) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
             }
+            done => return done,
         }
-        fs::rename(src, dst)
     }
-    #[cfg(not(windows))]
-    {
-        fs::rename(src, dst)
-    }
+}
+
+fn is_in_use(err: &io::Error, windows: bool) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    windows && matches!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
 }
 
 /// Exclusive sibling lock file (`<store>.lock`) released on drop.
@@ -940,5 +975,14 @@ mod tests {
 
         store.create(parse_flow(FLOW).unwrap(), Editor::User).unwrap();
         assert!(!lock.exists());
+    }
+
+    #[test]
+    fn only_windows_waits_for_a_file_in_use() {
+        for (code, waits) in [(5, true), (32, true), (2, false), (112, false)] {
+            let err = io::Error::from_raw_os_error(code);
+            assert_eq!(is_in_use(&err, true), waits, "{code}");
+            assert!(!is_in_use(&err, false), "{code}");
+        }
     }
 }
