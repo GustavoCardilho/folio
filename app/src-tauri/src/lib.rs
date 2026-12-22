@@ -25,8 +25,10 @@ use crate::converter::{
 use crate::merger::{MergeError, MergeReport, Merger, PdfSummary, MERGE_PROGRESS_EVENT};
 use crate::notes::{NoteDocument, NoteError, NoteSummary};
 use crate::pdf_tools::{
-    PdfToolError, PdfTools, PlannedPartDto, ProtectPdfRequest, SecurityReportDto, SplitPdfRequest,
-    SplitPlanRequest, SplitReportDto, UnlockPdfRequest, SPLIT_PROGRESS_EVENT,
+    EditReportDto, NumberPagesPdfRequest, OrganizePdfRequest, PdfInfoDto, PdfToolError, PdfTools,
+    PlannedPartDto, ProtectPdfRequest, RotatePdfRequest, SecurityReportDto, SplitPdfRequest,
+    SplitPlanRequest, SplitReportDto, StampInput, UnlockPdfRequest, WatermarkPdfRequest,
+    EDIT_PROGRESS_EVENT, SPLIT_PROGRESS_EVENT,
 };
 use crate::pdf_view::{PageSearchHitsDto, PdfViewInfo, PdfViewStore, TextLineDto};
 
@@ -192,6 +194,13 @@ async fn inspect_pdf(path: String, password: Option<String>) -> Result<PdfSummar
 }
 
 #[tauri::command]
+async fn pdf_info(path: String, password: Option<String>) -> Result<PdfInfoDto, PdfToolError> {
+    off_thread(move || pdf_tools::pdf_info(path, password))
+        .await
+        .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
 async fn plan_split_pdf(request: SplitPlanRequest) -> Result<Vec<PlannedPartDto>, PdfToolError> {
     off_thread(move || pdf_tools::plan_split(request))
         .await
@@ -244,6 +253,74 @@ async fn unlock_pdf(
 }
 
 #[tauri::command]
+async fn rotate_pdf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: RotatePdfRequest,
+) -> Result<EditReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_rotate(request, &live, |progress| {
+            let _ = app.emit(EDIT_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn organize_pdf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: OrganizePdfRequest,
+) -> Result<EditReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_organize(request, &live, |progress| {
+            let _ = app.emit(EDIT_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn watermark_pdf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: WatermarkPdfRequest,
+) -> Result<EditReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_watermark(request, &live, |progress| {
+            let _ = app.emit(EDIT_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
+async fn number_pages_pdf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: NumberPagesPdfRequest,
+) -> Result<EditReportDto, PdfToolError> {
+    let job = state.pdf_tools.start()?;
+    off_thread(move || {
+        let live = pdf_tools::app_live_writer();
+        job.run_number_pages(request, &live, |progress| {
+            let _ = app.emit(EDIT_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(PdfToolError::internal)?
+}
+
+#[tauri::command]
 fn cancel_pdf_tool(state: State<'_, AppState>) {
     state.pdf_tools.cancel();
 }
@@ -274,6 +351,21 @@ async fn pdf_view_render(
 ) -> Result<tauri::ipc::Response, PdfToolError> {
     let store = state.pdf_views.clone();
     off_thread(move || store.render(&id, page, scale))
+        .await
+        .map_err(PdfToolError::internal)?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn pdf_view_preview(
+    state: State<'_, AppState>,
+    id: String,
+    page: u32,
+    scale: f32,
+    stamp: StampInput,
+) -> Result<tauri::ipc::Response, PdfToolError> {
+    let store = state.pdf_views.clone();
+    off_thread(move || store.preview(&id, page, scale, &stamp))
         .await
         .map_err(PdfToolError::internal)?
         .map(tauri::ipc::Response::new)
@@ -416,14 +508,20 @@ pub fn run() {
             merge_pdfs,
             cancel_merge,
             inspect_pdf,
+            pdf_info,
             plan_split_pdf,
             split_pdf,
             protect_pdf,
             unlock_pdf,
+            rotate_pdf,
+            organize_pdf,
+            watermark_pdf,
+            number_pages_pdf,
             cancel_pdf_tool,
             pdf_view_open,
             pdf_view_close,
             pdf_view_render,
+            pdf_view_preview,
             pdf_view_text,
             pdf_view_search,
             pdf_view_check_changed,

@@ -14,7 +14,7 @@ use folio_cli::live::generate_id;
 use folio_pdf::{OutlineItem, PageSearchHits, PageSize, PdfView, Rect, SearchHit, TextLine};
 use serde::Serialize;
 
-use crate::pdf_tools::PdfToolError;
+use crate::pdf_tools::{build_stamp, PdfToolError, StampInput};
 
 /// Safety cap on simultaneously open viewer handles so leaked callers cannot
 /// exhaust memory.
@@ -224,6 +224,21 @@ impl PdfViewStore {
         Ok(view.render(page, scale)?)
     }
 
+    /// Renders 1-based `page` at `scale` with a live watermark or page-number
+    /// stamp applied, returning raw PNG bytes (binary IPC payload).
+    pub fn preview(
+        &self,
+        id: &str,
+        page: u32,
+        scale: f32,
+        stamp: &StampInput,
+    ) -> Result<Vec<u8>, PdfToolError> {
+        let open = self.get(id)?;
+        let view = open.view.lock().unwrap_or_else(PoisonError::into_inner);
+        let built = build_stamp(stamp, view.page_count())?;
+        Ok(folio_pdf::preview(&view, page, scale, &built)?)
+    }
+
     /// Extracts reading-order text lines and CropBox-relative bounding boxes.
     pub fn text(&self, id: &str, page: u32) -> Result<Vec<TextLineDto>, PdfToolError> {
         let open = self.get(id)?;
@@ -349,5 +364,145 @@ mod tests {
 
         assert!(store.close(&opened.id));
         assert_eq!(store.check_changed(&opened.id).unwrap_err().code, "not_found");
+    }
+
+    #[test]
+    fn search_highlights_sit_inside_text_line_boxes_including_rotated_pages() {
+        use crate::pdf_tools::{
+            LayerInput, NumberPositionInput, NumberingInput, WatermarkContentInput,
+            WatermarkInput, WatermarkPositionInput,
+        };
+        use folio_pdf::Turn;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fixture();
+        let rot90 = dir.path().join("rot90.pdf");
+        let rot180 = dir.path().join("rot180.pdf");
+        let rot270 = dir.path().join("rot270.pdf");
+        let cancel = AtomicBool::new(false);
+
+        for (turn, out) in [
+            (Turn::Right, &rot90),
+            (Turn::Half, &rot180),
+            (Turn::Left, &rot270),
+        ] {
+            folio_pdf::rotate(&base, None, None, turn, out, false, |_| {}, &cancel).unwrap();
+        }
+
+        let store = PdfViewStore::default();
+        for (label, path) in [
+            ("0deg", &base),
+            ("90deg", &rot90),
+            ("180deg", &rot180),
+            ("270deg", &rot270),
+        ] {
+            let info = store.open(path.to_string_lossy().into_owned(), None).unwrap();
+            let page_size = info.pages[0];
+            let lines = store.text(&info.id, 1).unwrap();
+            assert!(!lines.is_empty(), "{label}: expected extracted text lines");
+
+            let candidate_words: Vec<String> = lines
+                .iter()
+                .flat_map(|line| line.text.split_whitespace())
+                .filter(|w| w.chars().count() >= 5 && w.chars().all(|c| c.is_alphabetic()))
+                .take(4)
+                .map(ToOwned::to_owned)
+                .collect();
+            assert!(!candidate_words.is_empty(), "{label}: expected searchable words");
+
+            for word in candidate_words {
+                let page_hits = store.search(&info.id, &word).unwrap();
+                let first_page_hits = page_hits
+                    .iter()
+                    .find(|p| p.page == 1)
+                    .unwrap_or_else(|| panic!("{label}: word '{word}' not found on page 1"));
+                assert!(!first_page_hits.hits.is_empty());
+
+                let tol = 3.0_f32;
+                for hit in &first_page_hits.hits {
+                    for b in &hit.boxes {
+                        assert!(
+                            b.x0 >= -tol
+                                && b.y0 >= -tol
+                                && b.x1 <= page_size.width + tol
+                                && b.y1 <= page_size.height + tol,
+                            "{label}: hit box {b:?} outside page bounds {page_size:?} for '{word}'"
+                        );
+                        // Every search highlight box must sit squarely on a matching text line box.
+                        let matches_line = lines.iter().any(|line| {
+                            line.text.to_lowercase().contains(&word.to_lowercase())
+                                && b.x0 >= line.bbox.x0 - tol
+                                && b.y0 >= line.bbox.y0 - tol
+                                && b.x1 <= line.bbox.x1 + tol
+                                && b.y1 <= line.bbox.y1 + tol
+                        });
+                        assert!(
+                            matches_line,
+                            "{label}: search box {b:?} for '{word}' did not align with any matching TextLine bbox"
+                        );
+                    }
+                }
+            }
+
+            // Also verify live stamp preview renders PNG and surfaces UnsupportedText cleanly.
+            let wm_png = store
+                .preview(
+                    &info.id,
+                    1,
+                    1.0,
+                    &StampInput::Watermark(WatermarkInput {
+                        content: WatermarkContentInput::Text { text: "CONFIDENCIAL".into() },
+                        opacity: 0.25,
+                        angle: 45.0,
+                        size: 42.0,
+                        color: "#d74a21".into(),
+                        position: WatermarkPositionInput::Center,
+                        layer: LayerInput::Over,
+                        pages: None,
+                    }),
+                )
+                .unwrap();
+            assert!(wm_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+            let num_png = store
+                .preview(
+                    &info.id,
+                    1,
+                    1.0,
+                    &StampInput::Numbering(NumberingInput {
+                        position: NumberPositionInput::BottomRight,
+                        template: "{n} de {total}".into(),
+                        start_number: 1,
+                        pages: None,
+                        size: 10.0,
+                        margin: 24.0,
+                        color: "#2f2b25".into(),
+                    }),
+                )
+                .unwrap();
+            assert!(num_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+            let unsupported = store
+                .preview(
+                    &info.id,
+                    1,
+                    1.0,
+                    &StampInput::Watermark(WatermarkInput {
+                        content: WatermarkContentInput::Text { text: "Teste 漢字".into() },
+                        opacity: 0.25,
+                        angle: 0.0,
+                        size: 36.0,
+                        color: "#666666".into(),
+                        position: WatermarkPositionInput::Center,
+                        layer: LayerInput::Over,
+                        pages: None,
+                    }),
+                )
+                .unwrap_err();
+            assert_eq!(unsupported.code, "unsupported_text");
+            assert!(unsupported.detail.as_deref().unwrap_or("").contains('漢'));
+
+            store.close(&info.id);
+        }
     }
 }
