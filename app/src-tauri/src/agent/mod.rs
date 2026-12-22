@@ -48,6 +48,8 @@ pub struct AutomationRunRequest {
 pub struct AgentRunResult {
     pub text: String,
     pub session_id: Option<String>,
+    /// A refused tool ended the run without an answer.
+    pub denied: bool,
     pub error_code: Option<AgentErrorCode>,
     pub error_detail: Option<String>,
 }
@@ -76,6 +78,9 @@ struct ActiveTurn {
     cancel: Arc<TurnCancel>,
 }
 
+/// The app keeps one, shared by chats and automations, so that an agent found
+/// to ignore its limits in one is not run by the other.
+///
 /// Coordinates agent discovery, workspace preparation, active turns, and
 /// graceful shutdown on app exit.
 pub struct AgentManager {
@@ -407,6 +412,7 @@ impl AgentManager {
         Ok(AgentRunResult {
             text: outcome.text,
             session_id: outcome.session_id,
+            denied: outcome.denied,
             error_code: None,
             error_detail: None,
         })
@@ -460,22 +466,6 @@ fn remove_active(active: &Mutex<HashMap<String, ActiveTurn>>, chat_id: &str, tur
             map.remove(chat_id);
         }
     }
-}
-
-/// Standalone helper for automations: runs an automation trigger to
-/// completion (`FOLIO_ORIGIN=automation`, 10-minute default timeout) and
-/// returns final text, session id, or structured error with code.
-pub async fn run_automation(
-    request: AutomationRunRequest,
-    cancel: Option<Arc<TurnCancel>>,
-) -> Result<AgentRunResult, AgentRunError> {
-    AgentManager::new().run_automation(request, cancel).await
-}
-
-/// Standalone helper for automations: runs a prompt to completion using a fresh
-/// `AgentManager` and returns the final response text.
-pub async fn run_prompt_to_completion(request: AgentSendRequest) -> Result<String, AgentRunError> {
-    AgentManager::new().run_to_completion(request).await
 }
 
 #[cfg(test)]
@@ -539,7 +529,8 @@ printf '%s\n' '{"type":"turn.completed"}'
             if matches!(
                 ev.kind,
                 AgentEventKind::Done {
-                    session_id: Some(ref sid)
+                    session_id: Some(ref sid),
+                    ..
                 } if sid == "auto-1"
             ) {
                 saw_done = true;
@@ -726,7 +717,15 @@ for raw in sys.stdin:
             model: None,
         };
 
-        let first = manager.run_prompt(req.clone()).await.unwrap_err();
+        let automation = AutomationRunRequest {
+            run_id: "rule".into(),
+            agent: AgentId::Agy,
+            instruction: "oi".into(),
+            context: TriggerContext::default(),
+            model: None,
+            timeout: None,
+        };
+        let first = manager.run_automation(automation, None).await.unwrap_err();
         assert!(first.detail.contains("run_command"), "{}", first.detail);
         assert!(manager.run_prompt(req.clone()).await.is_err());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

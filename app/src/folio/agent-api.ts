@@ -65,7 +65,8 @@ export type AgentErrorCode =
 export type AgentEvent = { chatId: string; turn: number } & (
   | { type: "text"; delta: string }
   | { type: "tool"; id: string; label: string; status: ToolStatus }
-  | { type: "done"; sessionId: string | null }
+  /** `denied`: a refused action ended the turn without an answer after it. */
+  | { type: "done"; sessionId: string | null; denied: boolean }
   | { type: "error"; code: AgentErrorCode; detail: string }
 );
 
