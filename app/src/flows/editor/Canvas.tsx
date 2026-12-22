@@ -2,7 +2,6 @@ import "@xyflow/react/dist/base.css";
 
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
-  applyNodeChanges,
   Background,
   BackgroundVariant,
   MiniMap,
@@ -12,8 +11,8 @@ import {
   useReactFlow,
   useViewport,
   type AriaLabelConfig,
-  type EdgeChange,
-  type NodeChange,
+  type EdgeChangeset,
+  type NodeChangeset,
 } from "@xyflow/react";
 import { Maximize, Minus, Plus } from "lucide-react";
 import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
@@ -125,9 +124,9 @@ function Inner({ ref, showMap }: { ref?: Ref<CanvasHandle>; showMap: boolean }) 
   );
 
   const onNodesChange = useCallback(
-    (changes: NodeChange<StepRfNode>[]) => {
-      setNodes((old) => applyNodeChanges(changes.filter((c) => c.type === "position" || c.type === "dimensions"), old));
-      const picks = changes.filter((c) => c.type === "select");
+    (changes: NodeChangeset<StepRfNode>) => {
+      setNodes((old) => changes.applyTo(old));
+      const picks = changes.getByType("select");
       if (picks.length > 0) {
         const next = new Set(selected);
         for (const pick of picks) {
@@ -137,16 +136,17 @@ function Inner({ ref, showMap }: { ref?: Ref<CanvasHandle>; showMap: boolean }) 
         select(next);
       }
       // Arrow keys move without dragging; drags are kept when they end.
-      const steps = changes.flatMap((c) => (c.type === "position" && c.position && !c.dragging ? [[c.id, c.position] as const] : []));
+      const steps = changes
+        .getByType("position")
+        .flatMap((c) => (c.position && !c.dragging ? [[c.id, c.position] as const] : []));
       if (steps.length > 0 && !locked) edit((f) => moveSteps(f, new Map(steps)), "move");
     },
     [edit, locked, select, selected],
   );
 
   const onEdgesChange = useCallback(
-    (changes: EdgeChange<StepRfEdge>[]) => {
-      for (const change of changes) {
-        if (change.type !== "select") continue;
+    (changes: EdgeChangeset<StepRfEdge>) => {
+      for (const change of changes.getByType("select")) {
         if (change.selected) selectEdge(change.id);
         else if (change.id === selectedEdge) selectEdge(null);
       }
