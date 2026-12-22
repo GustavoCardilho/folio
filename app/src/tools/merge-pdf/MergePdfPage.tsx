@@ -36,7 +36,7 @@ export function MergePdfPage() {
   }, [isMerging]);
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-6 pt-14 pb-24 sm:gap-8 sm:px-10 sm:pt-16 sm:pb-28">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 pt-12 pb-20 sm:gap-6 sm:px-10 sm:pt-14 sm:pb-24">
       <header className="flex flex-col gap-3">
         <AnimateIcon animateOnHover asChild>
           <span className="grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary">

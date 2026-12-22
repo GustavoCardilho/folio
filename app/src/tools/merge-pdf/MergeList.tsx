@@ -203,7 +203,6 @@ const MergeListRow = memo(function MergeListRow({
         className={cn(
           "grid size-7 shrink-0 touch-none place-items-center rounded-md text-muted-foreground transition-colors outline-none",
           "focus-visible:bg-primary/12 focus-visible:text-primary focus-visible:ring-2 focus-visible:ring-ring/60",
-          "focus:bg-primary/10 focus:text-primary focus:ring-2 focus:ring-ring/50",
           locked
             ? "cursor-not-allowed opacity-40"
             : "cursor-grab hover:bg-muted hover:text-foreground active:cursor-grabbing",
@@ -299,7 +298,7 @@ const MergeListRow = memo(function MergeListRow({
           <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
             {pagesText && <span>{pagesText}</span>}
             {pagesText && bytesText && <span aria-hidden>·</span>}
-            {bytesText && <span className="min-w-14 text-right">{bytesText}</span>}
+            {bytesText && <span className="min-w-16 text-right">{bytesText}</span>}
           </div>
         )}
       </div>
@@ -313,7 +312,7 @@ const MergeListRow = memo(function MergeListRow({
           data-row-control="up"
           disabled={!canMoveUp}
           aria-label={copy.aria.moveUp(row.fileName)}
-          className="text-muted-foreground hover:text-foreground focus:ring-2 focus:ring-ring/50"
+          className="text-muted-foreground hover:text-foreground"
           onClick={() => onMoveButton(row, index, -1, "up")}
         >
           <ChevronUp className="size-4" />
@@ -325,7 +324,7 @@ const MergeListRow = memo(function MergeListRow({
           data-row-control="down"
           disabled={!canMoveDown}
           aria-label={copy.aria.moveDown(row.fileName)}
-          className="text-muted-foreground hover:text-foreground focus:ring-2 focus:ring-ring/50"
+          className="text-muted-foreground hover:text-foreground"
           onClick={() => onMoveButton(row, index, 1, "down")}
         >
           <ChevronDown className="size-4" />
@@ -824,9 +823,9 @@ export function MergeList() {
               </div>
               <Button
                 type="button"
-                variant="destructive"
+                variant="outline"
                 size="sm"
-                className="h-7 text-xs"
+                className="h-7 border-destructive/30 bg-background/90 text-xs text-destructive hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:border-destructive/40 dark:bg-background/60"
                 onClick={handleRemoveProblems}
               >
                 <Trash2 className="size-3.5" />
@@ -841,7 +840,7 @@ export function MergeList() {
           ref={scrollRef}
           data-testid="merge-list-scroll"
           aria-busy={isMerging}
-          className="max-h-[min(52vh,460px)] overflow-y-auto overscroll-contain rounded-xl pr-1"
+          className="max-h-[min(42vh,340px)] overflow-y-auto overscroll-contain rounded-xl pr-1"
         >
           <div
             role="list"
