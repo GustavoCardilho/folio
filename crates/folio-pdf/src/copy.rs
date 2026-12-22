@@ -124,7 +124,7 @@ fn byte_string(doc: &PdfDocument, bytes: &[u8]) -> Result<PdfObject, Error> {
 }
 
 /// A signature's value, as opposed to the value of any other field.
-fn is_signature(value: &PdfObject) -> Result<bool, Error> {
+pub(crate) fn is_signature(value: &PdfObject) -> Result<bool, Error> {
     Ok(value.is_dict()?
         && (get(value, "ByteRange")?.is_some()
             || has_type(value, "Sig")?
@@ -138,6 +138,12 @@ pub(crate) struct Copier<'a> {
     /// Object number in the source -> in the result.
     copied: HashMap<i32, i32>,
     queue: VecDeque<(i32, i32)>,
+    /// 0-based page indices in the source, in output page order.
+    source_pages: Vec<i32>,
+    /// 0-based page index in the source -> object number of its first copy.
+    src_page_to_dst: HashMap<i32, i32>,
+    /// Object numbers of included pages in the source.
+    included_page_objs: HashSet<i32>,
     /// Object numbers of the copied pages, in page order.
     pub pages: Vec<i32>,
     /// Named destinations of the source, loaded when the first link needs them.
@@ -157,18 +163,34 @@ impl<'a> Copier<'a> {
         dst: &'a mut PdfDocument,
         cancel: &'a AtomicBool,
     ) -> Step<Self> {
+        let count = i32::try_from(page_count).map_err(Error::from)?;
+        let indices: Vec<i32> = (0..count).collect();
+        Self::new_pages(src, &indices, dst, cancel)
+    }
+
+    /// Registers a selected list of 0-based source page indices in output order.
+    pub fn new_pages(
+        src: &'a PdfDocument,
+        page_indices: &[i32],
+        dst: &'a mut PdfDocument,
+        cancel: &'a AtomicBool,
+    ) -> Step<Self> {
         let mut copied = HashMap::new();
-        let mut pages = Vec::with_capacity(page_count as usize);
-        for index in 0..i32::try_from(page_count).map_err(Error::from)? {
+        let mut src_page_to_dst = HashMap::new();
+        let mut included_page_objs = HashSet::new();
+        let mut pages = Vec::with_capacity(page_indices.len());
+        for &index in page_indices {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Stop::Cancelled);
             }
             let page = retry(|| src.find_page(index))?;
             let copy = dst.create_object()?.as_indirect()?;
             pages.push(copy);
+            src_page_to_dst.entry(index).or_insert(copy);
             if let Some(num) = number(&page)? {
                 // A page listed twice gets two copies; links go to the first.
                 copied.entry(num).or_insert(copy);
+                included_page_objs.insert(num);
             }
         }
         Ok(Self {
@@ -177,6 +199,9 @@ impl<'a> Copier<'a> {
             cancel,
             copied,
             queue: VecDeque::new(),
+            source_pages: page_indices.to_vec(),
+            src_page_to_dst,
+            included_page_objs,
             pages,
             dests: None,
             fonts: HashMap::new(),
@@ -184,11 +209,64 @@ impl<'a> Copier<'a> {
         })
     }
 
+    pub fn source_pages(&self) -> &[i32] {
+        &self.source_pages
+    }
+
+    pub fn is_included_page_obj(&self, num: i32) -> bool {
+        self.included_page_objs.contains(&num)
+    }
+
+    /// Reserves a destination object number for `src_num` without queuing it
+    /// for automatic copying, so the caller can write a filtered replacement.
+    pub fn reserve(&mut self, src_num: i32) -> Result<i32, Error> {
+        if let Some(&copy) = self.copied.get(&src_num) {
+            return Ok(copy);
+        }
+        let copy = self.dst.create_object()?.as_indirect()?;
+        self.copied.insert(src_num, copy);
+        Ok(copy)
+    }
+
+    /// Whether `dest` targets one of the pages included in this copier.
+    pub fn dest_in_part(&mut self, dest: &PdfObject) -> Result<bool, Error> {
+        let name = if dest.is_name()? {
+            Some(dest.as_name()?)
+        } else if dest.is_string()? {
+            Some(dest.as_bytes()?)
+        } else {
+            None
+        };
+        let named = match name {
+            Some(name) => self.named_dest(&name)?,
+            None => None,
+        };
+        let explicit = match &named {
+            Some(array) => array.as_ref(),
+            None if dest.is_array()? => dest,
+            None => return Ok(false),
+        };
+        let Some(first) = items(explicit)?.into_iter().next() else {
+            return Ok(false);
+        };
+        if first.is_int()? && !first.is_indirect()? {
+            return Ok(self.src_page_to_dst.contains_key(&first.as_int()?));
+        }
+        if let Some(num) = number(&first)? {
+            let Some(resolved) = self.follow_aliases(num)? else {
+                return Ok(false);
+            };
+            return Ok(self.included_page_objs.contains(&resolved));
+        }
+        Ok(false)
+    }
+
     pub fn copy_pages(&mut self) -> Step<()> {
         let mut shared_resources = HashMap::new();
         for index in 0..self.pages.len() {
             self.check_cancelled()?;
-            let page = retry(|| self.src.find_page(index as i32))?;
+            let src_index = self.source_pages[index];
+            let page = retry(|| self.src.find_page(src_index))?;
             self.copy_page(&page, self.pages[index], &mut shared_resources)?;
             // One page at a time keeps the queue short.
             self.drain()?;
@@ -304,6 +382,22 @@ impl<'a> Copier<'a> {
         Ok(value)
     }
 
+    fn follow_aliases(&self, num: i32) -> Result<Option<i32>, Error> {
+        if num <= 0 {
+            return Ok(None);
+        }
+        let mut target = num;
+        for hops in 0.. {
+            let object = self.src.new_indirect(target, 0)?;
+            match lenient(|| object.resolve())? {
+                Some(next) if next.is_indirect()? && hops < MAX_ALIASES => target = next.as_indirect()?,
+                Some(next) if next.is_indirect()? => return Ok(None),
+                _ => break,
+            }
+        }
+        Ok(Some(target))
+    }
+
     fn reference(&mut self, num: i32) -> Result<PdfObject, Error> {
         if num <= 0 {
             return Ok(PdfObject::new_null());
@@ -312,15 +406,9 @@ impl<'a> Copier<'a> {
             return self.dst.new_indirect(copy, 0);
         }
         // An object cannot consist of a reference: use the one it leads to.
-        let mut target = num;
-        for hops in 0.. {
-            let object = self.src.new_indirect(target, 0)?;
-            match lenient(|| object.resolve())? {
-                Some(next) if next.is_indirect()? && hops < MAX_ALIASES => target = next.as_indirect()?,
-                Some(next) if next.is_indirect()? => return Ok(PdfObject::new_null()),
-                _ => break,
-            }
-        }
+        let Some(target) = self.follow_aliases(num)? else {
+            return Ok(PdfObject::new_null());
+        };
         if target != num {
             let copy = self.reference(target)?;
             self.copied.extend(number(&copy)?.map(|copy| (num, copy)));
@@ -393,7 +481,7 @@ impl<'a> Copier<'a> {
         for (index, item) in items(explicit)?.into_iter().enumerate() {
             let item = if index == 0 && item.is_int()? && !item.is_indirect()? {
                 // A page index, which only made sense in the source.
-                match usize::try_from(item.as_int()?).ok().and_then(|page| self.pages.get(page)) {
+                match self.src_page_to_dst.get(&item.as_int()?) {
                     Some(&page) => self.dst.new_indirect(page, 0)?,
                     None => PdfObject::new_null(),
                 }

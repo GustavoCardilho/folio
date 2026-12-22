@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::Error;
 
-use crate::copy::{get, get_dict, inherited, items, number, Copier, Step};
+use crate::copy::{get, get_dict, inherited, is_name, items, number, Copier, Step};
+
+/// Maximum outline nesting depth followed when filtering bookmarks.
+const MAX_OUTLINE_DEPTH: usize = 256;
 
 struct Node {
     num: i32,
@@ -67,6 +70,40 @@ impl Outline {
         Ok(())
     }
 
+    /// Copies only bookmarks that target pages included in `copier` (or
+    /// external actions), promoting surviving children of dropped bookmarks.
+    pub fn add_selected(&mut self, copier: &mut Copier) -> Step<()> {
+        let Some(root) = get_dict(&copier.src.catalog()?, "Outlines")? else { return Ok(()) };
+        let Some(first) = get_dict(&root, "First")? else { return Ok(()) };
+        let mut seen = HashSet::new();
+        let kept = filter_siblings(copier, first, &mut seen, 0)?;
+        self.insert_filtered(copier, 0, kept)
+    }
+
+    fn insert_filtered(
+        &mut self,
+        copier: &mut Copier,
+        parent: usize,
+        items: Vec<FilteredBookmark>,
+    ) -> Step<()> {
+        for bookmark in items {
+            let dict = copy_item(copier, &bookmark.item)?;
+            let index = self.add(copier.dst, parent, dict, bookmark.open)?;
+            self.insert_filtered(copier, index, bookmark.children)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the outline only when at least one bookmark survived; otherwise
+    /// removes the empty root object so `/Outlines` is omitted.
+    pub fn write_if_non_empty(self, doc: &mut PdfDocument) -> Result<(), Error> {
+        if self.nodes.len() > 1 {
+            self.write(doc)
+        } else {
+            doc.delete_object(self.nodes[0].num)
+        }
+    }
+
     /// Links the items to each other and to the catalog.
     pub fn write(mut self, doc: &PdfDocument) -> Result<(), Error> {
         let reference = |num: i32| doc.new_indirect(num, 0);
@@ -104,6 +141,103 @@ impl Outline {
         }
         doc.catalog()?.dict_put("Outlines", reference(self.nodes[0].num)?)
     }
+}
+
+enum BookmarkTarget {
+    InPart,
+    OutsidePart,
+    External,
+    Container,
+}
+
+struct FilteredBookmark {
+    item: PdfObject,
+    open: bool,
+    /// Whether this bookmark or any descendant targets a page inside the part.
+    targets_part: bool,
+    children: Vec<FilteredBookmark>,
+}
+
+fn classify_bookmark(copier: &mut Copier, item: &PdfObject) -> Result<BookmarkTarget, Error> {
+    if let Some(dest) = get(item, "Dest")? {
+        return Ok(if copier.dest_in_part(&dest)? {
+            BookmarkTarget::InPart
+        } else {
+            BookmarkTarget::OutsidePart
+        });
+    }
+    if let Some(action) = get_dict(item, "A")? {
+        let is_goto = get(&action, "S")?.map_or(Ok(false), |s| is_name(&s, "GoTo"))?;
+        if is_goto {
+            let in_part = match get(&action, "D")? {
+                Some(dest) => copier.dest_in_part(&dest)?,
+                None => false,
+            };
+            return Ok(if in_part { BookmarkTarget::InPart } else { BookmarkTarget::OutsidePart });
+        }
+        return Ok(BookmarkTarget::External);
+    }
+    Ok(BookmarkTarget::Container)
+}
+
+fn filter_siblings(
+    copier: &mut Copier,
+    first: PdfObject,
+    seen: &mut HashSet<i32>,
+    depth: usize,
+) -> Step<Vec<FilteredBookmark>> {
+    if depth >= MAX_OUTLINE_DEPTH {
+        return Ok(Vec::new());
+    }
+    let mut kept = Vec::new();
+    let mut next = Some(first);
+    while let Some(item) = next {
+        if number(&item)?.is_some_and(|num| !seen.insert(num)) {
+            break;
+        }
+        let target = classify_bookmark(copier, &item)?;
+        let open = get(&item, "Count")?.map_or(Ok(0), |count| count.as_int())? > 0;
+        let children = match get_dict(&item, "First")? {
+            Some(child) => filter_siblings(copier, child, seen, depth + 1)?,
+            None => Vec::new(),
+        };
+        let child_targets_part = children.iter().any(|c| c.targets_part);
+        match target {
+            BookmarkTarget::InPart => {
+                kept.push(FilteredBookmark {
+                    item: item.clone(),
+                    open,
+                    targets_part: true,
+                    children,
+                });
+            }
+            BookmarkTarget::External => {
+                kept.push(FilteredBookmark {
+                    item: item.clone(),
+                    open,
+                    targets_part: child_targets_part,
+                    children,
+                });
+            }
+            BookmarkTarget::OutsidePart => {
+                // Only promote descendants that actually target pages in this part;
+                // external links nested under an excluded section stay excluded.
+                kept.extend(children.into_iter().filter(|c| c.targets_part));
+            }
+            BookmarkTarget::Container => {
+                if !children.is_empty() {
+                    kept.push(FilteredBookmark {
+                        item: item.clone(),
+                        open,
+                        targets_part: child_targets_part,
+                        children,
+                    });
+                }
+            }
+        }
+        next = get_dict(&item, "Next")?;
+    }
+    Ok(kept)
 }
 
 fn copy_item(copier: &mut Copier, item: &PdfObject) -> Step<PdfObject> {
