@@ -242,7 +242,7 @@ pub(crate) fn style_from_name(clean_name: &str) -> FontStyle {
     let has_mono = contains_mono_not_monotype(&lower);
     let monospace = has_mono
         || lower.contains("courier")
-        || lower.contains("code")
+        || (lower.contains("code") && !lower.starts_with("code200")) // Code2000 has all of Unicode.
         || lower.contains("console")
         || lower.contains("consolas")
         || lower.contains("inconsolata")
@@ -341,6 +341,7 @@ mod tests {
         assert!(style_from_name("LiberationMono-Regular").monospace);
         assert!(style_from_name("FiraCode-Regular").monospace);
         assert!(style_from_name("CMTT10").monospace);
+        assert!(!style_from_name("Code2000").monospace);
         assert!(!style_from_name("MonotypeCorsiva").monospace);
         assert!(style_from_name("MonotypeMono").monospace);
     }

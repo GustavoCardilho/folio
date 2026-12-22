@@ -164,3 +164,19 @@ def test_paper_form_stays_a_figure(tmp_path: Path) -> None:
         field.rect = pymupdf.Rect(X0 + W + 2, Y0 + r * H + 2, X0 + 4 * W - 2, Y0 + (r + 1) * H - 2)
         page.add_widget(field)
     assert _count(doc, tmp_path) == 1
+
+
+def test_stripes_drawn_as_one_path_are_not_a_figure(tmp_path: Path) -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for rows, fill in (((0,), (0.1, 0.2, 0.5)), ((1, 2, 3, 4), (0.9, 0.9, 0.95))):
+        shape = page.new_shape()
+        for r in rows:
+            for c in range(4):
+                shape.draw_rect((X0 + c * W, Y0 + r * H, X0 + (c + 1) * W, Y0 + (r + 1) * H))
+        shape.finish(color=None, fill=fill)
+        shape.commit()
+    for r in range(5):
+        for c in range(4):
+            page.insert_text((X0 + c * W + 5, Y0 + r * H + 13.5), "12.5", fontsize=9)
+    assert _count(doc, tmp_path) == 0

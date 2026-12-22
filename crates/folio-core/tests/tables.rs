@@ -650,3 +650,200 @@ fn a_long_full_grid_takes_linear_time() {
     assert_eq!(tables(&raw)[0].len(), rows);
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+// --- Found by a second review ---------------------------------------------
+
+#[test]
+fn a_line_repeated_on_every_page_does_not_close_a_table() {
+    let xs = [90.0, 250.0, 400.0];
+    let rows: &[&[&str]] = &[&["Variável", "Fonte", "Média"], &["Renda", "IBGE", "252"], &["Idosos", "IPEA", "11"]];
+    let mut pages = Vec::new();
+    for number in 1..=4 {
+        let mut runs = prose(300.0, 30);
+        runs.push(run("Revista de Economia 12", 72.0, 760.0, 8.0));
+        // As wide as the table of the second page.
+        let mut rules = vec![hline(72.0, 540.0, 748.0)];
+        if number == 2 {
+            runs.extend(cells(rows, &xs, 100.0, 14.0));
+            rules.extend([88.0, 104.0, 133.0].map(|y| hline(72.0, 540.0, y)));
+        }
+        pages.push(Page { number, width: 612.0, height: 792.0, runs, rules });
+    }
+    assert_eq!(tables(&RawDocument { pages, info: PdfInfo::default() }), [rows]);
+}
+
+#[test]
+fn a_framed_note_does_not_end_the_text_above_it() {
+    let mut runs = vec![run("Pelo presente instrumento, as partes abaixo celebram o contrato de prestação", 60.0, 120.0, 10.0)];
+    let parties: &[&[&str]] =
+        &[&["CONTRATANTE", "CONTRATADA"], &["Instituto Meridional", "Vértice Soluções"], &["Rua XV 410", "Av. Borges 700"]];
+    runs.extend(cells(parties, &[60.0, 320.0], 146.0, 13.0));
+    runs.push(run("Constitui objeto deste contrato a manutenção da plataforma utilizada", 60.0, 200.0, 10.0));
+    runs.push(run("CLÁUSULA DE SIGILO", 60.0, 240.0, 10.0));
+    let mut rules = vec![hline(51.0, 544.0, 97.0)];
+    rules.extend(grid(&[51.0, 544.0], &[226.0, 260.0]));
+    let raw = page(runs, rules);
+    assert!(tables(&raw).is_empty(), "{:?}", tables(&raw));
+}
+
+#[test]
+fn lines_of_a_row_are_closer_than_rows() {
+    let xs = [307.0, 440.0, 500.0];
+    // Neither `Cuidados` nor `Intermediários` fills its column.
+    let mut runs = cells(&[&["Dependência de Cuidados", "SCP", "Horas"]], &xs, 100.0, 12.0);
+    for (y, label, rest, a, b) in [
+        (120.0, "Cuidados Mínimos", "", "22,67", "90,68"),
+        (134.0, "Cuidados", "Intermediários", "11,1", "66,6"),
+        (156.0, "Cuidados", "Intensivos", "0,53", "9,54"),
+        (178.0, "Total", "", "34,3", "166,8"),
+    ] {
+        runs.extend(cells(&[&[label, a, b]], &xs, y, 12.0));
+        if !rest.is_empty() {
+            runs.push(run(rest, xs[0], y + 8.5, 7.5));
+        }
+    }
+    let rules = [88.0, 105.0, 184.0].map(|y| hline(304.0, 552.0, y)).to_vec();
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Dependência de Cuidados", "SCP", "Horas"],
+            ["Cuidados Mínimos", "22,67", "90,68"],
+            ["Cuidados Intermediários", "11,1", "66,6"],
+            ["Cuidados Intensivos", "0,53", "9,54"],
+            ["Total", "34,3", "166,8"],
+        ]]
+    );
+}
+
+#[test]
+fn a_line_as_near_to_the_next_row_does_not_join_the_one_above() {
+    // The label and values of the second row are centered beside its three lines.
+    let xs = [100.0, 180.0, 300.0];
+    let mut runs = cells(&[&["Task", "Languages", "Score"], &["XSum", "en", "14.5"]], &xs, 100.0, 16.0);
+    runs.push(run("ar, ja, ko, ru,", 180.0, 126.0, 10.0));
+    runs.extend(cells(&[&["XLSum", "in, sw, ko, ru,", "12.7"]], &xs, 136.0, 12.0));
+    runs.push(run("te, th, tr", 180.0, 146.0, 10.0));
+    runs.extend(cells(&[&["Wiki", "en", "9.1"], &["WMT", "de", "8.8"]], &xs, 162.0, 16.0));
+    let rules = [88.0, 105.0, 184.0].map(|y| hline(95.0, 340.0, y)).to_vec();
+    let found = tables(&page(runs, rules));
+    let first = found[0].iter().find(|r| r[0] == "XSum").expect("row");
+    assert_eq!(first, &["XSum", "en", "14.5"]);
+}
+
+#[test]
+fn a_rule_under_every_row_joins_its_wrapped_cells() {
+    // Labels and years are centered beside the lines of the other cells.
+    let xs = [60.0, 180.0, 240.0];
+    let mut runs = cells(&[&["Work", "Year", "Attacks"]], &xs, 100.0, 12.0);
+    let mut ys = vec![88.0, 105.0];
+    let mut y = 118.0;
+    for (work, year, lines) in [
+        ("Alharbi", "2021", &["Scanning, flooding of the", "gateway, and theft of data"][..]),
+        ("Popoola", "2020", &["Reconnaissance"][..]),
+        ("Ferrag", "2022", &["Injection, malware that spreads", "over the network, and scanning", "of ports"][..]),
+    ] {
+        let middle = y + (lines.len() - 1) as f32 * 6.0;
+        runs.extend(cells(&[&[work, year]], &xs, middle, 12.0));
+        for line in lines {
+            runs.push(run(line, xs[2], y, 10.0));
+            y += 12.0;
+        }
+        ys.push(y - 7.0);
+        y += 6.0;
+    }
+    let rules = ys.into_iter().map(|y| hline(55.0, 420.0, y)).collect();
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Work", "Year", "Attacks"],
+            ["Alharbi", "2021", "Scanning, flooding of the gateway, and theft of data"],
+            ["Popoola", "2020", "Reconnaissance"],
+            ["Ferrag", "2022", "Injection, malware that spreads over the network, and scanning of ports"],
+        ]]
+    );
+}
+
+#[test]
+fn a_title_alone_between_two_rules_goes_in_the_first_column() {
+    let xs = [90.0, 200.0, 380.0];
+    let mut runs = cells(&[&["Variável", "Descrição", "Média"]], &xs, 100.0, 12.0);
+    let mut ys = vec![88.0, 105.0];
+    let mut y = 117.0;
+    for (title, rows) in [
+        ("Economia", [["População", "Log da população", "9.57"], ["Densidade", "Por área", "89.8"]]),
+        ("Demografia", [["Idosos", "Acima de 60 anos", "11.3"], ["Crianças", "Até 5 anos", "10.1"]]),
+    ] {
+        // Centered over the second column, not over the table.
+        runs.push(run(title, 215.0, y, 10.0));
+        ys.push(y + 4.0);
+        for row in rows {
+            y += 13.0;
+            runs.extend(cells(&[&row[..]], &xs, y, 12.0));
+        }
+        ys.push(y + 4.0);
+        y += 16.0;
+    }
+    let rules = ys.into_iter().map(|y| hline(85.0, 430.0, y)).collect();
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0][1], ["Economia", "", ""]);
+    assert_eq!(found[0][4], ["Demografia", "", ""]);
+    assert_eq!(found[0].len(), 7);
+}
+
+#[test]
+fn a_merged_title_over_numbered_columns_is_repeated() {
+    let xs = [105.0, 145.0, 185.0, 225.0];
+    let rows: &[&[&str]] = &[&["1", "2", "3", "4"], &["D x B", "E x H", "D x A", "F x D"], &["H x F", "G x D", "J x E", "A x B"]];
+    let mut runs = vec![run("Tabela 2: Exemplo de torneio compacto com dez times e muitas rodadas", 60.0, 186.0, 10.0)];
+    runs.push(run("Rodadas", 105.0, 200.0, 10.0));
+    runs.extend(cells(rows, &xs, 216.0, 16.0));
+    // The top border almost touches the caption, which is wider.
+    let mut rules = [188.0, 205.0, 221.0, 237.0, 253.0].map(|y| hline(100.0, 260.0, y)).to_vec();
+    rules.extend([100.0, 260.0].map(|x| vline(x, 188.0, 253.0)));
+    rules.extend([140.0, 180.0, 220.0].map(|x| vline(x, 205.0, 253.0)));
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0][0], ["Rodadas 1", "Rodadas 2", "Rodadas 3", "Rodadas 4"]);
+    assert_eq!(found[0].len(), 3);
+}
+
+#[test]
+fn an_empty_strip_does_not_split_a_table_in_two() {
+    let xs = [105.0, 165.0, 205.0, 265.0, 305.0];
+    let rows: &[&[&str]] =
+        &[&["", "1", "2", "3", "4"], &["Inglesa", "A x B", "A x C", "D x A", "A x F"], &["Francesa", "A x B", "C x A", "E x A", "F x A"], &["Outra", "B x A", "C x A", "E x A", "F x A"]];
+    let runs = cells(rows, &xs, 200.0, 16.0);
+    let ys = [189.0, 205.0, 221.0, 237.0, 253.0];
+    let mut rules = grid(&[100.0, 160.0, 200.0, 240.0], &ys);
+    rules.extend(grid(&[260.0, 300.0, 340.0], &ys));
+    assert_eq!(tables(&page(runs, rules)), [rows]);
+}
+
+#[test]
+fn a_header_alone_between_two_rules_is_not_a_sentence() {
+    // Evenly spaced labels, like the words of a justified line.
+    let labels = ["Category", "precision", "recall", "score", "specificity", "support"];
+    let mut runs = Vec::new();
+    let mut xs = Vec::new();
+    let mut x = 100.0;
+    for label in labels {
+        xs.push(x);
+        runs.push(run(label, x, 200.0, 10.0));
+        x += width(label, 10.0) + 9.0;
+    }
+    runs.extend(cells(&[&["Normal", "0.91", "0.92", "0.93", "0.94", "120"], &["Other", "0.81", "0.82", "0.83", "0.84", "130"]], &xs, 217.0, 13.0));
+    let rules = [188.0, 205.0, 235.0].map(|y| hline(95.0, x, y)).to_vec();
+    assert_eq!(tables(&page(runs, rules))[0][0], labels);
+}
+
+#[test]
+fn a_soft_hyphen_joins_the_lines_of_a_cell() {
+    let xs = [100.0, 220.0, 320.0];
+    let mut runs = cells(&[&["Location", "Cases", "Per\u{AD}"]], &xs, 200.0, 12.0);
+    runs.push(run("centage", 320.0, 211.0, 10.0));
+    runs.extend(cells(&[&["Africa", "285", "161"], &["Asia", "648", "173"]], &xs, 228.0, 13.0));
+    let rules = [188.0, 215.0, 245.0].map(|y| hline(95.0, 380.0, y)).to_vec();
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[["Location", "Cases", "Percentage"], ["Africa", "285", "161"], ["Asia", "648", "173"]]]
+    );
+}

@@ -370,3 +370,26 @@ fn only_visible_lines_are_rules() {
         ]
     );
 }
+
+#[test]
+fn colors_show_white_lines_and_the_end_of_a_header() {
+    let doc = extract(&fixture("colored_table.pdf")).expect("extract colored_table.pdf");
+    let page = &doc.pages[0];
+    let mut rules: Vec<[i32; 4]> = page
+        .rules
+        .iter()
+        .map(|r| [r.x0, r.y0, r.x1, r.y1].map(|v| v.round() as i32))
+        .collect();
+    rules.sort_unstable();
+    assert_eq!(
+        rules,
+        [
+            [100, 130, 400, 130], // where the color changes
+            [100, 160, 400, 160],
+            [200, 100, 200, 190],
+            [300, 100, 300, 190],
+        ]
+    );
+    let text: Vec<&str> = page.runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(text, ["automatic informa\u{AD}"]);
+}
