@@ -5,6 +5,7 @@
 mod frontmatter;
 mod inline;
 mod paths;
+mod table;
 
 use crate::model::{Align, Block, Document, Figure, Lang, Span};
 
@@ -75,6 +76,7 @@ fn render_block(block: &Block, lang: Lang, opts: &RenderOptions) -> Option<Strin
         Block::List { ordered, items } => render_list(*ordered, items),
         Block::Abstract { spans } => render_abstract(spans, lang),
         Block::Figure(fig) => Some(render_figure(fig, opts)),
+        Block::Table { header, rows, aligns } => table::render_table(header, rows, aligns),
         Block::Preformatted { text } => Some(render_preformatted(text)),
         Block::Footnote { .. } | Block::Reference { .. } => unreachable!(),
     }

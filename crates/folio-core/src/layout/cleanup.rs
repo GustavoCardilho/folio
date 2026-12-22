@@ -519,6 +519,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, y0, x1, y1),
             baseline: y1 - 2.0,
@@ -543,6 +544,7 @@ mod tests {
             number: 1,
             width: 612.0,
             height: 792.0,
+            rules: Vec::new(),
             runs: vec![
                 mk_run("Journal of Testing  1", 72.0, 30.0, 260.0, 40.0),
                 mk_run("Body text on page one.", 72.0, 150.0, 300.0, 162.0),
@@ -553,6 +555,7 @@ mod tests {
             number: 2,
             width: 612.0,
             height: 792.0,
+            rules: Vec::new(),
             runs: vec![
                 mk_run("Journal of Testing  2", 72.0, 31.0, 260.0, 41.0),
                 mk_run("Body text on page two.", 72.0, 150.0, 300.0, 162.0),
@@ -606,12 +609,14 @@ mod tests {
             number: 1,
             width: 612.0,
             height: 792.0,
+            rules: Vec::new(),
             runs: vec![title, authors, body1],
         };
         let p2 = Page {
             number: 2,
             width: 612.0,
             height: 792.0,
+            rules: Vec::new(),
             runs: vec![h_left, h_right, body2],
         };
         let cleaned = remove_headers_footers(&[p1.clone(), p2.clone()], &[p1.runs, p2.runs]);

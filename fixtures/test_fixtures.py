@@ -141,8 +141,8 @@ def test_pdf_basic_structure_and_expected_frontmatter(filename: str, _) -> None:
 
 
 def test_metadata_mix_has_populated_and_empty_pdfs() -> None:
-    populated = ["en-two-column.pdf", "en-figures.pdf", "en-centered-math.pdf"]
-    empty = ["pt-one-column.pdf", "pt-figures-two-column.pdf"]
+    populated = ["en-two-column.pdf", "en-figures.pdf", "en-centered-math.pdf", "en-tables.pdf"]
+    empty = ["pt-one-column.pdf", "pt-figures-two-column.pdf", "pt-tables-two-column.pdf"]
 
     for name in populated:
         with pymupdf.open(FIXTURES_DIR / name) as doc:
@@ -303,6 +303,49 @@ def test_pt_figures_two_column_and_spanning_figure() -> None:
     ]
     assert "Ferreira, Costa e Nascimento" not in md
     assert "Precipitação Mensal (mm) e Nível Médio do Rio (m) - 2024" not in md
+
+
+def _gfm_tables(name: str) -> list[list[list[str]]]:
+    """The tables of an expected note, without their delimiter rows."""
+    tables: list[list[list[str]]] = [[]]
+    for line in (FIXTURES_DIR / name).read_text(encoding="utf-8").splitlines():
+        if line.startswith("|"):
+            tables[-1].append([cell.strip() for cell in line[1:-1].split("|")])
+        elif tables[-1]:
+            tables.append([])
+    return [[table[0], *table[2:]] for table in tables if table]
+
+
+@pytest.mark.parametrize("name", ["en-tables", "pt-tables-two-column"])
+def test_table_fixtures_print_every_expected_cell(name: str) -> None:
+    with pymupdf.open(FIXTURES_DIR / f"{name}.pdf") as doc:
+        printed = "".join("".join(page.get_text("text") for page in doc).split())
+        assert not any(page.get_images() for page in doc)
+
+    tables = _gfm_tables(f"{name}.expected.md")
+    assert len(tables) == 2
+    for table in tables:
+        assert len({len(row) for row in table}) == 1, "every row needs the same number of cells"
+        for row in table[1:]:
+            for cell in row:
+                plain = re.sub(r"</?sup>|\*", "", cell)
+                assert "".join(plain.split()) in printed, cell
+    assert any("" in row for table in tables for row in table), "the fixture should have empty cells"
+
+
+def test_table_fixtures_draw_the_intended_rules() -> None:
+    def rules(page: pymupdf.Page) -> tuple[int, int]:
+        rects = [d["rect"] for d in page.get_drawings()]
+        return sum(r.width > r.height for r in rects), sum(r.height > r.width for r in rects)
+
+    with pymupdf.open(FIXTURES_DIR / "en-tables.pdf") as doc:
+        assert rules(doc[0]) == (7, 0), "booktabs: horizontal rules only"
+        assert rules(doc[1]) == (0, 0), "the second table has no rules at all"
+    with pymupdf.open(FIXTURES_DIR / "pt-tables-two-column.pdf") as doc:
+        inside = [d["rect"] for d in doc[0].get_drawings()]
+        assert len(inside) == 3
+        assert all(r.x1 < doc[0].rect.width / 2 for r in inside), "Tabela 1 sits in the left column"
+        assert len(doc[1].get_drawings()) == 20, "Tabela 2 draws all the borders of 5 x 4 cells"
 
 
 def test_en_centered_math_alignment_code_and_scripts() -> None:

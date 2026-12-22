@@ -21,6 +21,7 @@ use super::headings::{
 };
 use super::hyphenation::{decide_join, LineJoin};
 use super::lines::{normalize_spans, push_merged_span, spans_plain_text, Line};
+use super::tables::starts_table_caption;
 
 /// Result of converting [`RawBlock`]s into anchored semantic [`Block`]s.
 pub struct SectionOutput {
@@ -215,6 +216,14 @@ pub fn build_blocks(
             continue;
         }
 
+        // Tables of an appendix that comes after the references.
+        if in_references && starts_table_caption(trimmed) {
+            let spans = merge_lines_to_spans(&b.lines, lang);
+            anchored.push((b.anchor, Block::Paragraph { spans, align: b.align }));
+            i += 1;
+            continue;
+        }
+
         // References section entries.
         if in_references {
             let ref_entries = split_reference_entries(b, lang);
@@ -354,8 +363,8 @@ pub fn build_blocks(
             // Check if this paragraph is a direct continuation of the previous paragraph
             // or list item across a column or page break (previous ended mid-sentence,
             // current starts lowercase or unindented / previous ended with a break hyphen).
-            if should_merge_continuation(&anchored, b, &spans) {
-                match anchored.last_mut() {
+            if let Some(target) = continued_block(&anchored, b, &spans) {
+                match anchored.get_mut(target) {
                     Some((_, Block::Paragraph { spans: prev_spans, .. })) => {
                         merge_span_lists(prev_spans, spans, lang);
                     }
@@ -408,14 +417,38 @@ pub fn build_blocks(
     }
 }
 
-fn should_merge_continuation(
+/// Index of the paragraph or list that `curr_raw` continues, if any.
+///
+/// A table and its caption at the top of a column or page often interrupt a
+/// paragraph: the caption stays apart and the paragraph goes on after it.
+fn continued_block(
     anchored: &[(PlacementAnchor, Block)],
     curr_raw: &RawBlock,
     curr_spans: &[Span],
-) -> bool {
-    let Some((prev_anchor, prev_block)) = anchored.last() else {
-        return false;
+) -> Option<usize> {
+    let curr_text = spans_plain_text(curr_spans);
+    if starts_table_caption(&curr_text) {
+        return None;
+    }
+    let last = anchored.len().checked_sub(1)?;
+    let is_caption = |i: usize| {
+        matches!(&anchored[i].1, Block::Paragraph { spans, .. } if {
+            let text = spans_plain_text(spans);
+            starts_table_caption(&text) && ends_sentence(text.trim_end())
+        })
     };
+    let target = (0..=last).rev().find(|&i| !is_caption(i))?;
+    let interrupted = target != last;
+    let clear = curr_text.trim_start().starts_with(char::is_lowercase);
+    ((!interrupted || clear) && should_merge_continuation(&anchored[target], curr_raw, curr_spans))
+        .then_some(target)
+}
+
+fn should_merge_continuation(
+    (prev_anchor, prev_block): &(PlacementAnchor, Block),
+    curr_raw: &RawBlock,
+    curr_spans: &[Span],
+) -> bool {
     let prev_spans = match prev_block {
         Block::Paragraph { spans, .. } => spans.as_slice(),
         Block::List { items, .. } => match items.last() {
@@ -910,6 +943,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, y - size * 0.8, x1, y + size * 0.2),
             baseline: y,
@@ -918,6 +952,7 @@ mod tests {
         let raw = RawDocument {
             pages: vec![Page {
                 number: 1,
+                rules: Vec::new(),
                 width: 595.0,
                 height: 842.0,
                 runs: vec![
@@ -969,6 +1004,7 @@ mod tests {
             bold,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(72.0, y - size * 0.8, 450.0, y + size * 0.2),
             baseline: y,
@@ -976,6 +1012,7 @@ mod tests {
         let raw = RawDocument {
             pages: vec![Page {
                 number: 1,
+                rules: Vec::new(),
                 width: 612.0,
                 height: 792.0,
                 runs: vec![

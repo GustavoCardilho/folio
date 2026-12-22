@@ -1264,3 +1264,62 @@ fn frontmatter_writes_source_id_after_source_when_non_empty() {
         serde_yaml_ng::from_str(extract_frontmatter(&numeric_out)).expect("valid YAML");
     assert_eq!(parsed_numeric.source_id.as_deref(), Some(numeric_id));
 }
+
+fn table_doc(header: Vec<Vec<Span>>, rows: Vec<Vec<Vec<Span>>>, aligns: Vec<Align>) -> Document {
+    Document { meta: Meta::default(), blocks: vec![Block::Table { header, rows, aligns }] }
+}
+
+fn table_lines(doc: &Document) -> Vec<String> {
+    let output = render(doc, &RenderOptions::default());
+    assert_output_invariants(&output);
+    output.lines().filter(|l| l.starts_with('|')).map(str::to_string).collect()
+}
+
+#[test]
+fn renders_table_with_alignment_styles_and_empty_cells() {
+    let bold = Span { bold: true, ..Span::plain("41.8") };
+    let sup = Span { superscript: true, ..Span::plain("20") };
+    let doc = table_doc(
+        vec![vec![Span::plain("Model")], vec![Span::plain("BLEU")], vec![Span::plain("Cost")]],
+        vec![
+            vec![vec![Span::plain("ByteNet")], vec![], vec![Span::plain("10"), sup]],
+            vec![vec![Span::plain("Big")], vec![bold], vec![]],
+        ],
+        vec![Align::Left, Align::Center, Align::Right],
+    );
+    assert_eq!(
+        table_lines(&doc),
+        [
+            "| Model | BLEU | Cost |",
+            "| --- | :---: | ---: |",
+            "| ByteNet | | 10<sup>20</sup> |",
+            "| Big | **41.8** | |",
+        ]
+    );
+}
+
+#[test]
+fn escapes_every_pipe_in_table_cells() {
+    let code = Span { monospace: true, ..Span::plain("a|b") };
+    let doc = table_doc(
+        vec![vec![Span::plain("|x|")], vec![Span::plain("one|pipe")]],
+        vec![vec![vec![code], vec![Span::plain("two\nlines")]]],
+        vec![Align::Left, Align::Left],
+    );
+    assert_eq!(
+        table_lines(&doc),
+        ["| \\|x\\| | one\\|pipe |", "| --- | --- |", "| `a\\|b` | two lines |"]
+    );
+}
+
+#[test]
+fn uneven_table_rows_keep_every_cell() {
+    let cell = |t: &str| vec![Span::plain(t)];
+    let doc = table_doc(vec![cell("a")], vec![vec![cell("1"), cell("2"), cell("3")], vec![]], vec![]);
+    assert_eq!(
+        table_lines(&doc),
+        ["| a | | |", "| --- | --- | --- |", "| 1 | 2 | 3 |", "| | | |"]
+    );
+    let empty = table_doc(vec![vec![], vec![]], vec![], vec![Align::Left; 2]);
+    assert!(table_lines(&empty).is_empty());
+}

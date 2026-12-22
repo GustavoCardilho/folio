@@ -401,8 +401,10 @@ fn cluster_bbox(runs: &[TextRun]) -> Rect {
     b
 }
 
+/// Whether `r` can be on a page: finite, and not absurdly far away (the largest
+/// PDF page has 14,400 units a side), so that arithmetic on it is safe.
 pub(crate) fn is_finite_rect(r: &Rect) -> bool {
-    r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()
+    [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.abs() <= 1.0e6)
 }
 
 #[cfg(test)]
@@ -417,6 +419,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, baseline - size * 0.8, x1, baseline + size * 0.2),
             baseline,

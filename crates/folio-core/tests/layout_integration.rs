@@ -46,6 +46,11 @@ fn all_document_text(blocks: &[Block]) -> String {
                     parts.push(spans_text(item));
                 }
             }
+            Block::Table { header, rows, .. } => {
+                for row in std::iter::once(header).chain(rows) {
+                    parts.push(row.iter().map(|c| spans_text(c)).collect::<Vec<_>>().join(" "));
+                }
+            }
             Block::Preformatted { text } => parts.push(text.clone()),
             Block::Figure(f) => {
                 if let Some(c) = &f.caption {
@@ -227,7 +232,7 @@ fn en_two_column_article_full_pipeline() {
         doc.blocks
     );
 
-    // --- Preformatted (display math & table) ---
+    // --- Preformatted display math, and a table ---
     let pre_blocks: Vec<&str> = doc
         .blocks
         .iter()
@@ -240,11 +245,16 @@ fn en_two_column_article_full_pipeline() {
         pre_blocks.iter().any(|t| t.contains("E =")),
         "expected display math Preformatted block, got {pre_blocks:?}"
     );
-    assert!(
-        pre_blocks
-            .iter()
-            .any(|t| t.contains("Method") && t.contains("Folio") && t.contains('\n')),
-        "expected table Preformatted block keeping line breaks, got {pre_blocks:?}"
+    let table = doc.blocks.iter().find_map(|b| match b {
+        Block::Table { header, rows, .. } => Some((header, rows)),
+        _ => None,
+    });
+    let (header, rows) = table.expect("table without rules");
+    let texts = |row: &Vec<Vec<Span>>| row.iter().map(|c| spans_text(c)).collect::<Vec<_>>();
+    assert_eq!(texts(header), ["Method", "Prec", "Rec"]);
+    assert_eq!(
+        rows.iter().map(texts).collect::<Vec<_>>(),
+        [["Naive", "0.62", "0.58"], ["Heuristic", "0.84", "0.81"], ["Folio", "0.96", "0.95"]]
     );
 
     // --- Figure placement & dropping axis labels / duplicate caption ---
@@ -503,6 +513,7 @@ fn alignment_and_degradation_on_odd_input() {
         bold: false,
         italic: false,
         monospace: false,
+        breaks: Vec::new(),
         color: 0,
         bbox: Rect::new(x0, y - 8.0, x1, y + 2.0),
         baseline: y,
@@ -510,6 +521,7 @@ fn alignment_and_degradation_on_odd_input() {
     let raw = RawDocument {
         pages: vec![Page {
             number: 1,
+            rules: Vec::new(),
             width: 612.0,
             height: 792.0,
             runs: vec![
@@ -544,6 +556,7 @@ fn inline_abstract_numbered_references_and_level_cap_at_6() {
         bold,
         italic: false,
         monospace: false,
+        breaks: Vec::new(),
         color: 0,
         bbox: Rect::new(x0, y - size * 0.8, x1, y + size * 0.2),
         baseline: y,
@@ -552,6 +565,7 @@ fn inline_abstract_numbered_references_and_level_cap_at_6() {
     let raw = RawDocument {
         pages: vec![Page {
             number: 1,
+            rules: Vec::new(),
             width: 612.0,
             height: 792.0,
             runs: vec![

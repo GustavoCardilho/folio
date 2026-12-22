@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use folio_core::model::{Rect, TextRun};
+use folio_core::model::{Rect, TextRun, WordBreak};
 use mupdf::text_page::TextBlockType;
 use mupdf::{Quad, TextPage};
 
@@ -31,6 +31,7 @@ struct PendingRun {
     color: u32,
     bbox: Rect,
     baseline: f32,
+    breaks: Vec<WordBreak>,
 }
 
 impl PendingRun {
@@ -45,6 +46,7 @@ impl PendingRun {
             color: self.color,
             bbox: self.bbox,
             baseline: self.baseline,
+            breaks: self.breaks,
         }
     }
 
@@ -155,6 +157,11 @@ pub(crate) fn extract_page_runs(
                 if should_continue {
                     let run = current.as_mut().expect("checked is_some");
                     if pending_space {
+                        run.breaks.push(WordBreak {
+                            at: run.text.len(),
+                            x0: run.bbox.x1,
+                            x1: char_bbox.x0,
+                        });
                         run.text.push(' ');
                         pending_space = false;
                     }
@@ -176,6 +183,7 @@ pub(crate) fn extract_page_runs(
                         color,
                         bbox: char_bbox,
                         baseline,
+                        breaks: Vec::new(),
                     });
                 }
             }

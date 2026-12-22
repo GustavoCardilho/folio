@@ -2,15 +2,16 @@
 //!
 //! Pipeline:
 //! 1. Drop text runs inside figure bboxes and figure `caption_bbox`es ([`figures`]).
-//! 2. Remove repeated running headers/footers and page numbers ([`cleanup`]).
-//! 3. Estimate body font size ([`headings`]) and detect EN vs. PT ([`lang`]).
+//! 2. Detect EN vs. PT ([`lang`]) and take tables out of the text ([`tables`]).
+//! 3. Remove repeated running headers/footers and page numbers ([`cleanup`]), and
+//!    estimate body font size ([`headings`]).
 //! 4. Detect 1/2/3-column layouts and full-width bands per page ([`columns`]),
 //!    grouping runs into visual lines with superscript/subscript detection ([`lines`]).
 //! 5. Group lines into blocks, classify alignment, and detect preformatted blocks ([`blocks`]).
 //! 6. Rank heading levels 1..=6 ([`headings`]).
 //! 7. Recognize Abstract, Keywords, References, Footnotes (+ inline `[^n]` refs),
 //!    Lists, and merge lines with EN/PT de-hyphenation ([`sections`], [`hyphenation`]).
-//! 8. Interleave [`Block::Figure`] items in reading order ([`figures`]) and append footnotes.
+//! 8. Interleave figures and tables in reading order ([`figures`]) and append footnotes.
 //! 9. Extract document metadata ([`meta`]).
 
 pub mod blocks;
@@ -23,6 +24,7 @@ pub mod lang;
 pub mod lines;
 pub mod meta;
 pub mod sections;
+pub mod tables;
 
 use crate::model::{Block, Document, Figure, Meta, RawDocument};
 
@@ -52,21 +54,33 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
     // 1. Filter out runs inside figure bboxes and caption bboxes.
     let runs_no_figs = figures::filter_runs_outside_figures(&raw.pages, figures);
 
-    // 2. Remove running headers, running footers, and standalone page numbers.
-    let cleaned_runs = cleanup::remove_headers_footers(&raw.pages, &runs_no_figs);
+    let doc_lang = lang::detect(&collect_text_sample(&runs_no_figs));
 
-    // 3. Detect document language and body font size.
+    // 2. Take ruled tables out of the text, before anything can mistake their
+    //    rows for running headers, columns or headings.
+    let mut found_tables: Vec<tables::FoundTable> = Vec::new();
+    let mut runs_no_tables = Vec::with_capacity(runs_no_figs.len());
+    for (page, runs) in raw.pages.iter().zip(runs_no_figs) {
+        let boxes: Vec<_> =
+            figures.iter().filter(|f| f.page == page.number).map(|f| f.bbox).collect();
+        let (found, rest) = tables::extract_ruled(page, runs, &boxes, doc_lang);
+        found_tables.extend(found);
+        runs_no_tables.push(rest);
+    }
+
+    // 3. Remove running headers, running footers, and standalone page numbers,
+    //    and detect the body font size.
+    let cleaned_runs = cleanup::remove_headers_footers(&raw.pages, &runs_no_tables);
     let body_size = headings::detect_body_size(&cleaned_runs);
-    let sample_text = collect_text_sample(&cleaned_runs);
-    let doc_lang = lang::detect(&sample_text);
 
     // 4. Per-page column detection & line grouping in reading order.
-    let page_layouts: Vec<columns::PageLayout> = raw
-        .pages
-        .iter()
-        .zip(cleaned_runs.iter())
-        .map(|(page, runs)| columns::layout_page(page.number, page.width, page.height, runs))
-        .collect();
+    //    Tables without rules leave the page here.
+    let mut page_layouts: Vec<columns::PageLayout> = Vec::with_capacity(raw.pages.len());
+    for (page, runs) in raw.pages.iter().zip(cleaned_runs) {
+        let (found, layout) = tables::layout_without_unruled(page, runs, doc_lang);
+        found_tables.extend(found);
+        page_layouts.push(layout);
+    }
 
     // 5. Group lines into blocks with alignment and preformatted classification.
     let raw_blocks = blocks::group_pages_into_blocks(&page_layouts, body_size, doc_lang);
@@ -78,9 +92,13 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
     //    and extract keywords + wire inline footnote markers `[^n]`.
     let section_out = sections::build_blocks(&raw_blocks, &heading_map, figures, doc_lang);
 
-    // 8. Interleave figures in reading order, then append footnote definitions.
+    // 8. Interleave figures and tables in reading order, then append footnote
+    //    definitions.
+    let mut floats: Vec<_> =
+        figures.iter().map(|f| (f.page, f.bbox, Block::Figure(f.clone()))).collect();
+    floats.extend(found_tables.into_iter().map(|t| (t.page, t.bbox, t.block)));
     let mut final_blocks =
-        figures::insert_figures(section_out.anchored_blocks, figures, &page_layouts);
+        figures::insert_floats(section_out.anchored_blocks, floats, &page_layouts);
     final_blocks.extend(section_out.footnotes);
 
     // 9. Assemble document metadata.
@@ -138,6 +156,7 @@ mod tests {
                 number: 1,
                 width: 0.0,
                 height: -10.0,
+                rules: Vec::new(),
                 runs: vec![
                     TextRun {
                         text: "bad".into(),
@@ -146,6 +165,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         monospace: false,
+                        breaks: Vec::new(),
                         color: 0,
                         bbox: Rect::new(f32::NAN, 0.0, 10.0, 10.0),
                         baseline: f32::INFINITY,
@@ -157,6 +177,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         monospace: false,
+                        breaks: Vec::new(),
                         color: 0,
                         bbox: Rect::new(10.0, 10.0, 30.0, 20.0),
                         baseline: 18.0,

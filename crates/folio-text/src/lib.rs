@@ -1,5 +1,5 @@
 //! PDF text extraction: glyph runs with font, size, style flags, color and
-//! position, plus the Info dictionary. Output is [`folio_core::model::RawDocument`].
+//! position, the ruling lines of each page, plus the Info dictionary. Output is [`folio_core::model::RawDocument`].
 //!
 //! # Backend choice: `mupdf`
 //!
@@ -20,6 +20,7 @@
 
 mod font;
 mod metadata;
+mod rules;
 mod runs;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -135,12 +136,14 @@ fn extract_inner(path: &Path) -> Result<RawDocument, TextError> {
             .map_err(|err| TextError::Backend(format!("page {} text: {err}", idx + 1)))?;
 
         let runs = runs::extract_page_runs(&text_page, origin_offset, &descriptors);
+        let rules = rules::extract_page_rules(&pdf_page, origin_offset, width, height);
 
         pages.push(Page {
             number: (idx + 1) as u32,
             width,
             height,
             runs,
+            rules,
         });
     }
 

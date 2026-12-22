@@ -63,6 +63,22 @@ pub struct TextRun {
     pub bbox: Rect,
     /// Baseline y coordinate (top-left origin).
     pub baseline: f32,
+    /// Where the spaces inside `text` sit on the page, left to right. Tight
+    /// table columns are often no further apart than words, so one run can
+    /// cover several cells; this is what allows splitting it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<WordBreak>,
+}
+
+/// One space inside a [`TextRun`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WordBreak {
+    /// Byte offset of the space in [`TextRun::text`].
+    pub at: usize,
+    /// Right edge of the glyph before the space.
+    pub x0: f32,
+    /// Left edge of the glyph after the space.
+    pub x1: f32,
 }
 
 /// One page of raw text extraction.
@@ -74,6 +90,10 @@ pub struct Page {
     pub height: f32,
     /// Runs in content-stream order (NOT reading order).
     pub runs: Vec<TextRun>,
+    /// Ruling lines: thin, visible, strictly horizontal or vertical strokes and
+    /// filled rectangles, with the pieces of one line already joined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rect>,
 }
 
 /// The PDF Info dictionary / XMP fields, as found. All optional.
@@ -166,6 +186,9 @@ pub enum Block {
     Footnote { label: String, spans: Vec<Span> },
     /// One bibliography entry.
     Reference { spans: Vec<Span> },
+    /// A table. `aligns` has one entry per column, and every row (`header`
+    /// included) has exactly that many cells; an empty cell has no spans.
+    Table { header: Vec<Vec<Span>>, rows: Vec<Vec<Vec<Span>>>, aligns: Vec<Align> },
     /// Block that looks like display math or a table but could not be
     /// reconstructed; kept verbatim (preserving line breaks).
     Preformatted { text: String },
