@@ -1,0 +1,119 @@
+/* One hue per group of steps. `--hue` paints icons, handles and lines. */
+.flow-hue-trigger { --hue: oklch(0.58 0.17 36); }
+.flow-hue-pdf { --hue: oklch(0.54 0.14 250); }
+.flow-hue-ai { --hue: oklch(0.54 0.18 310); }
+.flow-hue-logic { --hue: oklch(0.55 0.11 75); }
+.flow-hue-output { --hue: oklch(0.53 0.1 195); }
+.dark .flow-hue-trigger { --hue: oklch(0.74 0.15 40); }
+.dark .flow-hue-pdf { --hue: oklch(0.74 0.11 250); }
+.dark .flow-hue-ai { --hue: oklch(0.76 0.13 310); }
+.dark .flow-hue-logic { --hue: oklch(0.8 0.11 80); }
+.dark .flow-hue-output { --hue: oklch(0.77 0.09 195); }
+
+.flow-tint { color: var(--hue); background: color-mix(in oklch, var(--hue) 13%, transparent); }
+
+.flow-pulse { animation: flow-pulse 1.5s ease-in-out infinite; }
+@keyframes flow-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 45%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in oklch, var(--primary) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-pulse { animation: none; }
+}
+
+/* --- Canvas --- */
+.flow-canvas { --xy-background-color: transparent; }
+.flow-canvas .react-flow__node { outline: none; }
+.flow-canvas .react-flow__node:focus-visible .flow-card { box-shadow: 0 0 0 3px var(--ring); }
+.flow-canvas .react-flow__selection {
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+}
+.flow-canvas .react-flow__nodesselection-rect { border: 1px dashed var(--primary); border-radius: 12px; background: transparent; }
+
+/* The whole card takes a line that is being drawn, but only then. */
+.flow-canvas .flow-target {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  transform: none;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  pointer-events: none;
+}
+.flow-canvas.flow-connecting .flow-target { pointer-events: all; }
+.flow-canvas .flow-target.connectingto.valid { box-shadow: 0 0 0 3px var(--success); }
+.flow-canvas .flow-target.connectingto:not(.valid) { box-shadow: 0 0 0 3px var(--destructive); }
+.flow-in {
+  position: absolute;
+  top: 50%;
+  left: -5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--card);
+  background: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+  transform: translateY(-50%);
+}
+
+.flow-canvas .flow-out {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: transparent;
+  outline: none;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
+}
+.flow-canvas .flow-out::before {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--hue);
+  content: "";
+  transition: opacity 120ms;
+}
+.flow-canvas .flow-out-error { --hue: var(--destructive); }
+.flow-canvas .flow-out > svg { position: relative; }
+.flow-canvas .flow-out-free,
+.flow-canvas .flow-out.connectable:hover,
+.flow-canvas .flow-out.connectable:focus-visible,
+.flow-canvas .group\/step:hover .flow-out.connectable {
+  border-color: var(--hue);
+  background: var(--card);
+  color: var(--hue);
+}
+.flow-canvas .flow-out-free::before,
+.flow-canvas .flow-out.connectable:hover::before,
+.flow-canvas .flow-out.connectable:focus-visible::before,
+.flow-canvas .group\/step:hover .flow-out.connectable::before { opacity: 0; }
+.flow-canvas .flow-out.connectable:hover { background: var(--hue); color: var(--card); }
+.flow-canvas .flow-out:focus-visible { box-shadow: 0 0 0 3px var(--ring); }
+
+.flow-canvas .flow-line { stroke: color-mix(in oklch, var(--muted-foreground) 60%, transparent); stroke-width: 2; }
+.flow-canvas .react-flow__edge:hover .flow-line { stroke: var(--muted-foreground); }
+.flow-canvas .flow-line-error { stroke: color-mix(in oklch, var(--destructive) 65%, transparent); stroke-dasharray: 5 4; }
+.flow-canvas .flow-line-idle { stroke: color-mix(in oklch, var(--muted-foreground) 30%, transparent); }
+.flow-canvas .flow-line-done { stroke: var(--success); }
+.flow-canvas .flow-line-selected { stroke: var(--primary) !important; stroke-width: 2.5; }
+.flow-canvas .flow-line-flowing { stroke: var(--primary); stroke-dasharray: 6 5; animation: flow-dash 0.7s linear infinite; }
+@keyframes flow-dash { to { stroke-dashoffset: -11; } }
+.flow-canvas .react-flow__connection-path { stroke: var(--primary); stroke-width: 2; }
+
+.flow-line-tools button { opacity: 0; pointer-events: none; }
+.flow-line-tools-shown button,
+.flow-line-tools button:hover,
+.flow-line-tools button:focus-visible { opacity: 1; pointer-events: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-canvas .flow-line-flowing { animation: none; }
+}

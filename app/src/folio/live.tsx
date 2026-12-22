@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useNavigation } from "@/app/navigation";
+import { useNavigation, type ViewId } from "@/app/navigation";
 import { usePanel } from "@/panel/panel";
 import { useReader } from "@/tools/markdown-reader/reader";
 import { usePdfReader } from "@/tools/pdf-reader/reader";
@@ -38,8 +38,11 @@ export interface LiveEventsContextValue {
   clearLiveJobs: () => void;
 }
 
-/** What `show` calls the tab Gatilhos, which is not a tool. */
-const TRIGGERS_PAGE = "automations";
+/** What else `show` can open, besides the tools. */
+const PAGES: Record<string, { name: string; view: ViewId } | undefined> = {
+  automations: { name: "Gatilhos", view: "agents:triggers" },
+  flows: { name: "Fluxos", view: "flows" },
+};
 
 const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 
@@ -90,8 +93,9 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
 
   const executeShow = useCallback(
     (event: LiveShowEvent) => {
-      if (event.tool === TRIGGERS_PAGE) {
-        navigate("agents:triggers");
+      const page = PAGES[event.tool];
+      if (page) {
+        navigate(page.view);
         return;
       }
       if (event.tool === "markdown-reader" && event.files[0]) {
@@ -136,7 +140,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
-        const name = event.tool === TRIGGERS_PAGE ? "Gatilhos" : findTool(event.tool)?.name;
+        const name = PAGES[event.tool]?.name ?? findTool(event.tool)?.name;
         if (!name) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
@@ -188,6 +192,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       executeShow,
       hasUnsavedWork,
       isRunning,
+      navigate,
       playSound,
       recordChatJobOutputs,
       refreshLibrary,

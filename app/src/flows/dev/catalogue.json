@@ -1,0 +1,1155 @@
+[
+ {
+  "batchMode": "none",
+  "canPause": false,
+  "group": "trigger",
+  "input": {
+   "accepts": []
+  },
+  "isAi": false,
+  "kind": "trigger.event",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf",
+       "note"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": [],
+    "enumValues": [
+     "convert",
+     "merge",
+     "split",
+     "extract_pages",
+     "rotate",
+     "organize",
+     "watermark",
+     "number",
+     "protect",
+     "unlock"
+    ],
+    "kind": "string_list",
+    "max": 20.0,
+    "maxLength": 32,
+    "min": 0.0,
+    "name": "tools",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "done",
+    "enumValues": [
+     "done",
+     "failed"
+    ],
+    "kind": "enum",
+    "name": "outcome",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "string",
+    "maxLength": 200,
+    "name": "nameContains",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "none",
+  "canPause": false,
+  "group": "trigger",
+  "input": {
+   "accepts": []
+  },
+  "isAi": false,
+  "kind": "trigger.folder",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "path",
+    "maxLength": 512,
+    "name": "path",
+    "required": true,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "none",
+  "canPause": false,
+  "group": "trigger",
+  "input": {
+   "accepts": []
+  },
+  "isAi": false,
+  "kind": "trigger.daily",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf",
+       "note",
+       "text"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "09:00",
+    "kind": "time_hm",
+    "maxLength": 5,
+    "name": "at",
+    "required": true,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "none",
+  "canPause": false,
+  "group": "trigger",
+  "input": {
+   "accepts": []
+  },
+  "isAi": false,
+  "kind": "trigger.manual",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf",
+       "note",
+       "text"
+      ]
+     }
+    }
+   ]
+  },
+  "params": []
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.convert",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "note"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": true,
+    "kind": "boolean",
+    "name": "includeFigures",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": false,
+    "kind": "boolean",
+    "name": "keepAlignment",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "all_items",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.merge",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "mesclado.pdf",
+    "kind": "filename",
+    "maxLength": 180,
+    "name": "filename",
+    "required": false,
+    "supportsTemplates": true
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.split",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "every",
+    "enumValues": [
+     "every",
+     "ranges",
+     "each_page"
+    ],
+    "kind": "enum",
+    "name": "mode",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": 10,
+    "kind": "integer",
+    "max": 1000.0,
+    "min": 1.0,
+    "name": "every",
+    "required": false,
+    "supportsTemplates": false,
+    "visibleWhen": {
+     "equals": "every",
+     "param": "mode"
+    }
+   },
+   {
+    "default": "",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "ranges",
+    "required": false,
+    "supportsTemplates": false,
+    "visibleWhen": {
+     "equals": "ranges",
+     "param": "mode"
+    }
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.extract_pages",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "1",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "ranges",
+    "required": true,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.rotate",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "right",
+    "enumValues": [
+     "right",
+     "half",
+     "left"
+    ],
+    "kind": "enum",
+    "name": "turn",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "pages",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.watermark",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "text",
+    "enumValues": [
+     "text",
+     "image"
+    ],
+    "kind": "enum",
+    "name": "mode",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "string",
+    "maxLength": 200,
+    "name": "text",
+    "required": false,
+    "supportsTemplates": true,
+    "visibleWhen": {
+     "equals": "text",
+     "param": "mode"
+    }
+   },
+   {
+    "default": "",
+    "kind": "path",
+    "maxLength": 512,
+    "name": "image",
+    "required": false,
+    "supportsTemplates": false,
+    "visibleWhen": {
+     "equals": "image",
+     "param": "mode"
+    }
+   },
+   {
+    "default": "center",
+    "enumValues": [
+     "top-left",
+     "top-center",
+     "top-right",
+     "middle-left",
+     "center",
+     "middle-right",
+     "bottom-left",
+     "bottom-center",
+     "bottom-right",
+     "tiled"
+    ],
+    "kind": "enum",
+    "name": "position",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": 0.25,
+    "kind": "number",
+    "max": 1.0,
+    "min": 0.05,
+    "name": "opacity",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": -45.0,
+    "kind": "number",
+    "max": 180.0,
+    "min": -180.0,
+    "name": "angle",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": 48.0,
+    "kind": "number",
+    "max": 200.0,
+    "min": 6.0,
+    "name": "size",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "#888888",
+    "kind": "color",
+    "maxLength": 7,
+    "name": "color",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "over",
+    "enumValues": [
+     "over",
+     "under"
+    ],
+    "kind": "enum",
+    "name": "layer",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "pages",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.number_pages",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "bottom-right",
+    "enumValues": [
+     "top-left",
+     "top-center",
+     "top-right",
+     "bottom-left",
+     "bottom-center",
+     "bottom-right"
+    ],
+    "kind": "enum",
+    "name": "position",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "{n} de {total}",
+    "kind": "string",
+    "maxLength": 100,
+    "name": "format",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": 1,
+    "kind": "integer",
+    "max": 100000.0,
+    "min": 1.0,
+    "name": "startAt",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "pages",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": 10.0,
+    "kind": "number",
+    "max": 72.0,
+    "min": 6.0,
+    "name": "size",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": 24.0,
+    "kind": "number",
+    "max": 200.0,
+    "min": 4.0,
+    "name": "margin",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "#444444",
+    "kind": "color",
+    "maxLength": 7,
+    "name": "color",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": true,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.protect",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [],
+  "requiresPassword": "protect"
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": true,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.unlock",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [],
+  "requiresPassword": "unlock"
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "pdf",
+  "input": {
+   "accepts": [
+    "pdf"
+   ]
+  },
+  "isAi": false,
+  "kind": "pdf.extract_text",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "text"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "page_ranges",
+    "maxLength": 500,
+    "name": "pages",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "configurable",
+  "canPause": false,
+  "group": "ai",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": true,
+  "kind": "ai.ask",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "pdf",
+       "note",
+       "text"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "multiline",
+    "maxLength": 10000,
+    "name": "instruction",
+    "required": true,
+    "supportsTemplates": true
+   },
+   {
+    "default": "default",
+    "enumValues": [
+     "default",
+     "claude",
+     "codex",
+     "agy"
+    ],
+    "kind": "enum",
+    "name": "agent",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "each",
+    "enumValues": [
+     "each",
+     "all"
+    ],
+    "kind": "enum",
+    "name": "mode",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "ai",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": true,
+  "kind": "ai.decide",
+  "outputs": {
+   "fallback_id": "unknown",
+   "mode": "dynamic_choices",
+   "param": "choices",
+   "produces": {
+    "kind": "pass_through"
+   }
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "multiline",
+    "maxLength": 4000,
+    "name": "question",
+    "required": true,
+    "supportsTemplates": true
+   },
+   {
+    "default": [],
+    "kind": "choice_list",
+    "max": 6.0,
+    "maxLength": 80,
+    "min": 2.0,
+    "name": "choices",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "default",
+    "enumValues": [
+     "default",
+     "claude",
+     "codex",
+     "agy"
+    ],
+    "kind": "enum",
+    "name": "agent",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "logic",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": false,
+  "kind": "logic.if",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "yes",
+     "produces": {
+      "kind": "pass_through"
+     }
+    },
+    {
+     "id": "no",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "name",
+    "enumValues": [
+     "name",
+     "type",
+     "pages",
+     "size",
+     "text"
+    ],
+    "kind": "enum",
+    "name": "field",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "contains",
+    "enumValues": [
+     "contains",
+     "not_contains",
+     "starts_with",
+     "ends_with",
+     "equals",
+     "not_equals",
+     "gt",
+     "gte",
+     "lt",
+     "lte"
+    ],
+    "kind": "enum",
+    "name": "op",
+    "required": true,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "string",
+    "maxLength": 500,
+    "name": "value",
+    "required": true,
+    "supportsTemplates": true
+   }
+  ]
+ },
+ {
+  "batchMode": "all_items",
+  "canPause": false,
+  "group": "logic",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": false,
+  "kind": "logic.merge_all",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": []
+ },
+ {
+  "batchMode": "all_items",
+  "canPause": true,
+  "group": "logic",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": false,
+  "kind": "logic.approval",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "approved",
+     "produces": {
+      "kind": "pass_through"
+     }
+    },
+    {
+     "id": "rejected",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "multiline",
+    "maxLength": 500,
+    "name": "message",
+    "required": false,
+    "supportsTemplates": true
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "output",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note"
+   ]
+  },
+  "isAi": false,
+  "kind": "output.save_copy",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "path",
+    "maxLength": 512,
+    "name": "folder",
+    "required": false,
+    "supportsTemplates": false
+   },
+   {
+    "default": "",
+    "kind": "subfolder",
+    "maxLength": 200,
+    "name": "subfolder",
+    "required": false,
+    "supportsTemplates": true
+   },
+   {
+    "default": "",
+    "kind": "filename",
+    "maxLength": 180,
+    "name": "filename",
+    "required": false,
+    "supportsTemplates": true
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "output",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": false,
+  "kind": "output.save_note",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "fixed",
+      "types": [
+       "note"
+      ]
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "{{file.stem}}",
+    "kind": "filename",
+    "maxLength": 180,
+    "name": "title",
+    "required": true,
+    "supportsTemplates": true
+   },
+   {
+    "default": "",
+    "kind": "path",
+    "maxLength": 512,
+    "name": "folder",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "all_items",
+  "canPause": false,
+  "group": "output",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note",
+    "text"
+   ]
+  },
+  "isAi": false,
+  "kind": "output.notify",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": "",
+    "kind": "string",
+    "maxLength": 500,
+    "name": "message",
+    "required": true,
+    "supportsTemplates": true
+   },
+   {
+    "default": "success",
+    "enumValues": [
+     "info",
+     "success",
+     "celebrate",
+     "warning"
+    ],
+    "kind": "enum",
+    "name": "tone",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ },
+ {
+  "batchMode": "per_item",
+  "canPause": false,
+  "group": "output",
+  "input": {
+   "accepts": [
+    "pdf",
+    "note"
+   ]
+  },
+  "isAi": false,
+  "kind": "output.open_panel",
+  "outputs": {
+   "mode": "fixed",
+   "ports": [
+    {
+     "id": "main",
+     "produces": {
+      "kind": "pass_through"
+     }
+    }
+   ]
+  },
+  "params": [
+   {
+    "default": null,
+    "kind": "integer",
+    "max": 100000.0,
+    "min": 1.0,
+    "name": "page",
+    "required": false,
+    "supportsTemplates": false
+   }
+  ]
+ }
+]

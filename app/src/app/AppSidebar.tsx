@@ -7,6 +7,7 @@ import { Settings } from "@/components/animate-ui/icons/settings";
 import { Sparkles } from "@/components/animate-ui/icons/sparkles";
 import { Sun } from "@/components/animate-ui/icons/sun";
 import { AnimatedLogoMark, Wordmark } from "@/brand/Logo";
+import { Workflow } from "@/components/animate-ui/icons/workflow";
 import { Badge } from "@/components/ui/badge";
 import {
   Sidebar,
@@ -20,6 +21,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { useFolio } from "@/folio/folio";
 import { usePreferences } from "@/settings/preferences";
@@ -40,7 +42,11 @@ function NavItem({
 }) {
   const { view: current, navigate } = useNavigation();
   const { playSound } = useFolio();
-  const active = current === view || (view === "agents" && current === "agents:triggers");
+  const { setOpenMobile } = useSidebar();
+  const active =
+    current === view ||
+    (view === "flows" && current.startsWith("flow:")) ||
+    (view === "agents" && current === "agents:triggers");
   return (
     <SidebarMenuItem>
       <AnimateIcon animateOnHover asChild>
@@ -50,6 +56,8 @@ function NavItem({
           onClick={() => {
             if (!active) playSound("click");
             navigate(view);
+            // In a narrow window the sidebar covers the page it just opened.
+            setOpenMobile(false);
           }}
         >
           <Icon />
@@ -116,6 +124,7 @@ export function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <NavItem view="home" label="Início" icon={House} />
+              <NavItem view="flows" label="Fluxos" icon={Workflow} />
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

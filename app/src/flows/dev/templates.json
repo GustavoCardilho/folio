@@ -1,0 +1,681 @@
+[
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "classify"
+    },
+    {
+     "from": "classify",
+     "output": "article",
+     "to": "convert_article"
+    },
+    {
+     "from": "convert_article",
+     "output": "main",
+     "to": "summarize_article"
+    },
+    {
+     "from": "summarize_article",
+     "output": "main",
+     "to": "save_summary"
+    },
+    {
+     "from": "save_summary",
+     "output": "main",
+     "to": "notify_done"
+    },
+    {
+     "from": "classify",
+     "output": "invoice",
+     "to": "number_invoice"
+    },
+    {
+     "from": "number_invoice",
+     "output": "main",
+     "to": "save_invoice"
+    },
+    {
+     "from": "save_invoice",
+     "output": "main",
+     "to": "notify_done"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_downloads_triage",
+   "name": "Organizar PDFs de Downloads",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.folder",
+     "name": "Novo PDF em Downloads",
+     "onError": "stop",
+     "params": {
+      "path": "~/Downloads"
+     },
+     "position": {
+      "x": 0.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "classify",
+     "keep": false,
+     "kind": "ai.decide",
+     "name": "Identificar o tipo de PDF",
+     "onError": "stop",
+     "params": {
+      "agent": "default",
+      "choices": [
+       {
+        "id": "article",
+        "label": "Artigo"
+       },
+       {
+        "id": "invoice",
+        "label": "Fatura"
+       }
+      ],
+      "question": "Este PDF é um artigo para leitura ou uma fatura/boleto?"
+     },
+     "position": {
+      "x": 280.0,
+      "y": 140.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "convert_article",
+     "keep": true,
+     "kind": "pdf.convert",
+     "name": "Converter artigo em nota",
+     "onError": "continue",
+     "params": {
+      "includeFigures": true,
+      "keepAlignment": false
+     },
+     "position": {
+      "x": 580.0,
+      "y": 40.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "summarize_article",
+     "keep": false,
+     "kind": "ai.ask",
+     "name": "Resumir artigo",
+     "onError": "continue",
+     "params": {
+      "agent": "default",
+      "instruction": "Resuma o artigo {{file.name}} em pontos claros: objetivo, método e conclusões.",
+      "mode": "each"
+     },
+     "position": {
+      "x": 860.0,
+      "y": 40.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "save_summary",
+     "keep": false,
+     "kind": "output.save_note",
+     "name": "Salvar resumo",
+     "onError": "stop",
+     "params": {
+      "title": "Resumo - {{file.stem}}"
+     },
+     "position": {
+      "x": 1140.0,
+      "y": 40.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "number_invoice",
+     "keep": false,
+     "kind": "pdf.number_pages",
+     "name": "Numerar páginas da fatura",
+     "onError": "stop",
+     "params": {
+      "format": "{n} de {total}",
+      "position": "bottom-right",
+      "startAt": 1
+     },
+     "position": {
+      "x": 580.0,
+      "y": 240.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "save_invoice",
+     "keep": false,
+     "kind": "output.save_copy",
+     "name": "Guardar cópia em Faturas",
+     "onError": "stop",
+     "params": {
+      "subfolder": "Faturas"
+     },
+     "position": {
+      "x": 860.0,
+      "y": 240.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "notify_done",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Avisar ao terminar",
+     "onError": "continue",
+     "params": {
+      "message": "Organizei {{file.name}} para você.",
+      "tone": "success"
+     },
+     "position": {
+      "x": 1420.0,
+      "y": 140.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "downloads-triage"
+ },
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "summarize"
+    },
+    {
+     "from": "summarize",
+     "output": "main",
+     "to": "save_note"
+    },
+    {
+     "from": "save_note",
+     "output": "main",
+     "to": "notify"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_summarize_notes",
+   "name": "Resumir cada nota convertida",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.event",
+     "name": "Quando uma nota ficar pronta",
+     "onError": "stop",
+     "params": {
+      "nameContains": "",
+      "outcome": "done",
+      "tools": [
+       "convert"
+      ]
+     },
+     "position": {
+      "x": 0.0,
+      "y": 100.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "summarize",
+     "keep": false,
+     "kind": "ai.ask",
+     "name": "Resumir com IA",
+     "onError": "continue",
+     "params": {
+      "agent": "default",
+      "instruction": "Escreva um resumo objetivo de {{file.name}} com as ideias centrais e termos importantes.",
+      "mode": "each"
+     },
+     "position": {
+      "x": 300.0,
+      "y": 100.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "save_note",
+     "keep": false,
+     "kind": "output.save_note",
+     "name": "Salvar resumo como nota",
+     "onError": "stop",
+     "params": {
+      "title": "Resumo - {{file.stem}}"
+     },
+     "position": {
+      "x": 600.0,
+      "y": 100.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "notify",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Avisar pelo Folio",
+     "onError": "continue",
+     "params": {
+      "message": "Pronto! Resumi {{count}} nota(s) para você.",
+      "tone": "success"
+     },
+     "position": {
+      "x": 900.0,
+      "y": 100.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "summarize-new-notes"
+ },
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "number_pages"
+    },
+    {
+     "from": "number_pages",
+     "output": "main",
+     "to": "open_panel"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_number_merged",
+   "name": "Numerar páginas de PDFs mesclados",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.event",
+     "name": "Quando terminar uma mesclagem",
+     "onError": "stop",
+     "params": {
+      "nameContains": "",
+      "outcome": "done",
+      "tools": [
+       "merge"
+      ]
+     },
+     "position": {
+      "x": 0.0,
+      "y": 100.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "number_pages",
+     "keep": true,
+     "kind": "pdf.number_pages",
+     "name": "Adicionar números de página",
+     "onError": "stop",
+     "params": {
+      "format": "{n} de {total}",
+      "position": "bottom-right",
+      "startAt": 1
+     },
+     "position": {
+      "x": 300.0,
+      "y": 100.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "open_panel",
+     "keep": false,
+     "kind": "output.open_panel",
+     "name": "Abrir no painel",
+     "onError": "continue",
+     "params": {},
+     "position": {
+      "x": 600.0,
+      "y": 100.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "number-merged-pdfs"
+ },
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "ask_explain"
+    },
+    {
+     "from": "ask_explain",
+     "output": "main",
+     "to": "notify"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_explain_failure",
+   "name": "Explicar falhas e sugerir solução",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.event",
+     "name": "Quando alguma tarefa falhar",
+     "onError": "stop",
+     "params": {
+      "nameContains": "",
+      "outcome": "failed",
+      "tools": []
+     },
+     "position": {
+      "x": 0.0,
+      "y": 100.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "ask_explain",
+     "keep": false,
+     "kind": "ai.ask",
+     "name": "Pedir diagnóstico à IA",
+     "onError": "stop",
+     "params": {
+      "agent": "default",
+      "instruction": "Explique em poucas linhas por que o arquivo {{file.name}} falhou e sugira o próximo passo para resolver.",
+      "mode": "each"
+     },
+     "position": {
+      "x": 300.0,
+      "y": 100.0
+     },
+     "retries": 1
+    },
+    {
+     "id": "notify",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Mostrar sugestão",
+     "onError": "continue",
+     "params": {
+      "message": "{{step.ask_explain}}",
+      "tone": "warning"
+     },
+     "position": {
+      "x": 600.0,
+      "y": 100.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "explain-failure"
+ },
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "watermark"
+    },
+    {
+     "from": "watermark",
+     "output": "main",
+     "to": "approve"
+    },
+    {
+     "from": "approve",
+     "output": "approved",
+     "to": "protect"
+    },
+    {
+     "from": "protect",
+     "output": "main",
+     "to": "notify_ok"
+    },
+    {
+     "from": "approve",
+     "output": "rejected",
+     "to": "notify_rejected"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_prepare_sharing",
+   "name": "Preparar PDF para envio seguro",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.manual",
+     "name": "Escolher PDFs",
+     "onError": "stop",
+     "params": {},
+     "position": {
+      "x": 0.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "watermark",
+     "keep": false,
+     "kind": "pdf.watermark",
+     "name": "Aplicar marca d'água",
+     "onError": "stop",
+     "params": {
+      "angle": -45,
+      "mode": "text",
+      "opacity": 0.2,
+      "position": "center",
+      "text": "CONFIDENCIAL - {{date}}"
+     },
+     "position": {
+      "x": 280.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "approve",
+     "keep": false,
+     "kind": "logic.approval",
+     "name": "Confirmar antes de proteger",
+     "onError": "stop",
+     "params": {
+      "message": "Tudo certo para proteger {{count}} PDF(s) com senha?"
+     },
+     "position": {
+      "x": 560.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "protect",
+     "keep": false,
+     "kind": "pdf.protect",
+     "name": "Proteger com senha",
+     "onError": "stop",
+     "params": {},
+     "position": {
+      "x": 840.0,
+      "y": 60.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "notify_ok",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Avisar conclusão",
+     "onError": "continue",
+     "params": {
+      "message": "Pronto! {{count}} PDF(s) marcados e protegidos.",
+      "tone": "success"
+     },
+     "position": {
+      "x": 1120.0,
+      "y": 60.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "notify_rejected",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Avisar cancelamento",
+     "onError": "continue",
+     "params": {
+      "message": "Proteção cancelada por você.",
+      "tone": "info"
+     },
+     "position": {
+      "x": 840.0,
+      "y": 240.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "prepare-for-sharing"
+ },
+ {
+  "flow": {
+   "createdBy": "user",
+   "edges": [
+    {
+     "from": "trigger",
+     "output": "main",
+     "to": "check_pages"
+    },
+    {
+     "from": "check_pages",
+     "output": "yes",
+     "to": "split_ten"
+    },
+    {
+     "from": "split_ten",
+     "output": "main",
+     "to": "join_all"
+    },
+    {
+     "from": "check_pages",
+     "output": "no",
+     "to": "join_all"
+    },
+    {
+     "from": "join_all",
+     "output": "main",
+     "to": "notify"
+    }
+   ],
+   "enabled": false,
+   "id": "tpl_split_large_pdfs",
+   "name": "Dividir PDFs longos em partes",
+   "nodes": [
+    {
+     "id": "trigger",
+     "keep": false,
+     "kind": "trigger.manual",
+     "name": "Escolher PDFs",
+     "onError": "stop",
+     "params": {},
+     "position": {
+      "x": 0.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "check_pages",
+     "keep": false,
+     "kind": "logic.if",
+     "name": "Mais de 20 páginas?",
+     "onError": "stop",
+     "params": {
+      "field": "pages",
+      "op": "gt",
+      "value": "20"
+     },
+     "position": {
+      "x": 280.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "split_ten",
+     "keep": false,
+     "kind": "pdf.split",
+     "name": "Dividir a cada 10 páginas",
+     "onError": "continue",
+     "params": {
+      "every": 10,
+      "mode": "every"
+     },
+     "position": {
+      "x": 580.0,
+      "y": 60.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "join_all",
+     "keep": false,
+     "kind": "logic.merge_all",
+     "name": "Juntar tudo",
+     "onError": "stop",
+     "params": {},
+     "position": {
+      "x": 880.0,
+      "y": 140.0
+     },
+     "retries": 0
+    },
+    {
+     "id": "notify",
+     "keep": false,
+     "kind": "output.notify",
+     "name": "Avisar pelo Folio",
+     "onError": "continue",
+     "params": {
+      "message": "Pronto! {{count}} arquivo(s) prontos na pasta de saída.",
+      "tone": "success"
+     },
+     "position": {
+      "x": 1160.0,
+      "y": 140.0
+     },
+     "retries": 0
+    }
+   ],
+   "v": 1
+  },
+  "slug": "split-large-pdfs"
+ }
+]

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   blur,
@@ -16,6 +16,8 @@ import { FolioFeed } from "@/folio/FolioFeed";
 import { FolioProvider, useFolio } from "@/folio/folio";
 import { LiveEventsProvider } from "@/folio/live";
 import { MascotButton } from "@/folio/MascotButton";
+import { FlowsProvider } from "@/flows/flows";
+import { FlowsPage } from "@/flows/FlowsPage";
 import { HomePage } from "@/pages/HomePage";
 import { IntegrationsPage } from "@/pages/IntegrationsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
@@ -32,10 +34,21 @@ import { AppSidebar } from "./AppSidebar";
 import { ConfigProvider } from "./config";
 import { NavigationProvider, useNavigation, type ViewId } from "./navigation";
 
+/** The canvas and its libraries are only loaded by who opens a flow. */
+const FlowEditorPage = lazy(() => import("@/flows/editor/FlowEditorPage"));
+
 function ViewContent({ view }: { view: ViewId }) {
   if (view === "home") return <HomePage />;
   if (view === "settings") return <SettingsPage />;
   if (view === "integrations") return <IntegrationsPage />;
+  if (view === "flows") return <FlowsPage />;
+  if (view.startsWith("flow:")) {
+    return (
+      <Suspense fallback={<div className="h-svh" aria-busy="true" />}>
+        <FlowEditorPage id={view.slice("flow:".length)} />
+      </Suspense>
+    );
+  }
   if (view === "agents" || view === "agents:triggers") return <AgentsPage />;
   const tool = findTool(view.slice("tool:".length));
   if (!tool) return <HomePage />;
@@ -112,9 +125,11 @@ export function App() {
                         <ChatProvider>
                           <DefaultAgentSync />
                           <LiveEventsProvider>
-                            <TooltipProvider delayDuration={300}>
-                              <Shell />
-                            </TooltipProvider>
+                            <FlowsProvider>
+                              <TooltipProvider delayDuration={300}>
+                                <Shell />
+                              </TooltipProvider>
+                            </FlowsProvider>
                           </LiveEventsProvider>
                         </ChatProvider>
                       </ConverterProvider>
