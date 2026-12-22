@@ -568,3 +568,37 @@ fn the_background_watch_starts_and_stops_from_a_plain_thread() {
     bench.until("run", || bench.store().runs(&flow).unwrap().pop());
     bench.engine.shutdown();
 }
+
+/// The shapes `app/src/flows/api.ts` declares.
+#[test]
+fn events_and_errors_have_the_shape_the_pages_read() {
+    let of = |event| serde_json::to_value(FlowNotice::Host(event)).unwrap();
+    assert_eq!(
+        of(HostEvent::FlowsChanged {
+            flow_id: Some("f".into()),
+            change: Some(FlowChange::Added),
+            created_by: Some(CreatedBy::Chat),
+            own: false,
+        }),
+        json!({ "type": "flows_changed", "flow_id": "f", "change": "added", "created_by": "chat", "own": false })
+    );
+    let queued = HostEvent::RunQueued {
+        run_id: "r".into(),
+        flow_id: "f".into(),
+        name: "n".into(),
+        trigger: RunTrigger { kind: "daily".into(), ..RunTrigger::default() },
+        test: false,
+    };
+    assert_eq!(of(queued)["trigger"], json!({ "kind": "daily", "files": [] }));
+    let run = FlowNotice::Run(FlowEvent::StepSkipped { run_id: "r".into(), node_id: "n".into() });
+    assert_eq!(serde_json::to_value(run).unwrap(), json!({ "type": "step_skipped", "run_id": "r", "node_id": "n" }));
+    assert_eq!(
+        serde_json::to_value(FlowCommandError::from("needs_files")).unwrap(),
+        json!({ "code": "needs_files", "detail": null })
+    );
+    let catalogue = serde_json::to_value(commands::flow_catalogue()).unwrap();
+    let decide = catalogue["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "ai.decide").unwrap();
+    assert_eq!(decide["outputs"]["mode"], "dynamic_choices");
+    assert_eq!(decide["outputs"]["fallback_id"], "unknown");
+    assert!(commands::flow_templates().iter().all(|t| t.flow.id.is_empty()));
+}
