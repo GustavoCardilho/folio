@@ -8,6 +8,10 @@
 pub mod config;
 mod crossref;
 mod engine;
+pub mod inputs;
+mod library;
+
+pub use library::Library;
 
 use folio_core::layout::{self, LayoutOptions};
 use folio_core::markdown::{self, RenderOptions};
@@ -45,13 +49,24 @@ pub struct ConvertReport {
     pub warnings: Vec<String>,
 }
 
-/// Convert one PDF into an Obsidian note.
+/// Convert one PDF into a Markdown note.
 pub fn convert_file(pdf: &Path, opts: &ConvertOptions) -> anyhow::Result<ConvertReport> {
+    let library = Library::open(&opts.vault.join(&opts.folder))?;
+    convert_file_in(pdf, opts, &library)
+}
+
+/// Convert one PDF of a batch. `library` is opened once on the batch's
+/// destination and shared by all of its conversions.
+pub fn convert_file_in(
+    pdf: &Path,
+    opts: &ConvertOptions,
+    library: &Library,
+) -> anyhow::Result<ConvertReport> {
     let source_name = pdf
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document.pdf".into());
-    let note_dir = opts.vault.join(&opts.folder);
+    let note_dir = library.dir().to_path_buf();
     fs::create_dir_all(&note_dir)?;
 
     // A note made from the same source file counts as "this article": never
