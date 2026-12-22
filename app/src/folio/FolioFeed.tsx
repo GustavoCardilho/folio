@@ -11,14 +11,19 @@ import {
   useShouldReduceMotion,
   useTempoTransition,
 } from "@animate-ui/react/utils/motion";
+import { Check, CircleAlert, LoaderCircle, MessageCircle } from "lucide-react";
 
+import { revealFile } from "@/api";
 import { ChevronDown } from "@/components/animate-ui/icons/chevron-down";
 import { X } from "@/components/animate-ui/icons/x";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Message, MessageAvatar, MessageContent, MessageGroup } from "@/components/ui/message";
+import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { usePanel } from "@/panel/panel";
+import { useChat } from "./chat";
 import {
   autoDismissDelay,
   expressionForTone,
@@ -28,17 +33,28 @@ import {
   unreadMessages,
 } from "./feed";
 import { useFolio, type FolioMessage, type FolioTone } from "./folio";
+import { useLiveEvents } from "./live";
+import { describeLiveJob, type LiveJobState } from "./live-events";
 import { Mascot } from "./Mascot";
 
+export interface FolioFeedProps {
+  /**
+   * `"floating"` sits above the bottom-right mascot button when chat is closed;
+   * `"inline"` renders inside the open chat column so Folio's notices and live
+   * job cards always show where the user is looking.
+   */
+  variant?: "floating" | "inline";
+}
+
 /**
- * "Folio speaking": a conversation dock at the bottom-right of the content
- * area. Messages arrive as chat bubbles from the mascot (after a short typing
- * indicator), group when they come close together, leave on their own unless
- * they are errors or offer actions, and the whole dock folds into the mascot
- * with an unread badge.
+ * "Folio speaking": a conversation dock for Folio's messages and live CLI/chat
+ * job cards. Never covers the bottom-right mascot button or page actions.
  */
-export function FolioFeed() {
+export function FolioFeed({ variant = "floating" }: FolioFeedProps) {
   const { messages, dismiss, clear, playSound } = useFolio();
+  const { liveJobs, dismissLiveJob, clearLiveJobs } = useLiveEvents();
+  const { chatOpen, openDocument } = usePanel();
+  const { askFolioWithFile } = useChat();
   const [collapsed, setCollapsed] = useState(false);
   const [seenWhenCollapsed, setSeenWhenCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [hovered, setHovered] = useState(false);
@@ -49,8 +65,14 @@ export function FolioFeed() {
   const shown = visible.slice(-MAX_VISIBLE);
   const hiddenCount = visible.length - shown.length;
   const unread = collapsed ? unreadMessages(messages, seenWhenCollapsed) : [];
+  const activeLiveJobs = liveJobs.filter((j) => j.phase === "started" || j.phase === "progress");
+  const hasAnything = shown.length > 0 || pending.length > 0 || liveJobs.length > 0;
 
-  useAutoDismiss(shown, hovered || collapsed, dismiss);
+  // Render in only one place at a time: inline inside chat when open, floating when closed.
+  const hiddenByPlacement =
+    (variant === "floating" && chatOpen) || (variant === "inline" && !chatOpen);
+
+  useAutoDismiss(shown, hovered || collapsed || hiddenByPlacement, dismiss);
 
   const collapse = useCallback(() => {
     setSeenWhenCollapsed(new Set(messages.map((m) => m.id)));
@@ -74,23 +96,67 @@ export function FolioFeed() {
 
   const clearAll = useCallback(() => {
     clear();
+    clearLiveJobs();
     playSound("click");
-  }, [clear, playSound]);
+  }, [clear, clearLiveJobs, playSound]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !collapsed) {
+    if (event.key === "Escape" && !collapsed && variant === "floating") {
       event.stopPropagation();
       collapse();
     }
   };
 
-  const open = !collapsed && (shown.length > 0 || pending.length > 0);
+  if (hiddenByPlacement) return null;
+
+  const open = !collapsed && hasAnything;
+
+  if (variant === "inline") {
+    if (!hasAnything) return null;
+    return (
+      <ReducedMotionConfig>
+        <section
+          aria-label="Mensagens do Folio"
+          data-testid="folio-feed-inline"
+          className="max-h-56 shrink-0 overflow-y-auto border-t border-border/60 bg-muted/25 px-3 py-2"
+          onPointerEnter={() => setHovered(true)}
+          onPointerLeave={() => setHovered(false)}
+          onFocus={() => setHovered(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+          }}
+        >
+          <div className="flex flex-col gap-1.5">
+            {liveJobs.map((job) => (
+              <LiveJobCard
+                key={job.run}
+                job={job}
+                compact
+                onOpenDoc={openDocument}
+                onAskFolio={askFolioWithFile}
+                onDismiss={dismissLiveJob}
+              />
+            ))}
+            {shown.map((message) => (
+              <FeedBubble
+                key={message.id}
+                message={message}
+                isLast
+                onDismiss={dismissOne}
+              />
+            ))}
+          </div>
+        </section>
+      </ReducedMotionConfig>
+    );
+  }
 
   return (
     <ReducedMotionConfig>
       <section
         aria-label="Mensagens do Folio"
-        className="pointer-events-none absolute right-4 bottom-4 z-30 flex w-[min(23rem,calc(100%-2rem))] flex-col items-end"
+        data-testid="folio-feed-floating"
+        className="pointer-events-none absolute right-4 bottom-[4.75rem] z-30 flex w-[min(23rem,calc(100%-2rem))] flex-col items-end"
         onKeyDown={onKeyDown}
       >
         <AnimatePresence mode="popLayout" initial={false}>
@@ -99,14 +165,23 @@ export function FolioFeed() {
               key="stack"
               shown={shown}
               typing={pending[0]}
+              liveJobs={liveJobs}
               hiddenCount={hiddenCount}
               onHoverChange={setHovered}
               onCollapse={collapse}
               onClear={clearAll}
               onDismiss={dismissOne}
+              onOpenDoc={openDocument}
+              onAskFolio={askFolioWithFile}
+              onDismissLiveJob={dismissLiveJob}
             />
-          ) : collapsed ? (
-            <CollapsedButton key="button" unread={unread} onExpand={expand} />
+          ) : collapsed && (unread.length > 0 || activeLiveJobs.length > 0 || messages.length > 0 || liveJobs.length > 0) ? (
+            <CollapsedPill
+              key="pill"
+              unreadCount={unread.length + activeLiveJobs.length}
+              hasError={unread.some((m) => m.tone === "error")}
+              onExpand={expand}
+            />
           ) : null}
         </AnimatePresence>
       </section>
@@ -190,20 +265,28 @@ type Row =
 function Stack({
   shown,
   typing,
+  liveJobs,
   hiddenCount,
   onHoverChange,
   onCollapse,
   onClear,
   onDismiss,
+  onOpenDoc,
+  onAskFolio,
+  onDismissLiveJob,
   ref,
 }: {
   shown: FolioMessage[];
   typing: FolioMessage | undefined;
+  liveJobs: LiveJobState[];
   hiddenCount: number;
   onHoverChange: (hovered: boolean) => void;
   onCollapse: () => void;
   onClear: () => void;
   onDismiss: (id: string) => void;
+  onOpenDoc: (doc: { kind: "pdf" | "note"; path: string }) => void;
+  onAskFolio: (path: string) => void;
+  onDismissLiveJob: (run: string) => void;
   ref?: Ref<HTMLDivElement>;
 }) {
   const enter = useTempoTransition(spring.toast);
@@ -213,7 +296,7 @@ function Stack({
   // The typing row takes the pending message's id, so it turns into that bubble in place.
   if (typing) rows.push({ kind: "typing", id: typing.id, createdAt: typing.createdAt });
   const groups = groupMessages(rows);
-  const total = shown.length + hiddenCount;
+  const total = shown.length + hiddenCount + liveJobs.length;
 
   return (
     <motion.div
@@ -232,38 +315,203 @@ function Stack({
     >
       <Toolbar hiddenCount={hiddenCount} canClear={total > 1} onCollapse={onCollapse} onClear={onClear} />
 
-      <LayoutGroup>
-        <MessageGroup className="w-full gap-0" role="log" aria-live="polite" aria-relevant="additions">
-          <AnimatePresence initial={false} mode="popLayout">
-            {groups.flatMap((group, g) => {
-              const last = group.items[group.items.length - 1];
-              const tone = last.kind === "message" ? last.message.tone : "info";
-              return group.items.map((row, i) => (
-                <motion.div
-                  key={row.id}
-                  layout="position"
-                  className={cn("w-full", i === 0 && g > 0 ? "pt-3" : i > 0 && "pt-1")}
-                  style={{ originX: 0, originY: 1 }}
-                  initial={{ opacity: 0, y: "150%", scale: scale.toast, filter: blur.surface }}
-                  animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)", transition: enter }}
-                  exit={{ opacity: 0, scale: scale.toast, filter: blur.surface, transition: leave }}
-                  transition={enter}
-                >
-                  <FeedRow
-                    row={row}
-                    isLast={row === last}
-                    groupKey={group.key}
-                    avatarTone={tone}
-                    typingAvatar={last.kind === "typing"}
-                    onDismiss={onDismiss}
-                  />
-                </motion.div>
-              ));
-            })}
-          </AnimatePresence>
-        </MessageGroup>
-      </LayoutGroup>
+      {liveJobs.length > 0 ? (
+        <div className="flex w-full flex-col gap-1.5" data-testid="live-job-cards">
+          {liveJobs.map((job) => (
+            <LiveJobCard
+              key={job.run}
+              job={job}
+              onOpenDoc={onOpenDoc}
+              onAskFolio={onAskFolio}
+              onDismiss={onDismissLiveJob}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {groups.length > 0 ? (
+        <LayoutGroup>
+          <MessageGroup className="w-full gap-0" role="log" aria-live="polite" aria-relevant="additions">
+            <AnimatePresence initial={false} mode="popLayout">
+              {groups.flatMap((group, g) => {
+                const last = group.items[group.items.length - 1];
+                const tone = last.kind === "message" ? last.message.tone : "info";
+                return group.items.map((row, i) => (
+                  <motion.div
+                    key={row.id}
+                    layout="position"
+                    className={cn("w-full", i === 0 && g > 0 ? "pt-3" : i > 0 && "pt-1")}
+                    style={{ originX: 0, originY: 1 }}
+                    initial={{ opacity: 0, y: "150%", scale: scale.toast, filter: blur.surface }}
+                    animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)", transition: enter }}
+                    exit={{ opacity: 0, scale: scale.toast, filter: blur.surface, transition: leave }}
+                    transition={enter}
+                  >
+                    <FeedRow
+                      row={row}
+                      isLast={row === last}
+                      groupKey={group.key}
+                      avatarTone={tone}
+                      typingAvatar={last.kind === "typing"}
+                      onDismiss={onDismiss}
+                    />
+                  </motion.div>
+                ));
+              })}
+            </AnimatePresence>
+          </MessageGroup>
+        </LayoutGroup>
+      ) : null}
     </motion.div>
+  );
+}
+
+/** One updating card per CLI/chat/automation job run. */
+function LiveJobCard({
+  job,
+  compact = false,
+  onOpenDoc,
+  onAskFolio,
+  onDismiss,
+}: {
+  job: LiveJobState;
+  compact?: boolean;
+  onOpenDoc: (doc: { kind: "pdf" | "note"; path: string }) => void;
+  onAskFolio: (path: string) => void;
+  onDismiss: (run: string) => void;
+}) {
+  const { say, playSound } = useFolio();
+  const info = describeLiveJob(job);
+  const percent =
+    job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0;
+
+  const isSuccess = info.tone === "success";
+  const isError = info.tone === "error";
+  const isProgress = info.tone === "progress";
+
+  const reveal = (path: string) => {
+    playSound("click");
+    void revealFile(path).catch((err) => {
+      say({
+        tone: "error",
+        text: "Não consegui abrir a pasta do arquivo.",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    });
+  };
+
+  return (
+    <div
+      role={isError ? "alert" : "status"}
+      data-testid="live-job-card"
+      data-run={job.run}
+      data-phase={job.phase}
+      className={cn(
+        "relative w-full rounded-xl border text-xs shadow-md transition-colors",
+        compact ? "px-3 py-2 shadow-2xs" : "px-3.5 py-2.5",
+        isSuccess &&
+          "border-success-border bg-success-surface text-success-foreground",
+        isError &&
+          "border-destructive/30 bg-[color-mix(in_oklch,var(--destructive)_11%,var(--background))] text-foreground dark:bg-[color-mix(in_oklch,var(--destructive)_20%,var(--background))]",
+        isProgress && "border-border/70 bg-card text-foreground",
+      )}
+    >
+      <div className="flex items-start gap-2 pr-5">
+        <span className="mt-0.5 shrink-0" aria-hidden="true">
+          {isProgress ? (
+            <LoaderCircle className="size-3.5 animate-spin text-primary motion-reduce:animate-none" />
+          ) : isSuccess ? (
+            <Check className="size-3.5 text-success-foreground" />
+          ) : (
+            <CircleAlert className="size-3.5 text-destructive" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-pretty">{info.title}</span>
+            <span className="rounded-full bg-background/60 px-1.5 py-0.2 text-[10px] text-muted-foreground">
+              {info.originLabel}
+            </span>
+          </div>
+          {info.subtitle ? (
+            <p
+              className={cn(
+                "mt-0.5 truncate text-[11px]",
+                isSuccess ? "text-success-foreground/85" : "text-muted-foreground",
+              )}
+              title={info.subtitle}
+            >
+              {info.subtitle}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      {isProgress && job.total > 0 ? (
+        <div className="mt-2 flex items-center gap-2">
+          <Progress value={percent} className="h-1.5 flex-1" />
+          <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+            {job.done}/{job.total}
+          </span>
+        </div>
+      ) : null}
+
+      {isSuccess && info.primaryOutput ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 rounded-full border-success-border bg-background/85 px-2.5 text-[11px] text-foreground hover:bg-background dark:bg-background/45 dark:hover:bg-background/70"
+            onClick={() => {
+              playSound("click");
+              onOpenDoc(info.primaryOutput!);
+              onDismiss(job.run);
+            }}
+          >
+            {info.primaryOutput.kind === "pdf" ? "Ver PDF" : "Ler nota"}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 rounded-full border-success-border bg-background/85 px-2.5 text-[11px] text-foreground hover:bg-background dark:bg-background/45 dark:hover:bg-background/70"
+            onClick={() => reveal(info.primaryOutput!.path)}
+          >
+            Mostrar na pasta
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 rounded-full border-success-border bg-background/85 px-2.5 text-[11px] text-foreground hover:bg-background dark:bg-background/45 dark:hover:bg-background/70"
+            onClick={() => {
+              onAskFolio(info.primaryOutput!.path);
+              onDismiss(job.run);
+            }}
+          >
+            <MessageCircle className="size-3" />
+            Perguntar ao Folio
+          </Button>
+        </div>
+      ) : null}
+
+      {!isProgress ? (
+        <button
+          type="button"
+          aria-label="Dispensar cartão"
+          onClick={() => onDismiss(job.run)}
+          className={cn(
+            "absolute top-2 right-2 grid size-5 place-items-center rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            isError
+              ? "text-destructive/75 hover:bg-destructive/10 hover:text-destructive"
+              : "text-success-foreground/75 hover:bg-success-foreground/10 hover:text-success-foreground",
+          )}
+        >
+          <X className="size-3" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -498,24 +746,24 @@ function Detail({ text }: { text: string }) {
 /* Collapsed                                                                 */
 /* ------------------------------------------------------------------------ */
 
-function CollapsedButton({
-  unread,
+function CollapsedPill({
+  unreadCount,
+  hasError,
   onExpand,
   ref,
 }: {
-  unread: FolioMessage[];
+  unreadCount: number;
+  hasError: boolean;
   onExpand: () => void;
   ref?: Ref<HTMLButtonElement>;
 }) {
   const pop = useTempoTransition(spring.pop);
   const leave = useTempoTransition(motionTransition.dismiss);
   const press = useTempoTransition(spring.press);
-  const latest = unread[unread.length - 1];
-  const hasError = unread.some((m) => m.tone === "error");
   const label =
-    unread.length === 0
-      ? "Abrir mensagens do Folio"
-      : `Abrir mensagens do Folio, ${unread.length} ${unread.length === 1 ? "nova" : "novas"}`;
+    unreadCount === 0
+      ? "Mostrar mensagens do Folio"
+      : `Mostrar mensagens do Folio, ${unreadCount} ${unreadCount === 1 ? "nova" : "novas"}`;
 
   return (
     <motion.button
@@ -523,16 +771,16 @@ function CollapsedButton({
       type="button"
       aria-label={label}
       onClick={onExpand}
-      className="pointer-events-auto relative grid size-12 place-items-center rounded-full border bg-background shadow-lg outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="pointer-events-auto relative inline-flex items-center gap-2 rounded-full border bg-background/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
       style={{ originX: 1, originY: 1 }}
       initial={{ opacity: 0, scale: scale.tooltip, filter: blur.surface }}
       animate={{ opacity: 1, scale: 1, filter: "blur(0px)", transition: pop }}
       exit={{ opacity: 0, scale: scale.tooltip, filter: blur.surface, transition: leave }}
       whileTap={{ scale: scale.press, transition: press }}
     >
-      <Mascot size={32} expression={latest ? expressionForTone(latest.tone) : "happy"} animate={latest?.id} />
+      <span>Avisos do Folio</span>
       <AnimatePresence>
-        {unread.length > 0 && <UnreadBadge count={unread.length} alert={hasError} />}
+        {unreadCount > 0 ? <UnreadBadge count={unreadCount} alert={hasError} /> : null}
       </AnimatePresence>
     </motion.button>
   );
@@ -558,7 +806,7 @@ function UnreadBadge({ count, alert }: { count: number; alert: boolean }) {
       ref={scope}
       aria-hidden="true"
       className={cn(
-        "absolute -top-1 -right-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ring-2 ring-background",
+        "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums",
         alert ? "bg-destructive text-white" : "bg-primary text-primary-foreground",
       )}
       initial={{ opacity: 0, scale: scale.icon }}

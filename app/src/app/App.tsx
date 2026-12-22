@@ -8,8 +8,11 @@ import {
 
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatProvider } from "@/folio/chat";
 import { FolioFeed } from "@/folio/FolioFeed";
 import { FolioProvider } from "@/folio/folio";
+import { LiveEventsProvider } from "@/folio/live";
+import { MascotButton } from "@/folio/MascotButton";
 import { HomePage } from "@/pages/HomePage";
 import { IntegrationsPage } from "@/pages/IntegrationsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
@@ -25,6 +28,7 @@ import { findTool } from "@/tools/registry";
 import { AppSidebar } from "./AppSidebar";
 import { ConfigProvider } from "./config";
 import { NavigationProvider, useNavigation, type ViewId } from "./navigation";
+import { UnsavedWorkProvider } from "./unsaved";
 
 function ViewContent({ view }: { view: ViewId }) {
   if (view === "home") return <HomePage />;
@@ -67,7 +71,8 @@ function Shell() {
             <div className="h-full overflow-y-auto">
               <AnimatedView />
             </div>
-            <FolioFeed />
+            <FolioFeed variant="floating" />
+            <MascotButton />
           </div>
         </SidePanel>
       </SidebarInset>
@@ -81,21 +86,27 @@ export function App() {
       <PreferencesProvider>
         <FolioProvider>
           <ConfigProvider>
-            <NavigationProvider>
-              <PanelProvider>
-                <ReaderProvider>
-                  <PdfReaderProvider>
-                    <MergerProvider>
-                      <ConverterProvider>
-                        <TooltipProvider delayDuration={300}>
-                          <Shell />
-                        </TooltipProvider>
-                      </ConverterProvider>
-                    </MergerProvider>
-                  </PdfReaderProvider>
-                </ReaderProvider>
-              </PanelProvider>
-            </NavigationProvider>
+            <UnsavedWorkProvider>
+              <NavigationProvider>
+                <PanelProvider>
+                  <ReaderProvider>
+                    <PdfReaderProvider>
+                      <MergerProvider>
+                        <ConverterProvider>
+                          <ChatProvider>
+                            <LiveEventsProvider>
+                              <TooltipProvider delayDuration={300}>
+                                <Shell />
+                              </TooltipProvider>
+                            </LiveEventsProvider>
+                          </ChatProvider>
+                        </ConverterProvider>
+                      </MergerProvider>
+                    </PdfReaderProvider>
+                  </ReaderProvider>
+                </PanelProvider>
+              </NavigationProvider>
+            </UnsavedWorkProvider>
           </ConfigProvider>
         </FolioProvider>
       </PreferencesProvider>

@@ -4,6 +4,7 @@ import { CircleAlert, FileText, ShieldAlert } from "lucide-react";
 
 import { inspectPdf, pickSavePdfPath, protectPdf, revealFile } from "@/api";
 import { useIncomingFiles } from "@/app/navigation";
+import { useUnsavedWork } from "@/app/unsaved";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
 import { Lock } from "@/components/animate-ui/icons/lock";
 import { SuccessCard, type SuccessCardAction, type SuccessCardFact } from "@/components/SuccessCard";
@@ -135,6 +136,8 @@ export function ProtectPdfPage() {
   useIncomingFiles(PROTECT_TOOL_ID, (files) => {
     if (files[0]) void loadFile(files[0]);
   });
+
+  useUnsavedWork((state.status !== "empty" && !result) || running);
 
   usePdfFileDrop((path) => void loadFile(path), setIsDragging, running);
 

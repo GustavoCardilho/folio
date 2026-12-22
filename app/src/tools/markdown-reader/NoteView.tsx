@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { FileQuestion, Maximize2 } from "lucide-react";
+import { FileQuestion, Maximize2, MessageCircle } from "lucide-react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 
 import { openExternal, openInObsidian, readNote, resolveNoteLink } from "@/api";
@@ -91,6 +91,8 @@ export interface NoteViewProps {
   onBackToLibrary?: () => void;
   /** Full-page mode: pick another Markdown file from disk. */
   onOpenFile?: () => void;
+  /** Panel mode: attach this note and open the Folio chat. */
+  onAskFolio?: () => void;
   /** Panel mode: promote the note to the full-page Markdown reader. */
   onExpandFullScreen?: () => void;
   /** Panel mode: close the side panel. */
@@ -105,6 +107,7 @@ export function NoteView({
   goBack,
   onBackToLibrary,
   onOpenFile,
+  onAskFolio,
   onExpandFullScreen,
   onClose,
 }: NoteViewProps) {
@@ -155,6 +158,21 @@ export function NoteView({
           {note?.fileName}
         </span>
         {note ? <CopyButton text={note.head + note.body} /> : null}
+        {onAskFolio ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="panel-ask-folio"
+            className="shrink-0 text-primary hover:bg-primary/10 hover:text-primary"
+            title="Perguntar ao Folio sobre esta nota"
+            aria-label="Perguntar ao Folio"
+            onClick={onAskFolio}
+          >
+            <MessageCircle className="size-4" />
+            <span className="sr-only @lg:not-sr-only">Perguntar ao Folio</span>
+          </Button>
+        ) : null}
         {note && preferences.obsidianEnabled ? (
           <ToolbarButton icon={ExternalLink} label={copy.openInObsidian} onClick={() => void openObsidian()} />
         ) : null}
