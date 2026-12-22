@@ -5,13 +5,18 @@
 //!       └─ folio_text::extract (Rust) ──► raw runs ───────┴► layout ► markdown ► note
 //! ```
 
+pub mod automations;
 pub mod config;
 mod crossref;
 mod engine;
 pub mod inputs;
 mod library;
+pub mod live;
 
 pub use library::{Library, SkipReason};
+
+/// Embedded agent skill document (`skills/folio/SKILL.md`).
+pub const SKILL_MD: &str = include_str!("../../../skills/folio/SKILL.md");
 
 use folio_core::layout::{self, LayoutOptions};
 use folio_core::markdown::{self, RenderOptions};

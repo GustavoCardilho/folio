@@ -19,14 +19,18 @@ pub struct Config {
     pub python_engine: Option<PathBuf>,
 }
 
-pub fn config_path() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     let non_empty = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
         non_empty("APPDATA")?
     } else {
         non_empty("XDG_CONFIG_HOME").or_else(|| non_empty("HOME").map(|h| h.join(".config")))?
     };
-    Some(base.join("folio").join("config.toml"))
+    Some(base.join("folio"))
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("config.toml"))
 }
 
 /// Load the config; a missing or unreadable file yields defaults.
