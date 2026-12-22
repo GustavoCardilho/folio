@@ -23,6 +23,7 @@ import {
 import { useConfig } from "@/app/config";
 import { toolView, useNavigation } from "@/app/navigation";
 import { useFolio, type FolioAction } from "@/folio/folio";
+import { usePanel } from "@/panel/panel";
 import { usePreferences } from "@/settings/preferences";
 import {
   applyProgressBatch,
@@ -117,6 +118,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { config, update } = useConfig();
   const { preferences } = usePreferences();
   const { view, navigate } = useNavigation();
+  const { openDocument } = usePanel();
   const { openNote: readerOpenNote } = useReader();
   const { addExpandedPdfs: mergerAddExpandedPdfs } = useMerger();
 
@@ -161,9 +163,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
 
   const readNote = useCallback(
     (notePath: string) => {
-      readerOpenNote(notePath);
+      openDocument({ kind: "note", path: notePath });
     },
-    [readerOpenNote],
+    [openDocument],
   );
 
   const openNote = useCallback(

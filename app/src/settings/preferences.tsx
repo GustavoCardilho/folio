@@ -8,6 +8,12 @@ import {
   type ReactNode,
 } from "react";
 
+import {
+  DEFAULT_PANEL_SIZES,
+  sanitizePanelSizes,
+  type PanelSizes,
+} from "@/panel/layout";
+
 /**
  * UI-only preferences, kept in localStorage. Anything the CLI must also read
  * (vault, folder) stays in the shared config file through `api.ts`.
@@ -21,6 +27,8 @@ export interface Preferences {
   soundVolume: number;
   /** When on, finished notes offer "Abrir no Obsidian". */
   obsidianEnabled: boolean;
+  /** Persisted side-panel width percentages (`document`, `chat`). */
+  panelSizes: PanelSizes;
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -28,6 +36,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   soundsEnabled: true,
   soundVolume: 0.6,
   obsidianEnabled: true,
+  panelSizes: DEFAULT_PANEL_SIZES,
 };
 
 const STORAGE_KEY = "folio.preferences.v1";
@@ -36,7 +45,12 @@ export function loadPreferences(): Preferences {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PREFERENCES;
-    return { ...DEFAULT_PREFERENCES, ...(JSON.parse(raw) as Partial<Preferences>) };
+    const parsed = JSON.parse(raw) as Partial<Preferences>;
+    return {
+      ...DEFAULT_PREFERENCES,
+      ...parsed,
+      panelSizes: sanitizePanelSizes(parsed.panelSizes),
+    };
   } catch {
     return DEFAULT_PREFERENCES;
   }
