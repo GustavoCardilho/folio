@@ -1,5 +1,6 @@
 //! Opening PDFs and reporting what is wrong with them.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::sync::OnceLock;
 use mupdf::pdf::PdfDocument;
 use mupdf::MetadataName;
 
+use crate::copy;
 use crate::error::ToolError;
 use crate::forms;
 use crate::view::PageSize;
@@ -171,6 +173,7 @@ fn info_inner(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError>
         });
     }
 
+    check_page_tree(&doc).map_err(|problem| ToolError::from_problem(path, problem))?;
     let count = match doc.page_count() {
         Ok(count) if count > 0 => count,
         _ => doc.page_count().map_err(unreadable)?,
@@ -268,6 +271,35 @@ pub(crate) fn open_raw(path: &Path) -> Result<PdfDocument, PdfProblem> {
     doc.map_err(unreadable)
 }
 
+/// Refuses a page tree nested so deep that MuPDF, which calls itself for each
+/// level, would overflow the stack and take the whole process down.
+fn check_page_tree(doc: &PdfDocument) -> Result<(), PdfProblem> {
+    const MAX_DEPTH: usize = 1_000;
+    let unreadable = |err: mupdf::Error| PdfProblem::Unreadable(err.to_string());
+    // Every level takes an object: most files need no look at their pages.
+    if doc.count_objects().map_err(unreadable)? as usize <= MAX_DEPTH {
+        return Ok(());
+    }
+    let Ok(Some(root)) = doc.catalog().and_then(|catalog| copy::get_dict(&catalog, "Pages")) else {
+        return Ok(());
+    };
+    let mut seen = HashSet::new();
+    let mut waiting = vec![(root, 1)];
+    while let Some((node, depth)) = waiting.pop() {
+        if depth > MAX_DEPTH {
+            return Err(PdfProblem::Unreadable("the pages are nested too deep".into()));
+        }
+        let kids = copy::get_items(&node, "Kids").map_err(unreadable)?;
+        // A page may be listed twice, but a group in two places could hide a
+        // deeper path.
+        if !kids.is_empty() && copy::number(&node).map_err(unreadable)?.is_some_and(|num| !seen.insert(num)) {
+            return Err(PdfProblem::Unreadable("the page tree repeats a group of pages".into()));
+        }
+        waiting.extend(kids.into_iter().map(|kid| (kid, depth + 1)));
+    }
+    Ok(())
+}
+
 /// Opens a PDF that has pages, optionally unlocking it with `password`.
 ///
 /// Passwords are never included in returned errors.
@@ -315,6 +347,8 @@ pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<Source, PdfPro
             }
         }
     }
+
+    check_page_tree(&doc)?;
 
     // In a damaged file, the read that hits the damage fails and counts no pages,
     // but keeps what could be saved: only the next read finds it.

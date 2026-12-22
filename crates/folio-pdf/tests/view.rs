@@ -294,3 +294,27 @@ fn a_very_deep_outline_does_not_overflow_the_stack() {
         .unwrap();
     assert!(read.join().unwrap() <= 1_000);
 }
+
+#[test]
+fn a_very_deep_page_tree_is_refused_instead_of_overflowing_the_stack() {
+    const DEPTH: usize = 50_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.pdf");
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    for index in 0..DEPTH {
+        let number = 2 + index;
+        let parent = if index > 0 { format!(" /Parent {} 0 R", number - 1) } else { String::new() };
+        objects.push(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1{parent} >>", number + 1));
+    }
+    objects.push(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 200 200] >>", DEPTH + 1));
+    write_pdf(&path, &objects);
+
+    // The stack of the threads that serve the app.
+    let read = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || (PdfView::open(&path, None).err(), folio_pdf::info(&path, None).err()))
+        .unwrap();
+    let (view, info) = read.join().unwrap();
+    assert!(matches!(view, Some(ToolError::Unreadable { .. })), "{view:?}");
+    assert!(matches!(info, Some(ToolError::Unreadable { .. })), "{info:?}");
+}
