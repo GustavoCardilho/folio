@@ -61,7 +61,15 @@ export function groupMessages<T extends { id: string; createdAt: number }>(
   return groups;
 }
 
-export type MascotExpression = "happy" | "celebrating" | "worried" | "thinking" | "talking";
+export type MascotExpression =
+  | "resting"
+  | "listening"
+  | "thinking"
+  | "working"
+  | "happy"
+  | "celebrating"
+  | "worried"
+  | "talking";
 
 const TONE_EXPRESSION: Record<FolioTone, MascotExpression> = {
   info: "happy",
