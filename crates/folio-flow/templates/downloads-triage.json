@@ -1,0 +1,126 @@
+{
+  "v": 1,
+  "id": "tpl_downloads_triage",
+  "name": "Organizar PDFs de Downloads",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.folder",
+      "name": "Novo PDF em Downloads",
+      "params": {
+        "path": "~/Downloads"
+      },
+      "position": { "x": 0, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "classify",
+      "kind": "ai.decide",
+      "name": "Identificar o tipo de PDF",
+      "params": {
+        "question": "Este PDF é um artigo para leitura ou uma fatura/boleto?",
+        "choices": [
+          { "id": "article", "label": "Artigo" },
+          { "id": "invoice", "label": "Fatura" }
+        ],
+        "agent": "default"
+      },
+      "position": { "x": 280, "y": 140 },
+      "onError": "stop",
+      "retries": 1,
+      "keep": false
+    },
+    {
+      "id": "convert_article",
+      "kind": "pdf.convert",
+      "name": "Converter artigo em nota",
+      "params": {
+        "includeFigures": true,
+        "keepAlignment": false
+      },
+      "position": { "x": 580, "y": 40 },
+      "onError": "continue",
+      "retries": 1,
+      "keep": true
+    },
+    {
+      "id": "summarize_article",
+      "kind": "ai.ask",
+      "name": "Resumir artigo",
+      "params": {
+        "instruction": "Resuma o artigo {{file.name}} em pontos claros: objetivo, método e conclusões.",
+        "agent": "default",
+        "mode": "each"
+      },
+      "position": { "x": 860, "y": 40 },
+      "onError": "continue",
+      "retries": 1,
+      "keep": false
+    },
+    {
+      "id": "save_summary",
+      "kind": "output.save_note",
+      "name": "Salvar resumo",
+      "params": {
+        "title": "Resumo - {{file.stem}}"
+      },
+      "position": { "x": 1140, "y": 40 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "number_invoice",
+      "kind": "pdf.number_pages",
+      "name": "Numerar páginas da fatura",
+      "params": {
+        "position": "bottom-right",
+        "format": "{n} de {total}",
+        "startAt": 1
+      },
+      "position": { "x": 580, "y": 240 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "save_invoice",
+      "kind": "output.save_copy",
+      "name": "Guardar cópia em Faturas",
+      "params": {
+        "subfolder": "Faturas"
+      },
+      "position": { "x": 860, "y": 240 },
+      "onError": "stop",
+      "retries": 1,
+      "keep": false
+    },
+    {
+      "id": "notify_done",
+      "kind": "output.notify",
+      "name": "Avisar ao terminar",
+      "params": {
+        "message": "Organizei {{file.name}} para você.",
+        "tone": "success"
+      },
+      "position": { "x": 1420, "y": 140 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "classify" },
+    { "from": "classify", "output": "article", "to": "convert_article" },
+    { "from": "convert_article", "output": "main", "to": "summarize_article" },
+    { "from": "summarize_article", "output": "main", "to": "save_summary" },
+    { "from": "save_summary", "output": "main", "to": "notify_done" },
+    { "from": "classify", "output": "invoice", "to": "number_invoice" },
+    { "from": "number_invoice", "output": "main", "to": "save_invoice" },
+    { "from": "save_invoice", "output": "main", "to": "notify_done" }
+  ]
+}

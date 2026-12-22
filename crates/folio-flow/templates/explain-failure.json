@@ -1,0 +1,54 @@
+{
+  "v": 1,
+  "id": "tpl_explain_failure",
+  "name": "Explicar falhas e sugerir solução",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.event",
+      "name": "Quando alguma tarefa falhar",
+      "params": {
+        "tools": [],
+        "outcome": "failed",
+        "nameContains": ""
+      },
+      "position": { "x": 0, "y": 100 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "ask_explain",
+      "kind": "ai.ask",
+      "name": "Pedir diagnóstico à IA",
+      "params": {
+        "instruction": "Explique em poucas linhas por que o arquivo {{file.name}} falhou e sugira o próximo passo para resolver.",
+        "agent": "default",
+        "mode": "each"
+      },
+      "position": { "x": 300, "y": 100 },
+      "onError": "stop",
+      "retries": 1,
+      "keep": false
+    },
+    {
+      "id": "notify",
+      "kind": "output.notify",
+      "name": "Mostrar sugestão",
+      "params": {
+        "message": "{{step.ask_explain}}",
+        "tone": "warning"
+      },
+      "position": { "x": 600, "y": 100 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "ask_explain" },
+    { "from": "ask_explain", "output": "main", "to": "notify" }
+  ]
+}

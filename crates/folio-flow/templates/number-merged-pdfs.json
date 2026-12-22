@@ -1,0 +1,51 @@
+{
+  "v": 1,
+  "id": "tpl_number_merged",
+  "name": "Numerar páginas de PDFs mesclados",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.event",
+      "name": "Quando terminar uma mesclagem",
+      "params": {
+        "tools": ["merge"],
+        "outcome": "done",
+        "nameContains": ""
+      },
+      "position": { "x": 0, "y": 100 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "number_pages",
+      "kind": "pdf.number_pages",
+      "name": "Adicionar números de página",
+      "params": {
+        "position": "bottom-right",
+        "format": "{n} de {total}",
+        "startAt": 1
+      },
+      "position": { "x": 300, "y": 100 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": true
+    },
+    {
+      "id": "open_panel",
+      "kind": "output.open_panel",
+      "name": "Abrir no painel",
+      "params": {},
+      "position": { "x": 600, "y": 100 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "number_pages" },
+    { "from": "number_pages", "output": "main", "to": "open_panel" }
+  ]
+}

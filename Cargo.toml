@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/folio-core", "crates/folio-text", "crates/folio-pdf", "crates/folio-cli", "app/src-tauri"]
+members = ["crates/folio-core", "crates/folio-text", "crates/folio-pdf", "crates/folio-cli", "crates/folio-flow", "app/src-tauri"]
 resolver = "2"
 
 [workspace.package]
