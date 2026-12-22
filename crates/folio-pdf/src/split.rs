@@ -18,7 +18,7 @@ use crate::layers::Layers;
 use crate::outline::Outline;
 use crate::page_tree;
 use crate::ranges::{validate_ranges, PageRange, RangeError};
-use crate::security;
+use crate::security::{self, Protection};
 use crate::source;
 
 /// Maximum number of output files [`split`] will create in one run.
@@ -235,7 +235,7 @@ fn run(
         outputs.push((output, target));
     }
 
-    let reencrypt_password = source.locked.then_some(password).flatten();
+    let protection = Protection::of_rebuilt(&source, password)?;
 
     let total = planned.len();
     let mut staged = Vec::with_capacity(total);
@@ -258,7 +258,7 @@ fn run(
         let temporary = io::temporary_file(&target, &output, "split").map_err(ToolError::from_io)?;
         let expected_pages = u32::try_from(pages)
             .map_err(|err| ToolError::Internal(format!("page count overflow: {err}")))?;
-        security::save_preserving_protection(&dst, &temporary, &output, expected_pages, reencrypt_password)?;
+        security::save_protected(&dst, &temporary, &output, expected_pages, &protection)?;
         let bytes = io::settle(&temporary, &target).map_err(|err| ToolError::write_failed(&output, err))?;
 
         staged.push(StagedPart { temporary, target, output, pages, bytes, ranges: part.ranges });

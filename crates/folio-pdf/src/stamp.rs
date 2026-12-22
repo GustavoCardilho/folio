@@ -24,6 +24,7 @@ use crate::error::ToolError;
 use crate::forms;
 use crate::io;
 use crate::ranges::PageRange;
+use crate::security::Protection;
 use crate::source;
 use crate::view::{PageSize, PdfView};
 
@@ -342,7 +343,7 @@ fn run_watermark(
 
     let mut source = source::open(input, password).map_err(|problem| ToolError::from_problem(input, problem))?;
     let selected = resolve_page_set(options.pages.as_deref(), source.pages)?;
-    let reencrypt_password = source.locked.then_some(password).flatten();
+    let protection = Protection::of_edited(&source, password);
     let signed_input = forms::has_digital_signature(&source.doc, source.pages)
         .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
@@ -362,7 +363,7 @@ fn run_watermark(
     let bytes = save_and_commit(
         &source.doc,
         source.pages,
-        reencrypt_password,
+        &protection,
         &target,
         output,
         replace,
@@ -395,7 +396,7 @@ fn run_number_pages(
 
     let mut source = source::open(input, password).map_err(|problem| ToolError::from_problem(input, problem))?;
     let selected = resolve_page_set(options.pages.as_deref(), source.pages)?;
-    let reencrypt_password = source.locked.then_some(password).flatten();
+    let protection = Protection::of_edited(&source, password);
     let signed_input = forms::has_digital_signature(&source.doc, source.pages)
         .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
@@ -420,7 +421,7 @@ fn run_number_pages(
     let bytes = save_and_commit(
         &source.doc,
         source.pages,
-        reencrypt_password,
+        &protection,
         &target,
         output,
         replace,
