@@ -1073,6 +1073,7 @@ dependencies = [
  "anyhow",
  "folio-cli",
  "folio-pdf",
+ "libc",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -1083,6 +1084,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3855,6 +3857,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-link 0.101.0",
