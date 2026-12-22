@@ -366,6 +366,29 @@ has_our_version_entries() {
     return 1
 }
 
+# Rename a version directory to .old-<name>-<pid> before deleting so a cut-short
+# removal still looks like ours on retry instead of becoming a permanent leftover.
+remove_our_version_entry() {
+    _entry="$1"
+    _base=$(basename "$_entry")
+    case "$_base" in
+        .staging-*|.old-*)
+            rm -rf "$_entry"
+            return $?
+            ;;
+    esac
+
+    _tombstone="$VERSIONS_DIR/.old-${_base}-$$"
+    _seq=0
+    while [ -e "$_tombstone" ] || [ -L "$_tombstone" ]; do
+        _seq=$((_seq + 1))
+        _tombstone="$VERSIONS_DIR/.old-${_base}-$$-${_seq}"
+    done
+
+    mv "$_entry" "$_tombstone" || return 1
+    rm -rf "$_tombstone"
+}
+
 remove_dir_if_empty() {
     _dir="$1"
     _label="$2"
@@ -1073,7 +1096,9 @@ install_extracted_release() {
                 ;;
         esac
         if is_our_version_entry "$_entry"; then
-            rm -rf "$_entry"
+            if ! remove_our_version_entry "$_entry"; then
+                warn "Could not remove old version directory $_entry; re-run update or uninstall to clean it up."
+            fi
         fi
     done
 }
@@ -1644,7 +1669,10 @@ cmd_uninstall() {
                 .|..) continue ;;
             esac
             if is_our_version_entry "$_entry"; then
-                rm -rf "$_entry"
+                if ! remove_our_version_entry "$_entry"; then
+                    die "Failed to remove Folio version directory '$_entry'." \
+                        "Close any running Folio processes or fix permissions and re-run uninstall."
+                fi
             fi
         done
         remove_dir_if_empty "$VERSIONS_DIR" "versions directory"

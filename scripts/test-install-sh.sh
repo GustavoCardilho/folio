@@ -813,6 +813,52 @@ EOF
     assert_eq "$_f10_count" "1" "leftover staging dir pruned after re-running --force"
     pass "interrupted --force reinstall leaves Folio working and recovers cleanly"
 
+    # Test 28 (Review 2 #1): half-removed version folder (renamed to .old-* before delete) is
+    # cleaned by subsequent update/uninstall, and uninstall fails if removal fails
+    _r2_1_home="$WORK_DIR/home-r2-half-removed"
+    _r2_1_cfg="$_r2_1_home/.config"
+    _r2_1_dat="$_r2_1_home/.local/share"
+    _r2_1_trap="$WORK_DIR/trap-rm-r2"
+    _real_rm=$(command -v rm)
+    mkdir -p "$_r2_1_home" "$_r2_1_trap"
+    HOME="$_r2_1_home" XDG_CONFIG_HOME="$_r2_1_cfg" XDG_DATA_HOME="$_r2_1_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    # Intercept rm -rf on .old-0.2.0-*: delete VERSION and bin/ then fail, simulating cut-short delete
+    cat > "$_r2_1_trap/rm" <<EOF
+#!/bin/sh
+for _a in "\$@"; do
+    case "\$_a" in
+        */versions/.old-0.2.0-*)
+            "$_real_rm" -rf "\$_a/VERSION" "\$_a/bin"
+            exit 1
+            ;;
+    esac
+done
+exec "$_real_rm" "\$@"
+EOF
+    chmod +x "$_r2_1_trap/rm"
+    # Update 0.2.0 -> 0.10.0 hits cut-short removal of 0.2.0 (now .old-0.2.0-*, missing VERSION and bin/)
+    _out=$(HOME="$_r2_1_home" XDG_CONFIG_HOME="$_r2_1_cfg" XDG_DATA_HOME="$_r2_1_dat" \
+        PATH="$_r2_1_trap:$PATH" FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" update --yes 2>&1)
+    assert_contains "$_out" "Could not remove old version directory" "update warns when old version cleanup fails"
+    [ ! -e "$_r2_1_dat/folio/versions/0.2.0" ] || fail "old 0.2.0 should have been renamed to .old-* before deleting"
+    _old_leftovers=$(find "$_r2_1_dat/folio/versions" -mindepth 1 -maxdepth 1 -name '.old-0.2.0-*' | wc -l | tr -d '[:space:]')
+    assert_eq "$_old_leftovers" "1" "cut-short removal leaves a .old-0.2.0-* dir"
+    # Uninstall with the failing rm trap must exit non-zero and NOT report success
+    _rc=0
+    _out=$(HOME="$_r2_1_home" XDG_CONFIG_HOME="$_r2_1_cfg" XDG_DATA_HOME="$_r2_1_dat" \
+        PATH="$_r2_1_trap:$PATH" FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes 2>&1) || _rc=$?
+    [ "$_rc" -ne 0 ] || fail "uninstall must fail when removing a Folio version directory fails"
+    assert_contains "$_out" "Failed to remove Folio version directory" "uninstall reports removal failure"
+    assert_not_contains "$_out" "Folio uninstalled" "uninstall must not report success when removal failed"
+    # Retrying uninstall with normal rm cleans up the half-removed .old-0.2.0-* and empty root
+    HOME="$_r2_1_home" XDG_CONFIG_HOME="$_r2_1_cfg" XDG_DATA_HOME="$_r2_1_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+    [ ! -e "$_r2_1_dat/folio" ] || fail "retry uninstall should clean half-removed .old-* dir and empty root"
+    pass "cut-short version removal stays recognizable as ours and uninstall fails if removal fails"
+
     printf '\nAll %d tests passed.\n' "$TESTS_RUN"
 }
 
