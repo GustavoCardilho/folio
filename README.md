@@ -32,9 +32,9 @@ article.pdf  ──►  folio  ──►  Notes/Articles/Article Title.md
 
 ## Install
 
-One command. It downloads the latest release, checks everything Folio needs
-(and offers to install what is missing), puts `folio` on your PATH and adds
-Folio to your app menu.
+One command, or on Windows a setup program you double-click. Either way you get
+the latest release and what Folio needs to run, `folio` goes on your PATH and
+Folio is added to your app menu.
 
 **Linux** (x86_64):
 
@@ -91,7 +91,11 @@ curl -fsSL https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.
 
 Run a newer [Folio-Setup.exe](https://github.com/GustavoCardilho/folio/releases/latest/download/Folio-Setup.exe)
 to update, or uninstall from **Windows Settings > Apps** (your settings and
-notes are kept). Or from PowerShell:
+notes are kept). If you installed with `Folio-Setup.exe`, uninstall from Windows
+Settings; if you used the script to uninstall instead, remove the leftover
+**Folio** entry there too.
+
+Or from PowerShell:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1))) update
@@ -111,7 +115,8 @@ notes are kept). Or from PowerShell:
 
 ### 1. Tell Folio where to keep your notes (once)
 
-The installer offers to do this for you. To do it by hand, create the config
+The install command offers to do this for you. If you used `Folio-Setup.exe`, the
+desktop app asks the first time you open it. To do it by hand, create the config
 file:
 
 - Linux: `~/.config/folio/config.toml`

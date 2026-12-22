@@ -132,7 +132,13 @@ Every archive is verified against `SHA256SUMS` before anything is replaced.
 - **Uninstall**: removing Folio from **Windows Settings > Apps** runs the
   stored `install.ps1 uninstall -Yes`. Settings (`%APPDATA%\folio\config.toml`)
   and notes are kept, and uninstall still succeeds if Folio was already
-  removed with the PowerShell script.
+  removed with the PowerShell script. If the stored script is missing while
+  `current\` or `versions\` remains, uninstall fails and tells the user to run
+  `Folio-Setup.exe` again to repair the install, then uninstall.
+- **Leftover entry**: `install.ps1 uninstall` removes Folio but not the setup
+  folder or the Installed apps entry. Someone who installed with
+  `Folio-Setup.exe` should uninstall from Windows Settings; after using the
+  script, they remove the leftover entry there too.
 - **Updating**: running a newer `Folio-Setup.exe` updates Folio and its
   Installed apps entry. Updating through `install.ps1` updates Folio in
   place, but does not refresh the version shown in Windows Installed apps.

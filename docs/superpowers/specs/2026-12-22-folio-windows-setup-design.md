@@ -12,7 +12,9 @@ builds the Windows binaries, so it can also produce that file.
 
 - `Folio-Setup.exe` on every GitHub Release: per user, no administrator rights,
   English and Brazilian Portuguese, normal entry in "Installed apps".
-- Same result as `install.ps1`; both can update or remove the other's install.
+- Same result as `install.ps1`, and both can update the other's install. The
+  script can also remove Folio when the setup program installed it, but leaves the
+  "Installed apps" entry; uninstalling from Windows Settings clears it.
 - The release is published only if the setup program passes a smoke test.
 
 Not goals: code signing, an offline installer (uv and the image engine are
@@ -44,7 +46,9 @@ still downloaded), a Linux package, automatic updates.
   "Installed apps" entry. A missing dependency (offline, for example) is only a
   warning, shown at the end: text conversion works, figures do not yet.
 - Uninstall: runs the stored `install.ps1 uninstall -Yes`. Settings and notes stay.
-  It also succeeds when Folio was already removed with the script.
+  It also succeeds when Folio was already removed with the script. If the stored
+  script is missing and Folio's files remain, it stops and says to run
+  `Folio-Setup.exe` again to repair the install, then uninstall.
 - "Open Folio" at the end goes through Explorer, so the app gets the refreshed
   PATH and finds a uv installed moments earlier.
 - The file is not signed: SmartScreen may warn. The README says so.
