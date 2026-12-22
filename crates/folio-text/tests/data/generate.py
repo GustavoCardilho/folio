@@ -167,6 +167,31 @@ def build_crop_and_rotate(out_path: Path) -> None:
     doc.close()
 
 
+def build_rules(out_path: Path) -> None:
+    """The same underlined word and box on a cropped page in every rotation."""
+    doc = pymupdf.open()
+    for rotation in (0, 90, 180, 270):
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((120, 180), "12.5 0.7", fontsize=10, fontname="helv")
+        width = pymupdf.get_text_length("12.5 0.7", fontname="helv", fontsize=10)
+        # Underline, drawn in three touching pieces.
+        for i in range(3):
+            x = 120 + width * i / 3
+            page.draw_line((x, 183), (x + width / 3, 183), width=0.5)
+        # Filled hairline to its right, as LaTeX draws table rules.
+        page.draw_rect((200, 170, 200.4, 190), color=None, fill=(0, 0, 0))
+        # None of these is a ruling line.
+        page.draw_line((300, 170), (400, 190), width=0.5)
+        page.draw_line((300, 200), (400, 200), width=0.5, color=(1, 1, 1))
+        page.draw_line((300, 220), (302, 220), width=0.5)
+        page.draw_line((300, 240), (400, 240), width=12)
+        page.draw_rect((300, 260, 400, 300), color=None, fill=(0.9, 0.9, 0.9))
+        page.set_cropbox(pymupdf.Rect(50, 100, 550, 700))
+        page.set_rotation(rotation)
+    doc.save(str(out_path), garbage=4, deflate=True, no_new_id=True)
+    doc.close()
+
+
 def build_font_descriptor_flags(out_path: Path) -> None:
     """Build a minimal PDF whose font names carry no style hints so only
     the PDF FontDescriptor (/Flags and /FontWeight) determines style."""
@@ -294,6 +319,7 @@ def build_malformed(malformed_path: Path, damaged_path: Path) -> None:
 def main() -> None:
     build_styles_and_unicode(OUT_DIR / "styles_and_unicode.pdf")
     build_crop_and_rotate(OUT_DIR / "crop_and_rotate.pdf")
+    build_rules(OUT_DIR / "rules.pdf")
     build_font_descriptor_flags(OUT_DIR / "font_descriptor_flags.pdf")
     build_encrypted_pdfs(
         OUT_DIR / "encrypted_empty_user.pdf",

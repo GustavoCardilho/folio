@@ -305,3 +305,35 @@ fn never_panics_on_malformed_or_missing_input() {
         "directory path should return TextError::Open, got {dir:?}"
     );
 }
+
+#[test]
+fn reads_ruling_lines_and_word_breaks_in_every_rotation() {
+    let doc = extract(&fixture("rules.pdf")).expect("extract rules.pdf");
+    assert_eq!(doc.pages.len(), 4);
+    for page in &doc.pages {
+        // Rotation moves the word, but lines must stay where they are around it.
+        let word = page.runs.iter().map(|r| r.bbox).reduce(|a, b| a.union(&b)).expect("text");
+        assert_eq!(page.rules.len(), 2, "page {}: {:?}", page.number, page.rules);
+        let touches = |r: &folio_core::model::Rect| {
+            r.x0 < word.x1 + 1.0
+                && r.x1 > word.x0 - 1.0
+                && r.y0 < word.y1 + 1.0
+                && r.y1 > word.y0 - 1.0
+        };
+        let long = |r: &folio_core::model::Rect| r.width().max(r.height());
+        let underline = page.rules.iter().find(|r| touches(r)).expect("underline next to its word");
+        let word_length = word.width().max(word.height());
+        assert_approx(long(underline), word_length, 1.0, "underline length");
+        let other = page.rules.iter().find(|r| !touches(r)).expect("filled hairline");
+        assert_approx(long(other), 20.0, 0.5, "hairline length");
+        assert!(page.rules.iter().all(|r| r.width().min(r.height()) <= 1.0));
+        assert!(page.rules.iter().all(|r| r.x0 >= 0.0 && r.x1 <= page.width && r.y1 <= page.height));
+    }
+
+    let word = find_run(&doc.pages[0].runs, "12.5");
+    assert_eq!(word.text, "12.5 0.7");
+    assert_eq!(word.breaks.len(), 1);
+    assert_eq!(word.breaks[0].at, 4);
+    assert!(word.breaks[0].x0 > word.bbox.x0 && word.breaks[0].x1 < word.bbox.x1);
+    assert_approx(word.breaks[0].x1 - word.breaks[0].x0, 2.78, 0.3, "space width");
+}
