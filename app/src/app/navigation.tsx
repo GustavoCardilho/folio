@@ -23,8 +23,8 @@ import {
  * In-app navigation without a router: a desktop window has no address bar.
  * A view is either a tool id from the registry or one of the system pages.
  */
-export type SystemView = "home" | "integrations" | "settings";
-export type ViewId = SystemView | `tool:${string}`;
+export type SystemView = "home" | "flows" | "integrations" | "settings";
+export type ViewId = SystemView | `tool:${string}` | `flow:${string}`;
 
 export interface PendingToolFiles {
   toolId: string;
@@ -308,4 +308,9 @@ export function useIncomingFiles(
 
 export function toolView(id: string): ViewId {
   return `tool:${id}`;
+}
+
+/** The editor of one flow. */
+export function flowView(id: string): ViewId {
+  return `flow:${id}`;
 }

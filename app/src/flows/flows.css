@@ -1,0 +1,22 @@
+/* One hue per group of steps. `--hue` paints icons, handles and lines. */
+.flow-hue-trigger { --hue: oklch(0.58 0.17 36); }
+.flow-hue-pdf { --hue: oklch(0.54 0.14 250); }
+.flow-hue-ai { --hue: oklch(0.54 0.18 310); }
+.flow-hue-logic { --hue: oklch(0.55 0.11 75); }
+.flow-hue-output { --hue: oklch(0.53 0.1 195); }
+.dark .flow-hue-trigger { --hue: oklch(0.74 0.15 40); }
+.dark .flow-hue-pdf { --hue: oklch(0.74 0.11 250); }
+.dark .flow-hue-ai { --hue: oklch(0.76 0.13 310); }
+.dark .flow-hue-logic { --hue: oklch(0.8 0.11 80); }
+.dark .flow-hue-output { --hue: oklch(0.77 0.09 195); }
+
+.flow-tint { color: var(--hue); background: color-mix(in oklch, var(--hue) 13%, transparent); }
+
+.flow-pulse { animation: flow-pulse 1.5s ease-in-out infinite; }
+@keyframes flow-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 45%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in oklch, var(--primary) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-pulse { animation: none; }
+}
