@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -157,15 +158,31 @@ class _UnionFind:
 
 
 def _cluster_drawings(items: list[_DrawingItem], gap: float = CLUSTER_GAP) -> list[list[_DrawingItem]]:
-    n = len(items)
-    if n == 0:
-        return []
-    uf = _UnionFind(n)
-    for i in range(n):
-        bi = items[i].bbox
-        for j in range(i + 1, n):
-            if bi.gap_to(items[j].bbox) <= gap:
-                uf.union(i, j)
+    """Group drawings whose Chebyshev distance is at most `gap` (single linkage).
+
+    Drawings are bucketed in cells of side `gap`: two that touch the same cell
+    are always close enough, so only pairs from neighboring cells that are not
+    linked yet need measuring. A plot with tens of thousands of points would
+    take many minutes if every pair were compared.
+    """
+    uf = _UnionFind(len(items))
+    cells: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for idx, item in enumerate(items):
+        b = item.bbox
+        for cx in range(math.floor(b.x0 / gap), math.floor(b.x1 / gap) + 1):
+            for cy in range(math.floor(b.y0 / gap), math.floor(b.y1 / gap) + 1):
+                members = cells[(cx, cy)]
+                if members:
+                    uf.union(members[0], idx)
+                members.append(idx)
+
+    for (cx, cy), members in cells.items():
+        for neighbor in ((cx + 1, cy - 1), (cx + 1, cy), (cx + 1, cy + 1), (cx, cy + 1)):
+            others = cells.get(neighbor)
+            if not others or uf.find(members[0]) == uf.find(others[0]):
+                continue
+            if any(items[i].bbox.gap_to(items[j].bbox) <= gap for i in members for j in others):
+                uf.union(members[0], others[0])
 
     groups: dict[int, list[_DrawingItem]] = defaultdict(list)
     for idx, item in enumerate(items):
