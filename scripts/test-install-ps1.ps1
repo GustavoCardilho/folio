@@ -223,6 +223,24 @@ try {
     Assert-True ($r.Output -match 'Activated Folio 0\.1\.0') "Reinstall with -Force re-activates 0.1.0"
     Assert-True (Test-Path -LiteralPath $folioPdfExePath) "folio-pdf.exe exists after -Force"
 
+    if ($OnWindows) {
+        Write-Host "`n--- 4b. Failed -Force reinstall on locked file restores current ---" -ForegroundColor Cyan
+        $lockedFile = Join-Path (Join-Path (Join-Path (Join-Path $prefixDir 'versions') '0.1.0') 'bin') 'folio-pdf.exe'
+        $lockStream = [IO.File]::Open($lockedFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            $r = Invoke-InstallerFile @('install', '-Yes', '-Force')
+            Assert-Equal $r.ExitCode 1 "install -Force fails with exit 1 when a file in versions/0.1.0 is in use"
+            Assert-True ($r.Output -match 'Cannot replace existing version directory') "install -Force reports locked version directory"
+            Assert-True (Test-Path -LiteralPath (Join-Path $prefixDir 'current')) "current junction is restored after failed -Force"
+            Assert-Equal ((Get-Content -LiteralPath (Join-Path (Join-Path $prefixDir 'current') 'VERSION') -Raw).Trim()) '0.1.0' "restored current still serves 0.1.0"
+            Assert-True (Test-Path -LiteralPath $folioPdfExePath) "current/bin/folio-pdf.exe still accessible after failed -Force"
+            $leftoverStaging = @(Get-ChildItem -LiteralPath (Join-Path $prefixDir 'versions') -Directory -Force | Where-Object { $_.Name -like '.staging-*' })
+            Assert-Equal $leftoverStaging.Count 0 "failed -Force cleaned up staging directory"
+        } finally {
+            $lockStream.Dispose()
+        }
+    }
+
     # 5. Doctor with installed 0.1.0 and valid config/vault
     Write-Host "`n--- 5. Doctor checks ---" -ForegroundColor Cyan
     $configFile = Join-Path (Join-Path $appdataDir 'folio') 'config.toml'
@@ -370,6 +388,23 @@ try {
     Write-Utf8NoBom $configFile "vault = '$vaultDir'`n"
     $r = Invoke-InstallerFile @('install', '-Yes')
     Assert-Equal $r.ExitCode 0 "reinstall before clean purge exits 0"
+
+    # A half-removed .old-* version folder (missing VERSION and bin/) is still recognized and cleaned
+    $halfRemoved = Join-Path (Join-Path (Join-Path (Join-Path $prefixDir 'versions') '.old-0.0.9-deadbeef') 'engine') '.venv'
+    Write-Utf8NoBom (Join-Path $halfRemoved 'marker.txt') "leftover`n"
+
+    if ($OnWindows) {
+        # Uninstall must fail (not report success) if a Folio version file is locked, then succeed on retry
+        $lockedUninstallFile = Join-Path (Join-Path (Join-Path (Join-Path $prefixDir 'versions') '0.2.0') 'engine') 'pyproject.toml'
+        $uninstallLock = [IO.File]::Open($lockedUninstallFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            $r = Invoke-InstallerFile @('uninstall', '-Purge', '-Yes')
+            Assert-Equal $r.ExitCode 1 "uninstall fails with exit 1 when a Folio version file is locked"
+            Assert-True ($r.Output -notmatch 'Folio uninstalled\.') "uninstall does not report success when removal failed"
+        } finally {
+            $uninstallLock.Dispose()
+        }
+    }
 
     $r = Invoke-InstallerFile @('uninstall', '-Purge', '-Yes')
     if ($r.ExitCode -ne 0) { Write-Host $r.Output }

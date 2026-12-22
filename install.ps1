@@ -495,6 +495,17 @@ Environment variables:
         return $false
     }
 
+    function Remove-OurVersionEntry([System.IO.FileSystemInfo]$Entry) {
+        if ($Entry.Name -like '.staging-*' -or $Entry.Name -like '.old-*') {
+            Remove-Item -LiteralPath $Entry.FullName -Recurse -Force
+            return
+        }
+        $parent = Split-Path -Parent $Entry.FullName
+        $tombstone = Join-Path $parent (".old-$($Entry.Name)-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        Move-Item -LiteralPath $Entry.FullName -Destination $tombstone -Force
+        Remove-Item -LiteralPath $tombstone -Recurse -Force
+    }
+
     function Test-PathUnderDir([string]$Candidate, [string]$BaseDir) {
         if ([string]::IsNullOrWhiteSpace($Candidate) -or [string]::IsNullOrWhiteSpace($BaseDir)) {
             return $false
@@ -1323,18 +1334,32 @@ public static extern IntPtr SendMessageTimeout(
 
             # If reinstalling the same version, release current junction first before replacing versionDir
             $oldVersionBackup = $null
+            $removedCurrentLink = $false
+            $previousCurrentTarget = $null
             if (Test-Path -LiteralPath $versionDir) {
                 $oldVersionBackup = Join-Path $VersionsDir (".old-$targetVersion-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
                 if (Test-Path -LiteralPath $CurrentDir) {
                     $curItem = Get-Item -LiteralPath $CurrentDir -Force
                     if (($curItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                        if ($null -ne $curItem.Target) {
+                            $previousCurrentTarget = if ($curItem.Target -is [array]) { [string]$curItem.Target[0] } else { [string]$curItem.Target }
+                        }
                         [IO.Directory]::Delete($CurrentDir, $false)
+                        $removedCurrentLink = $true
                     }
                 }
                 try {
                     Move-Item -LiteralPath $versionDir -Destination $oldVersionBackup -Force
                 } catch {
-                    Remove-DirectoryOrLink $stagingDir
+                    $restoreTarget = if (-not [string]::IsNullOrEmpty($previousCurrentTarget) -and (Test-Path -LiteralPath $previousCurrentTarget)) {
+                        $previousCurrentTarget
+                    } else {
+                        $versionDir
+                    }
+                    if ($removedCurrentLink -and (Test-Path -LiteralPath $restoreTarget)) {
+                        try { Set-CurrentLink $restoreTarget } catch { }
+                    }
+                    try { Remove-DirectoryOrLink $stagingDir } catch { }
                     throw "Cannot replace existing version directory '$versionDir' (files may be in use). Close Folio and retry. Details: $($_.Exception.Message)"
                 }
             }
@@ -1364,7 +1389,7 @@ public static extern IntPtr SendMessageTimeout(
             foreach ($dir in @(Get-ChildItem -LiteralPath $VersionsDir -Directory -Force)) {
                 if ($dir.Name -ne $targetVersion -and (Test-IsOurVersionEntry $dir)) {
                     try {
-                        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+                        Remove-OurVersionEntry $dir
                         Write-Info "Removed old version: $($dir.Name)"
                     } catch {
                         Write-Warn "Could not delete old version '$($dir.Name)': $($_.Exception.Message)"
@@ -1561,7 +1586,7 @@ public static extern IntPtr SendMessageTimeout(
                 if (Test-Path -LiteralPath $VersionsDir) {
                     foreach ($entry in @(Get-ChildItem -LiteralPath $VersionsDir -Force -ErrorAction SilentlyContinue)) {
                         if (Test-IsOurVersionEntry $entry) {
-                            Remove-Item -LiteralPath $entry.FullName -Recurse -Force
+                            Remove-OurVersionEntry $entry
                         }
                     }
                     [void](Remove-DirIfEmpty $VersionsDir 'versions directory')
