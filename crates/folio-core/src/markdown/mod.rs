@@ -59,7 +59,29 @@ pub fn render(doc: &Document, opts: &RenderOptions) -> String {
         sections.push(fn_section);
     }
 
-    normalize_output(sections.join("\n\n"))
+    normalize_output(without_soft_hyphens(sections.join("\n\n")))
+}
+
+/// Soft hyphens are invisible, but split a word for search and for the reader's
+/// spelling. Those of joined lines are gone by now; what is left goes too.
+fn without_soft_hyphens(text: String) -> String {
+    if !text.contains('\u{AD}') {
+        return text;
+    }
+    let mut clean = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{AD}' {
+            clean.push(c);
+            continue;
+        }
+        // The space of a line end that was not joined.
+        let mut rest = chars.clone();
+        if rest.next() == Some(' ') && rest.next().is_some_and(char::is_lowercase) {
+            chars.next();
+        }
+    }
+    clean
 }
 
 fn flush_references(pending_refs: &mut Vec<String>, sections: &mut Vec<String>) {

@@ -52,6 +52,8 @@ pub struct Grid<'a> {
     /// Heights of the rules across the whole table, top to bottom.
     full: Vec<f32>,
     group_titles: bool,
+    /// Smallest distance between two lines of values.
+    row_pitch: Option<f32>,
 }
 
 impl Cells {
@@ -87,8 +89,17 @@ impl<'a> Grid<'a> {
         horizontal: Vec<Rect>,
         vertical: Vec<Rect>,
     ) -> Self {
-        let mut grid =
-            Self { words, bbox, lines, horizontal, vertical, columns: Vec::new(), full: Vec::new(), group_titles: false };
+        let mut grid = Self {
+            words,
+            bbox,
+            lines,
+            horizontal,
+            vertical,
+            columns: Vec::new(),
+            full: Vec::new(),
+            group_titles: false,
+            row_pitch: None,
+        };
         grid.full = grid.full_rules();
         let bands = grid.bands();
         let header = if bands.len() > 1 { bands[0].len() } else { 0 };
@@ -98,6 +109,7 @@ impl<'a> Grid<'a> {
         }
         split_joined_cells(&mut grid.lines, &grid.columns, words);
         grid.group_titles = grid.has_group_titles();
+        grid.row_pitch = grid.find_row_pitch();
         grid
     }
 
@@ -436,6 +448,9 @@ impl<'a> Grid<'a> {
             return first;
         }
         let (first, last, x0, x1) = self.section(placed, line.y);
+        if all.len() == 1 && self.is_alone_in_band(line) {
+            return first;
+        }
         let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
         if alone && last > first {
             let by_text = (self.columns[first].x0 + self.columns[last].x1) * 0.5;
@@ -452,6 +467,16 @@ impl<'a> Grid<'a> {
             }
         }
         placed.first
+    }
+
+    /// Whether rules across the table enclose only this line: with a single
+    /// text, it is the title of the rows below, wherever it is centered.
+    fn is_alone_in_band(&self, line: &TableLine) -> bool {
+        let band = |l: &TableLine| self.full.partition_point(|y| *y < l.y);
+        let own = band(line);
+        let first = self.lines.partition_point(|l| band(l) < own);
+        let inside = self.lines[first..].iter().take_while(|l| band(l) == own).take(2).count();
+        inside == 1 && own > 0 && own < self.full.len()
     }
 
     // --- Rows --------------------------------------------------------------
@@ -514,7 +539,9 @@ impl<'a> Grid<'a> {
             let segments = &self.lines[l].segments;
             let numbers =
                 segments.iter().filter(|s| is_number(&s.text(self.words).replace(' ', ""))).count();
-            segments.len() * 2 > self.columns.len() && numbers * 2 >= segments.len()
+            segments.len() * 2 > self.columns.len()
+                && numbers * 2 >= segments.len()
+                && !self.counts_up(segments)
         };
         let numeric_rows = first.iter().filter(|&&l| is_data(l)).count();
         if bands.len() < 2 || numeric_rows >= 4 {
@@ -548,6 +575,16 @@ impl<'a> Grid<'a> {
             next += 1;
         }
         (header, bands[next..].to_vec())
+    }
+
+    /// Whether the cells are `1 2 3 4` or `2019 2020 2021`, the names of rounds
+    /// or years, and not values.
+    fn counts_up(&self, segments: &[Segment]) -> bool {
+        let numbers: Vec<i64> =
+            segments.iter().filter_map(|s| s.text(self.words).trim().parse().ok()).collect();
+        numbers.len() >= 3
+            && numbers.len() + 1 >= segments.len()
+            && numbers.windows(2).all(|w| w[1] == w[0] + 1)
     }
 
     /// Lines before the first number of a table of numbers without rules.
@@ -973,12 +1010,28 @@ impl<'a> Grid<'a> {
         if below.baseline - above.baseline > above.size.max(below.size) * 1.7 {
             return false;
         }
+        if self.is_closer_than_rows(previous, line) {
+            return true;
+        }
         let (upper, lower) = (self.place(above), self.place(below));
+        // The file itself says that this word is cut in two.
+        let cut = |u: &Placed| u.segment.text(self.words).ends_with('\u{AD}');
+        if upper.iter().any(|u| cut(u) && lower.iter().any(|p| p.first == u.first)) {
+            return true;
+        }
+        let above_of = |p: &Placed| upper.iter().find(|u| u.first == p.first && u.last == p.last);
+        // Next to a sentence that goes on, a label of one word may too.
+        let goes_on = lower.len() < upper.len()
+            && lower.iter().any(|p| {
+                p.first > 0
+                    && p.segment.text(self.words).starts_with(char::is_lowercase)
+                    && above_of(p).is_some_and(|u| self.wraps(u.segment, p.segment, p.first, below.size))
+            });
         let all_wrap = lower.iter().all(|p| {
-            upper
-                .iter()
-                .find(|u| u.first == p.first && u.last == p.last)
-                .is_some_and(|u| self.wraps(u.segment, p.segment, p.first, below.size))
+            above_of(p).is_some_and(|u| {
+                self.wraps(u.segment, p.segment, p.first, below.size)
+                    || (goes_on && self.overflows(u.segment, p.segment, p.first, below.size))
+            })
         });
         if !all_wrap {
             return false;
@@ -1001,6 +1054,59 @@ impl<'a> Grid<'a> {
         true
     }
 
+    /// Whether `line` is nearer to `previous` than any two rows are, and only
+    /// has text under some of its cells: they are lines of the same row.
+    fn is_closer_than_rows(&self, previous: usize, line: usize) -> bool {
+        let (above, below) = (&self.lines[previous], &self.lines[line]);
+        if self.row_pitch.is_none_or(|pitch| below.baseline - above.baseline > pitch * 0.75) {
+            return false;
+        }
+        let (upper, lower) = (self.place(above), self.place(below));
+        // As near to the next row, it may be the first line of a cell of that one.
+        let distance = below.baseline - above.baseline;
+        let nearer_below = self.lines.get(line + 1).is_some_and(|next| {
+            next.segments.len() > lower.len() && next.baseline - below.baseline < distance * 1.2
+        });
+        if nearer_below {
+            return false;
+        }
+        let bold = |p: &Placed| self.words[p.segment.words[0]].run.bold;
+        // A number under another one, such as an error, is a value of its own.
+        let under = lower.iter().all(|p| {
+            !is_number(&p.segment.text(self.words).replace(' ', ""))
+                && upper.iter().any(|u| {
+                    u.first == p.first && u.last == p.last && bold(u) == bold(p) && p.segment.x0 >= u.segment.x0 - 1.0
+                })
+        });
+        under
+            && (upper.len() > lower.len().max(1)
+                || (previous > 0 && upper.len() == lower.len() && self.is_closer_than_rows(previous - 1, previous)))
+    }
+
+    /// Smallest distance between two lines with values, below the header.
+    fn find_row_pitch(&self) -> Option<f32> {
+        let bands = self.bands();
+        let has_value = |l: usize| {
+            let line = &self.lines[l];
+            line.segments.len() >= 2
+                && self
+                    .place(line)
+                    .iter()
+                    .any(|p| p.first > 0 && is_number(&p.segment.text(self.words).replace(' ', "")))
+        };
+        let body: Vec<f32> = bands
+            .iter()
+            .skip(usize::from(bands.len() > 1))
+            .flatten()
+            .filter(|&&l| has_value(l))
+            .map(|&l| self.lines[l].baseline)
+            .collect();
+        if body.len() < 3 {
+            return None;
+        }
+        body.windows(2).map(|w| w[1] - w[0]).reduce(f32::min)
+    }
+
     /// Whether the table has titles of groups of rows: a label alone in its line
     /// that had room after the label above, so it is not the rest of it.
     fn has_group_titles(&self) -> bool {
@@ -1018,14 +1124,16 @@ impl<'a> Grid<'a> {
     /// Whether the first word of `next` did not fit after `segment`, so that
     /// both are lines of one wrapped cell.
     fn wraps(&self, segment: &Segment, next: &Segment, column: usize, size: f32) -> bool {
-        let width = self.columns[column].width();
         let text = segment.text(self.words);
-        if width < size * 6.0 || !(text.contains(' ') || text.ends_with('-')) {
-            return false;
-        }
+        self.columns[column].width() >= size * 6.0
+            && (text.contains(' ') || text.ends_with('-'))
+            && self.overflows(segment, next, column, size)
+    }
+
+    fn overflows(&self, segment: &Segment, next: &Segment, column: usize, size: f32) -> bool {
         let Some(&word) = next.words.first() else { return false };
         let word = self.words[word].run.bbox.width();
-        segment.width() + size * 0.25 + word > width
+        segment.width() + size * 0.25 + word > self.columns[column].width()
     }
 
     // --- Output ------------------------------------------------------------

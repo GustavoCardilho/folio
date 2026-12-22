@@ -76,7 +76,19 @@ pub fn without_underlines(rules: Rules, page: &PageWords) -> Rules {
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
             .is_some_and(|(x0, x1)| r.x0 >= x0 - 1.0 && r.x1 <= x1 + 1.0)
     };
-    let horizontal = rules.horizontal.iter().filter(|r| !underlines(r)).copied().collect();
+    // Lines that go down from both ends make it the top of a box, however near
+    // the text above is.
+    let opens_box = |r: &Rect| {
+        [r.x0, r.x1].iter().all(|x| {
+            rules.vertical.iter().any(|v| {
+                ((v.x0 + v.x1) * 0.5 - x).abs() <= 2.0
+                    && (v.y0 - r.y1).abs() <= 2.0
+                    && v.height() >= 5.0
+            })
+        })
+    };
+    let horizontal =
+        rules.horizontal.iter().filter(|r| !underlines(r) || opens_box(r)).copied().collect();
     Rules { horizontal, vertical: rules.vertical }
 }
 
@@ -373,7 +385,8 @@ fn without_titles<'s>(page: &PageWords, rules: &Rules, stack: &'s [Rect]) -> &'s
         // "Tabela 2" alone above its rule, and the title itself below it.
         let above = lines_between(page, rules, first.x0, first.x1, first.y0 - 30.0, first.y0);
         let labelled = above.last().is_some_and(|l| {
-            first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l)
+            let words: usize = l.segments.iter().map(|s| s.words.len()).sum();
+            first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l) && words <= 3
         });
         if boxed(first, second) || !is_title(first, second, labelled) {
             break;

@@ -34,6 +34,8 @@ const MIN_LENGTH: f32 = 5.0;
 const MAX_PIECES: usize = 200_000;
 const MAX_RULES: usize = 10_000;
 const MAX_AREAS: usize = 50_000;
+/// Lengths and distances that show that a line crosses another (points).
+const CROSSING: f32 = 5.0;
 
 /// Read the ruling lines of `page`, relative to the page origin `(ox, oy)`.
 /// They only help layout, so a page that cannot be read has none.
@@ -51,7 +53,7 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
 
     let mut horizontal = Vec::new();
     let mut vertical = Vec::new();
-    for piece in std::mem::take(&mut *collector.borrow_mut()).into_pieces() {
+    let on_page = |piece: &Rect| {
         let r = Rect::new(
             (piece.x0 - ox).max(0.0),
             (piece.y0 - oy).max(0.0),
@@ -59,9 +61,11 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
             (piece.y1 - oy).min(height),
         );
         // Written so that NaN is dropped too.
-        if !(r.width() >= 0.0 && r.height() >= 0.0) {
-            continue;
-        }
+        (r.width() >= 0.0 && r.height() >= 0.0).then_some(r)
+    };
+    let mut device = std::mem::take(&mut *collector.borrow_mut());
+    let areas: Vec<Rect> = device.areas.iter().filter_map(on_page).collect();
+    for r in device.take_pieces().iter().filter_map(on_page) {
         if r.width() >= r.height() {
             horizontal.push(r);
         } else {
@@ -70,13 +74,42 @@ pub(crate) fn extract_page_rules(page: &Page, (ox, oy): (f32, f32), width: f32, 
     }
 
     let mut rules = join_pieces(horizontal);
-    rules.extend(join_pieces(vertical).iter().map(transpose));
+    let vertical: Vec<Rect> = join_pieces(vertical).iter().map(transpose).collect();
+    rules.extend(color_borders(&areas, &rules, &vertical));
+    rules.extend(vertical);
     if rules.len() > MAX_RULES {
         let length = |r: &Rect| r.width().max(r.height());
         rules.sort_by(|a, b| length(b).total_cmp(&length(a)));
         rules.truncate(MAX_RULES);
     }
     rules
+}
+
+/// Edges of colored areas that the lines between columns cross: the color alone
+/// separates two rows, as a header without a rule from the first of them.
+fn color_borders(areas: &[Rect], horizontal: &[Rect], vertical: &[Rect]) -> Vec<Rect> {
+    if vertical.len() < 2 || vertical.len() > MAX_RULES / 10 {
+        return Vec::new();
+    }
+    let edges = areas.iter().flat_map(|a| [a.y0, a.y1].map(|y| Rect::new(a.x0, y, a.x1, y)));
+    let mut edges = join_pieces(edges.collect());
+    edges.truncate(MAX_RULES);
+    edges.retain(|e| {
+        let crossing = vertical.iter().filter(|v| {
+            v.x0 > e.x0 + CROSSING
+                && v.x1 < e.x1 - CROSSING
+                && v.y0 < e.y0 - CROSSING
+                && v.y1 > e.y1 + CROSSING
+        });
+        crossing.take(2).count() == 2
+    });
+    // Next to a rule it is only the end of the color that fills the row.
+    edges.retain(|e| {
+        !horizontal.iter().any(|h| {
+            (h.y0 - e.y0).abs() <= CROSSING && h.x0 < e.x1 - CROSSING && h.x1 > e.x0 + CROSSING
+        })
+    });
+    edges
 }
 
 fn transpose(r: &Rect) -> Rect {
@@ -158,7 +191,7 @@ impl RuleDevice {
 
     /// All the lines a reader sees. White ones only show against a color: they
     /// are the borders of many tables with colored cells.
-    fn into_pieces(mut self) -> Vec<Rect> {
+    fn take_pieces(&mut self) -> Vec<Rect> {
         // By height, to look only at the areas near each line.
         let row = |y: f32| (y / 16.0).floor() as i32;
         let mut rows: HashMap<i32, Vec<usize>> = HashMap::new();
@@ -185,7 +218,7 @@ impl RuleDevice {
         };
         let shown: Vec<Rect> = self.white.iter().filter(|line| on_color(line)).copied().collect();
         self.pieces.extend(shown);
-        self.pieces
+        std::mem::take(&mut self.pieces)
     }
 
     /// Every clip operator has a matching `pop_clip`, so one is pushed even
