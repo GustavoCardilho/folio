@@ -1,6 +1,6 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use folio_cli::{config, convert_file, inputs, ConvertOptions, ConvertStatus};
+use folio_cli::{config, convert_file_in, inputs, ConvertOptions, ConvertStatus, Library};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -68,7 +68,8 @@ fn main() -> anyhow::Result<()> {
             let jobs = jobs
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
                 .max(1);
-            let failed = run_batch(&files, &opts, jobs);
+            let library = Library::open(&opts.vault.join(&opts.folder))?;
+            let failed = run_batch(&files, &opts, &library, jobs);
             if failed > 0 {
                 anyhow::bail!("{failed} of {} file(s) failed", files.len());
             }
@@ -78,7 +79,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// Convert files on `jobs` threads; prints one line per file. Returns failures.
-fn run_batch(files: &[PathBuf], opts: &ConvertOptions, jobs: usize) -> usize {
+fn run_batch(files: &[PathBuf], opts: &ConvertOptions, library: &Library, jobs: usize) -> usize {
     let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
     let stdout = Mutex::new(());
@@ -87,7 +88,7 @@ fn run_batch(files: &[PathBuf], opts: &ConvertOptions, jobs: usize) -> usize {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(pdf) = files.get(i) else { break };
-                let result = convert_file(pdf, opts);
+                let result = convert_file_in(pdf, opts, library);
                 let _lock = stdout.lock();
                 match result {
                     Ok(r) => {

@@ -34,7 +34,8 @@ pub struct ConvertOptions {
 #[serde(rename_all = "snake_case")]
 pub enum ConvertStatus {
     Written,
-    /// Note already existed and `overwrite` was false.
+    /// Note already existed and `overwrite` was false, or the same PDF was
+    /// already converted earlier in this batch.
     Skipped,
 }
 
@@ -66,28 +67,41 @@ pub fn convert_file_in(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document.pdf".into());
+
+    let source_id = library::hash_file(pdf)?;
+
+    let mut job = match library.begin_job(&source_id, &source_name, opts.overwrite) {
+        library::JobStart::Skip { note, reason } => {
+            return Ok(ConvertReport {
+                source: pdf.to_path_buf(),
+                note: absolute_note_path(note),
+                status: ConvertStatus::Skipped,
+                title: None,
+                figures: 0,
+                warnings: vec![reason.into()],
+            });
+        }
+        library::JobStart::Proceed(guard) => guard,
+    };
+
     let note_dir = library.dir().to_path_buf();
     fs::create_dir_all(&note_dir)?;
 
-    // A note made from the same source file counts as "this article": never
-    // touch it unless asked to (the owner edits notes after conversion).
-    let existing = find_note_by_source(&note_dir, &source_name);
-    if let (Some(note), false) = (&existing, opts.overwrite) {
-        return Ok(ConvertReport {
-            source: pdf.to_path_buf(),
-            note: note.clone(),
-            status: ConvertStatus::Skipped,
-            title: None,
-            figures: 0,
-            warnings: vec!["note already exists; use --overwrite to replace it".into()],
-        });
-    }
+    let old_asset_folders = match job.existing_note() {
+        Some(path) => fs::read_to_string(path)
+            .map(|text| extract_asset_folders(&text))
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     let mut warnings = Vec::new();
 
+    // Keep temp assets in `note_dir` (same filesystem as `assets/`) so
+    // `assets/` is never created until a conversion actually has figures.
+    let tmp_assets = note_dir.join(format!(".folio-tmp-assets-{}-{}", std::process::id(), next_id()));
+    let mut tmp_assets_guard = TempPathGuard::dir(tmp_assets.clone());
+
     // Start the image engine first so it runs while Rust reads the text.
-    let assets_root = note_dir.join("assets");
-    let tmp_assets = assets_root.join(format!(".folio-tmp-{}-{}", std::process::id(), next_id()));
     let pending = if opts.no_images {
         None
     } else {
@@ -116,7 +130,6 @@ pub fn convert_file_in(
             if let Some(p) = pending {
                 let _ = p.wait();
             }
-            let _ = fs::remove_dir_all(&tmp_assets);
             return Err(e.into());
         }
     };
@@ -140,27 +153,16 @@ pub fn convert_file_in(
         }
     }
 
-    // Choose the note path: replace our own note, otherwise avoid clobbering
-    // another article that happens to share the title.
-    let note_path = match existing {
-        Some(path) => path,
-        None => unique_note_path(&note_dir, &markdown::note_file_name(doc.meta.title.as_deref(), &source_name)),
-    };
-    let stem = note_path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let slug = markdown::slug(&stem);
-    let assets_rel = format!("assets/{slug}");
-
-    let final_assets = assets_root.join(&slug);
-    if final_assets.exists() {
-        fs::remove_dir_all(&final_assets)?;
-    }
-    if !figures.is_empty() {
-        fs::rename(&tmp_assets, &final_assets)?;
-    } else if tmp_assets.exists() {
-        let _ = fs::remove_dir_all(&tmp_assets);
-    }
-    // Do not leave an empty `assets/` behind.
-    let _ = fs::remove_dir(&assets_root);
+    // Reserve a unique note path and (only when figures were extracted) a
+    // unique asset folder under the library lock.
+    let base_name = markdown::note_file_name(doc.meta.title.as_deref(), &source_name);
+    let reserved = job.reserve_output(&base_name, !figures.is_empty(), &old_asset_folders);
+    let note_path = reserved.note_path;
+    let assets_rel = reserved
+        .asset_slug
+        .as_deref()
+        .map(|slug| format!("assets/{slug}"))
+        .unwrap_or_default();
 
     let text = markdown::render(
         &doc,
@@ -168,16 +170,84 @@ pub fn convert_file_in(
             assets_dir: assets_rel,
             keep_alignment: opts.keep_alignment,
             converted_at: now_iso8601(),
-            source_id: String::new(),
+            source_id,
         },
     );
-    fs::write(&note_path, text)?;
+
+    // Stage the note in a non-.md temporary file so failures never leave a
+    // half-written note behind.
+    let tmp_note = note_dir.join(format!(".folio-tmp-note-{}-{}.tmp", std::process::id(), next_id()));
+    let mut tmp_note_guard = TempPathGuard::file(tmp_note.clone());
+    fs::write(&tmp_note, &text)?;
+
+    let assets_root = note_dir.join("assets");
+    let mut backup_assets: Option<PathBuf> = None;
+    let mut installed_final_assets: Option<PathBuf> = None;
+
+    if let Some(ref slug) = reserved.asset_slug {
+        let final_assets = assets_root.join(slug);
+        let _assets_lock = library.lock_assets_dir();
+        fs::create_dir_all(&assets_root)?;
+        if final_assets.exists() {
+            // Overwriting our own asset folder: move it aside instead of
+            // deleting it before the new note is safely renamed into place.
+            let backup = note_dir.join(format!(
+                ".folio-old-assets-{}-{}",
+                std::process::id(),
+                next_id()
+            ));
+            fs::rename(&final_assets, &backup)?;
+            backup_assets = Some(backup);
+        }
+        if let Err(e) = fs::rename(&tmp_assets, &final_assets) {
+            if let Some(ref backup) = backup_assets {
+                let _ = fs::rename(backup, &final_assets);
+            }
+            return Err(e.into());
+        }
+        tmp_assets_guard.disarm();
+        installed_final_assets = Some(final_assets);
+    }
+
+    if let Err(e) = fs::rename(&tmp_note, &note_path) {
+        if let Some(ref final_assets) = installed_final_assets {
+            let _assets_lock = library.lock_assets_dir();
+            let _ = fs::remove_dir_all(final_assets);
+            if let Some(ref backup) = backup_assets {
+                let _ = fs::rename(backup, final_assets);
+            } else {
+                let _ = fs::remove_dir(&assets_root);
+            }
+        }
+        return Err(e.into());
+    }
+    tmp_note_guard.disarm();
+
+    // The new note and its new assets are safely in place; remove old assets now.
+    if let Some(backup) = backup_assets {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    let mut retired_asset_folders = Vec::new();
+    for old in &old_asset_folders {
+        let reused = reserved
+            .asset_slug
+            .as_deref()
+            .is_some_and(|s| s.to_lowercase() == old.to_lowercase());
+        if !reused {
+            let _ = fs::remove_dir_all(assets_root.join(old));
+            retired_asset_folders.push(old.clone());
+        }
+    }
+    if !retired_asset_folders.is_empty() {
+        let _assets_lock = library.lock_assets_dir();
+        let _ = fs::remove_dir(&assets_root);
+    }
+
+    job.commit(note_path.clone(), &retired_asset_folders);
 
     Ok(ConvertReport {
         source: pdf.to_path_buf(),
-        // Not canonicalize(): on Windows it yields `\\?\C:\...` paths, which
-        // Obsidian's `open?path=` URI does not understand.
-        note: std::path::absolute(&note_path).unwrap_or(note_path),
+        note: absolute_note_path(note_path),
         status: ConvertStatus::Written,
         title: doc.meta.title.clone(),
         figures: figures.len(),
@@ -185,54 +255,85 @@ pub fn convert_file_in(
     })
 }
 
+fn absolute_note_path(note_path: PathBuf) -> PathBuf {
+    // Not canonicalize(): on Windows it yields `\\?\C:\...` paths, which
+    // Obsidian's `open?path=` URI does not understand.
+    std::path::absolute(&note_path).unwrap_or(note_path)
+}
+
 fn next_id() -> u64 {
     static N: AtomicU64 = AtomicU64::new(0);
     N.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Find a note in `dir` whose frontmatter `source:` equals `source`.
-fn find_note_by_source(dir: &Path, source: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+/// Removes a temporary file or directory on drop unless disarmed.
+struct TempPathGuard {
+    path: Option<PathBuf>,
+    is_dir: bool,
+}
+
+impl TempPathGuard {
+    fn file(path: PathBuf) -> Self {
+        Self { path: Some(path), is_dir: false }
+    }
+
+    fn dir(path: PathBuf) -> Self {
+        Self { path: Some(path), is_dir: true }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            if self.is_dir {
+                let _ = fs::remove_dir_all(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Extract single-level folder names referenced by `![[assets/<folder>/<file>]]`
+/// embeds in an existing note so an overwrite cleans up only its own old assets.
+fn extract_asset_folders(note_text: &str) -> Vec<String> {
+    let mut folders = Vec::new();
+    let mut rest = note_text;
+    while let Some(start) = rest.find("![[") {
+        rest = &rest[start + 3..];
+        let Some(end) = rest.find("]]") else { break };
+        let inner = &rest[..end];
+        rest = &rest[end + 2..];
+
+        let target = inner.split('|').next().unwrap_or("").trim();
+        let normalized = target.replace('\\', "/");
+        let Some(after_assets) = normalized.strip_prefix("assets/") else {
+            continue;
+        };
+        let Some((folder, file)) = after_assets.split_once('/') else {
+            continue;
+        };
+        if folder.is_empty()
+            || file.is_empty()
+            || folder == "."
+            || folder == ".."
+            || folder.starts_with('.')
+            || folder.contains('\0')
+        {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        if frontmatter_source(&text).as_deref() == Some(source) {
-            return Some(path);
+        if !folders
+            .iter()
+            .any(|existing: &String| existing.to_lowercase() == folder.to_lowercase())
+        {
+            folders.push(folder.to_owned());
         }
     }
-    None
-}
-
-fn frontmatter_source(text: &str) -> Option<String> {
-    let body = text.strip_prefix("---\n")?;
-    let end = body.find("\n---")?;
-    body[..end].lines().find_map(|line| {
-        let v = line.strip_prefix("source:")?.trim();
-        let v = if v.len() >= 2 && (v.starts_with('"') && v.ends_with('"')) {
-            v[1..v.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
-        } else if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
-            v[1..v.len() - 1].replace("''", "'")
-        } else {
-            v.to_owned()
-        };
-        Some(v)
-    })
-}
-
-/// `Title.md`, or `Title (2).md`, `Title (3).md`... if taken.
-fn unique_note_path(dir: &Path, file_name: &str) -> PathBuf {
-    let first = dir.join(file_name);
-    if !first.exists() {
-        return first;
-    }
-    let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}).md")))
-        .find(|p| !p.exists())
-        .expect("unbounded range")
+    folders
 }
 
 /// Current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, without a date crate.
@@ -260,21 +361,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_source_from_frontmatter() {
-        let note = "---\ntitle: X\nsource: \"a: b.pdf\"\n---\n\nbody\nsource: nope\n";
-        assert_eq!(frontmatter_source(note).as_deref(), Some("a: b.pdf"));
-        assert_eq!(frontmatter_source("---\nsource: plain.pdf\n---\n").as_deref(), Some("plain.pdf"));
-        assert_eq!(frontmatter_source("no frontmatter"), None);
-    }
+    fn extracts_only_safe_asset_folders_from_embeds() {
+        let note = "\
+---
+title: Demo
+---
 
-    #[test]
-    fn suffixes_taken_names() {
-        let dir = std::env::temp_dir().join(format!("folio-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Paper.md"), "").unwrap();
-        fs::write(dir.join("Paper (2).md"), "").unwrap();
-        assert_eq!(unique_note_path(&dir, "Paper.md"), dir.join("Paper (3).md"));
-        fs::remove_dir_all(&dir).unwrap();
+![[assets/my-paper/fig-01.png]]
+![[assets/my-paper/fig-02.png|400]]
+![[assets/other-slug/fig-03.png]]
+![[assets/../escape/evil.png]]
+![[assets/.hidden/x.png]]
+![[other/folder/img.png]]
+";
+        assert_eq!(extract_asset_folders(note), vec!["my-paper", "other-slug"]);
     }
 
     #[test]
