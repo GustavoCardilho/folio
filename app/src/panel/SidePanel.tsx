@@ -13,6 +13,8 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { usePreferences } from "@/settings/preferences";
 import { NoteView } from "@/tools/markdown-reader/NoteView";
 import { useReader } from "@/tools/markdown-reader/reader";
+import { PdfViewer } from "@/tools/pdf-reader/PdfViewer";
+import { usePdfReader } from "@/tools/pdf-reader/reader";
 import { ChatPanel } from "./ChatPanel";
 import {
   computePanelLayout,
@@ -21,7 +23,6 @@ import {
   pushPanelNoteHistory,
 } from "./layout";
 import { usePanel, usePanelHost } from "./panel";
-import { PdfPanel } from "./PdfPanel";
 
 /**
  * Renders a note inside the document side column with its own navigation
@@ -60,6 +61,36 @@ function NotePanel({ path, onClose }: { path: string; onClose: () => void }) {
       variant="panel"
       onNavigate={navigate}
       goBack={goBack}
+      onExpandFullScreen={expandFullScreen}
+      onClose={onClose}
+    />
+  );
+}
+
+function PdfDocumentPanel({
+  path,
+  page,
+  onClose,
+}: {
+  path: string;
+  page?: number;
+  onClose: () => void;
+}) {
+  const { openPdfInReader } = usePdfReader();
+
+  const expandFullScreen = useCallback(
+    (currentPage: number) => {
+      openPdfInReader(path, currentPage);
+      onClose();
+    },
+    [onClose, openPdfInReader, path],
+  );
+
+  return (
+    <PdfViewer
+      path={path}
+      initialPage={page}
+      variant="panel"
       onExpandFullScreen={expandFullScreen}
       onClose={onClose}
     />
@@ -193,7 +224,7 @@ export function SidePanel({ children }: { children: ReactNode }) {
                 {document.kind === "note" ? (
                   <NotePanel path={document.path} onClose={closeDocument} />
                 ) : (
-                  <PdfPanel path={document.path} page={document.page} onClose={closeDocument} />
+                  <PdfDocumentPanel path={document.path} page={document.page} onClose={closeDocument} />
                 )}
               </aside>
             </ResizablePanel>
