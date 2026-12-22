@@ -38,6 +38,9 @@ export interface LiveEventsContextValue {
   clearLiveJobs: () => void;
 }
 
+/** What `show` calls the tab Gatilhos, which is not a tool. */
+const TRIGGERS_PAGE = "automations";
+
 const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 
 /**
@@ -51,7 +54,7 @@ const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 export function LiveEventsProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { openDocument, chatAlone } = usePanel();
-  const { openTool, hasUnsavedWork } = useNavigation();
+  const { navigate, openTool, hasUnsavedWork } = useNavigation();
   const { openNote, refreshLibrary } = useReader();
   const { openPdfInReader, refreshRecentFromPath } = usePdfReader();
   const { syncExternalConvert } = useConverter();
@@ -87,6 +90,10 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
 
   const executeShow = useCallback(
     (event: LiveShowEvent) => {
+      if (event.tool === TRIGGERS_PAGE) {
+        navigate("agents:triggers");
+        return;
+      }
       if (event.tool === "markdown-reader" && event.files[0]) {
         openNote(event.files[0]);
         return;
@@ -99,7 +106,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       if (!tool) return;
       openTool(tool.id, event.files);
     },
-    [openNote, openPdfInReader, openTool],
+    [navigate, openNote, openPdfInReader, openTool],
   );
 
   /** Running jobs whose card was put away: only their result shows again. */
@@ -129,8 +136,8 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
-        const tool = findTool(event.tool);
-        if (!tool) return;
+        const name = event.tool === TRIGGERS_PAGE ? "Gatilhos" : findTool(event.tool)?.name;
+        if (!name) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
           executeShow(event);
@@ -138,10 +145,10 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
           say({
             tone: "info",
             pageOffer: true,
-            text: `Quer ir para ${tool.name}? O que você começou nesta página vai se perder.`,
+            text: `Quer ir para ${name}? O que você começou nesta página vai se perder.`,
             actions: [
               {
-                label: `Abrir ${tool.name}`,
+                label: `Abrir ${name}`,
                 onSelect: () => executeShow(event),
               },
             ],

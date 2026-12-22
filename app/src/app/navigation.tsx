@@ -23,7 +23,7 @@ import {
  * In-app navigation without a router: a desktop window has no address bar.
  * A view is either a tool id from the registry or one of the system pages.
  */
-export type SystemView = "home" | "integrations" | "settings";
+export type SystemView = "home" | "agents" | "agents:triggers" | "integrations" | "settings";
 export type ViewId = SystemView | `tool:${string}`;
 
 export interface PendingToolFiles {

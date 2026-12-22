@@ -19,6 +19,7 @@ import {
   isInlineChip,
   isLostSessionError,
   markRunningTurnStopped,
+  openChatFromAnswer,
   openNewChat,
   pruneHistory,
   recapForNextTurn,
@@ -521,4 +522,32 @@ test("a path shown inside the text is not repeated below it", () => {
   expect(isInlineChip("Salvei em `/n/A.md`.", "/n/A.md")).toBe(true);
   expect(isInlineChip("[nota](/n/A.md)", "/n/A.md")).toBe(true);
   expect(isInlineChip("Salvei em /n/A.md", "/n/A.md")).toBe(false);
+});
+
+describe("continuing an answer a rule got", () => {
+  const answer = {
+    agent: "codex" as const,
+    sessionId: "s-1",
+    question: "Resuma cada nota",
+    answer: "x".repeat(2_000),
+    files: ["/a.md"],
+    outputs: ["/b.md"],
+  };
+
+  test("goes on in the agent's own session, beside the other chats", () => {
+    const before = createInitialChatState("claude", 1);
+    const used = { ...before, chats: [{ ...before.chats[0], messages: [{ id: "m", role: "user" as const, text: "oi", createdAt: 1 }] }] };
+    const next = openChatFromAnswer(used, answer, 2);
+    expect(next.chats).toHaveLength(2);
+    const chat = next.chats.find((c) => c.id === next.activeChatId)!;
+    expect(chat).toMatchObject({ agent: "codex", sessionId: "s-1", title: "Resuma cada nota" });
+    expect(chat.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(recapForNextTurn(chat)).toBe("");
+  });
+
+  test("tells the whole answer when there is no session to go on with", () => {
+    const next = openChatFromAnswer(createInitialChatState("claude", 1), { ...answer, sessionId: null }, 2);
+    expect(next.chats).toHaveLength(1);
+    expect(recapForNextTurn(next.chats[0])).toContain(answer.answer);
+  });
 });
