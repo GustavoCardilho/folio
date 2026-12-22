@@ -10,13 +10,3 @@ const HEADING_PREFIX = "s-";
 export function headingId(text: string): string {
   return HEADING_PREFIX + fold(text).replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 }
-
-/**
- * Takes a leading `# Title` out of the body: the page shows it above the
- * properties. A title with a footnote stays, since its definition is in the body.
- */
-export function splitTitle(body: string): { title: string | null; body: string } {
-  const match = /^(?:[ \t]*\r?\n)* {0,3}(# [^\r\n]*\S)[ \t]*(?:\r?\n|$)/.exec(body);
-  if (!match || match[1].includes("[^")) return { title: null, body };
-  return { title: match[1], body: body.slice(match[0].length) };
-}

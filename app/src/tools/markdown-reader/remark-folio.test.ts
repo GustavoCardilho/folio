@@ -1,20 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 
-import { remarkFolio } from "./remark-folio";
-
-function render(markdown: string): string {
-  const html = renderToStaticMarkup(
-    createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkFolio], children: markdown }),
-  );
-  // React's server renderer adds preload hints for images; the app never uses it.
-  return html.replace(/<link rel="preload"[^>]*>/g, "");
-}
+import { render } from "./test-render";
 
 describe("wikilinks and embeds", () => {
   test("a link shows its alias, its target or its heading", () => {

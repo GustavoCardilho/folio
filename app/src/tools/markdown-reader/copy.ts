@@ -50,6 +50,7 @@ export const copy = {
   code: "Código",
   figure: "Figura",
   footnotes: "Notas de rodapé",
+  looseFootnotes: "Notas de rodapé sem marca no texto",
   footnoteBack: "Voltar ao texto",
 
   imageMissing: "Não achei essa imagem",
@@ -59,16 +60,19 @@ export const copy = {
   renderErrorTitle: "Não consegui montar esta nota",
   renderErrorText: "Aqui está o texto dela, do jeito que foi escrito.",
 
-  largeTitle: "Esta nota é bem grande",
-  largeText(bytes: number): string {
-    const size = (bytes / (1024 * 1024)).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
-    return `Ela tem ${size} MB. Posso mostrar só o texto agora, ou montar tudo: nesse caso a janela pode travar por um tempo.`;
+  parsingSlowly: "Esta nota é grande ou complicada. Ainda estou montando…",
+  showText: "Ver só o texto",
+  showPage: "Montar a página",
+  plainText: "Este é o texto da nota, do jeito que foi escrito.",
+  slowTitle: "Esta nota demorou demais para montar",
+
+  droppedNotes(count: number): string {
+    return `Você soltou ${count} notas. Abri a primeira.`;
   },
-  largeAsText: "Ver só o texto",
-  largeButton: "Montar mesmo assim",
 } as const;
 
 const PROPERTY_LABELS: Record<string, string> = {
+  title: "Título",
   authors: "Autores",
   year: "Ano",
   doi: "DOI",

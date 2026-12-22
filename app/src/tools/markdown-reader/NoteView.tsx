@@ -15,16 +15,17 @@ import { usePreferences } from "@/settings/preferences";
 import type { AnimatedIcon } from "@/tools/types";
 import { copy, noteErrorCopy } from "./copy";
 import type { LinkTarget } from "./links";
-import { NoteBoundary, NoteMarkdown, PlainText } from "./NoteBody";
+import { NoteBlocks, NoteBoundary, PlainText } from "./NoteBody";
 import { NoteContext } from "./note-context";
 import { Outline } from "./Outline";
+import { startParsing, type ParseState } from "./parse-client";
 import { Properties } from "./Properties";
 import { useReader } from "./reader";
-import { headingId, splitTitle } from "./text";
+import { headingId } from "./text";
 import type { NoteDocument } from "./types";
 
-/** Above this many characters, rendering takes seconds: ask first. */
-const LARGE_NOTE = 1_000_000;
+/** A note still parsing after this long offers its plain text meanwhile. */
+const OFFER_TEXT_MS = 1500;
 
 type Loaded = { path: string; note: NoteDocument } | { path: string; error: unknown };
 
@@ -48,6 +49,33 @@ function useNote(path: string): { loaded: Loaded | null; retry: () => void } {
     setAttempt((n) => n + 1);
   }, []);
   return { loaded: loaded?.path === path ? loaded : null, retry };
+}
+
+/**
+ * Parses the note away from the UI thread and adds it to the page piece by
+ * piece. Leaving the note, or asking for its text, terminates the worker.
+ */
+function useParsed(markdown: string, enabled: boolean): ParseState {
+  const [state, setState] = useState<ParseState>({ status: "parsing" });
+  const job = useRef<ReturnType<typeof startParsing> | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    setState({ status: "parsing" });
+    const current = startParsing(markdown, setState);
+    job.current = current;
+    return current.cancel;
+  }, [markdown, enabled]);
+
+  // The next piece is asked for once this one is on the page, so rendering
+  // sets the pace and the window answers in between.
+  useEffect(() => {
+    if (state.status !== "ready" || state.complete) return;
+    const timer = window.setTimeout(() => job.current?.next());
+    return () => window.clearTimeout(timer);
+  }, [state]);
+
+  return state;
 }
 
 /** One open note: a slim toolbar over the page. */
@@ -117,28 +145,44 @@ function Document({
   const { say } = useFolio();
   const article = useRef<HTMLElement>(null);
   const live = useRef(true);
-  const [mode, setMode] = useState<"ask" | "text" | "full">(note.body.length > LARGE_NOTE ? "ask" : "full");
-
-  const { title, body } = useMemo(() => splitTitle(note.body), [note.body]);
+  const [asText, setAsText] = useState(false);
+  const parsed = useParsed(note.body, !asText);
+  const page = !asText && parsed.status === "ready" ? parsed : null;
+  /** Where to go as soon as that part of the note is on the page. */
+  const awaited = useRef<string[] | null>(null);
   const fallbackTitle = useMemo(() => {
     const property = note.properties.find(({ key }) => key === "title")?.value;
     return (typeof property === "string" && property) || note.fileName.replace(/\.(md|markdown)$/i, "");
   }, [note]);
 
-  /** Scroll to an element of this note, by its id or by a heading's text. */
-  const goTo = useCallback((id: string) => {
+  /** Scroll to the first of these ids, or heading texts, that is on the page. */
+  const show = useCallback((ids: string[]): boolean => {
     const find = (value: string) => article.current?.querySelector<HTMLElement>(`#${CSS.escape(value)}`);
-    const element = find(id) ?? find(headingId(id));
-    if (!element) return;
+    const element = ids.flatMap((id) => find(id) ?? find(headingId(id)) ?? [])[0];
+    if (!element) return false;
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const isLink = element.tagName === "A";
-    element.scrollIntoView({ block: isLink ? "center" : "start", behavior: calm ? "auto" : "smooth" });
+    // Gliding helps to see where the page went, but not across a whole book.
+    const far = Math.abs(element.getBoundingClientRect().top) > 4 * window.innerHeight;
+    element.scrollIntoView({ block: isLink ? "center" : "start", behavior: calm || far ? "auto" : "smooth" });
     if (!isLink) element.tabIndex = -1;
     element.focus({ preventScroll: true });
     element.classList.remove("note-landed");
     void element.offsetWidth; // restart the animation
     element.classList.add("note-landed");
+    return true;
   }, []);
+  const goTo = useCallback(
+    (...ids: string[]) => {
+      awaited.current = show(ids) ? null : ids;
+    },
+    [show],
+  );
+
+  useEffect(() => {
+    if (!page || !awaited.current) return;
+    if (show(awaited.current) || page.complete) awaited.current = null;
+  }, [page, show]);
 
   useEffect(() => {
     live.current = true;
@@ -147,15 +191,20 @@ function Document({
     scroller.current?.focus({ preventScroll: true });
     const pending = pendingHeading.current;
     pendingHeading.current = null;
-    if (pending?.path === note.path) goTo(pending.heading);
+    if (pending?.path === note.path) awaited.current = [pending.heading];
+    // Scrolling by hand means the reader no longer waits for that part.
+    const root = scroller.current;
+    const forget = () => (awaited.current = null);
+    root?.addEventListener("wheel", forget, { passive: true });
     return () => {
       live.current = false;
+      root?.removeEventListener("wheel", forget);
     };
-  }, [goTo, note.path, pendingHeading, scroller]);
+  }, [note.path, pendingHeading, scroller]);
 
   const follow = useCallback(
     async (target: LinkTarget) => {
-      if (target.kind === "anchor") goTo(target.id);
+      if (target.kind === "anchor") goTo(...(target.raw ? [target.raw, target.id] : [target.id]));
       try {
         if (target.kind === "external") await openExternal(target.url);
         if (target.kind === "note") {
@@ -178,46 +227,106 @@ function Document({
     [note.path, follow],
   );
 
+  // The body's own title wins; a different one in the properties is still shown there.
+  const heading = page?.title ? page.headings[0]?.text : undefined;
+  const shownTitle = page ? (heading ?? fallbackTitle) : null;
+
+  const plain = (title: string) => (
+    <>
+      <TextNotice title={title} onShowPage={asText ? () => setAsText(false) : undefined} />
+      <PlainText>{note.body}</PlainText>
+    </>
+  );
+
   return (
     <NoteContext value={context}>
       <div className="mx-auto flex max-w-[1080px] justify-center gap-14 px-6 pt-12 pb-32 @2xl:px-12">
-        <article ref={article} className="w-full max-w-[44rem] min-w-0">
+        <article ref={article} aria-busy={!asText && parsed.status === "parsing"} className="w-full max-w-[44rem] min-w-0">
           <header>
             <div className="note [&_h1]:text-[2.125rem] [&_h1]:leading-[1.2] [&_h1]:tracking-tight">
-              <NoteBoundary text={title ?? ""}>
-                {title ? <NoteMarkdown>{title}</NoteMarkdown> : <h1>{fallbackTitle}</h1>}
+              <NoteBoundary fallback={<h1>{fallbackTitle}</h1>}>
+                {page?.title ? <NoteBlocks blocks={[page.title]} /> : <h1>{fallbackTitle}</h1>}
               </NoteBoundary>
             </div>
-            <Properties properties={note.properties} onFollow={context.follow} />
+            <Properties properties={note.properties} title={shownTitle} onFollow={context.follow} />
           </header>
           <div className="mt-8">
-            {!body.trim() ? (
-              title ? null : <p className="text-muted-foreground italic">{copy.emptyNote}</p>
-            ) : mode === "text" ? (
-              <PlainText>{body}</PlainText>
-            ) : mode === "full" ? (
-              <NoteBoundary text={body}>
+            {!note.body.trim() ? (
+              <p className="text-muted-foreground italic">{copy.emptyNote}</p>
+            ) : asText ? (
+              plain(copy.plainText)
+            ) : parsed.status === "failed" ? (
+              plain(parsed.reason === "slow" ? copy.slowTitle : copy.renderErrorTitle)
+            ) : parsed.status === "ready" ? (
+              <NoteBoundary fallback={plain(copy.renderErrorTitle)}>
                 <div className="note">
-                  <NoteMarkdown>{body}</NoteMarkdown>
+                  {parsed.chunks.map((blocks, index) => (
+                    <NoteBlocks key={index} blocks={blocks} />
+                  ))}
                 </div>
               </NoteBoundary>
             ) : (
-              <Notice title={copy.largeTitle} text={copy.largeText(note.body.length)}>
-                <Button onClick={() => setMode("text")}>{copy.largeAsText}</Button>
-                <Button variant="outline" onClick={() => setMode("full")}>
-                  {copy.largeButton}
-                </Button>
-              </Notice>
+              <Parsing onShowText={() => setAsText(true)} />
             )}
           </div>
         </article>
-        {mode === "full" ? (
-          <aside className="sticky top-24 hidden w-56 shrink-0 self-start @5xl:block">
-            <Outline article={article} scroller={scroller} onSelect={goTo} />
-          </aside>
-        ) : null}
+        {/* Always there, so the text does not move when the outline arrives. */}
+        <aside className="sticky top-24 hidden w-56 shrink-0 self-start @5xl:block">
+          {page ? <Outline headings={page.headings} article={article} scroller={scroller} onSelect={goTo} /> : null}
+        </aside>
       </div>
     </NoteContext>
+  );
+}
+
+/** Says why the plain text is there, above it. */
+function TextNotice({ title, onShowPage }: { title: string; onShowPage?: () => void }) {
+  return (
+    <div role="status" className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-muted/60 px-4 py-3 text-sm">
+      <p className="min-w-0 flex-1">
+        {title}
+        {onShowPage ? null : <span className="block text-muted-foreground">{copy.renderErrorText}</span>}
+      </p>
+      {onShowPage ? (
+        <Button variant="outline" size="sm" onClick={onShowPage}>
+          {copy.showPage}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** While the note is parsed: nothing at first, then its shape, then a way out. */
+function Parsing({ onShowText }: { onShowText: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), OFFER_TEXT_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div>
+      <div role="status">
+        {slow ? (
+          <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-muted/60 px-4 py-3 text-sm">
+            <p className="min-w-0 flex-1">{copy.parsingSlowly}</p>
+            <Button variant="outline" size="sm" onClick={onShowText}>
+              {copy.showText}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      <TextSkeleton />
+    </div>
+  );
+}
+
+function TextSkeleton() {
+  return (
+    <div aria-hidden="true" className="flex animate-in flex-col gap-4 fill-mode-both delay-200 fade-in">
+      {["w-full", "w-11/12", "w-full", "w-3/4"].map((width, index) => (
+        <Skeleton key={index} className={`h-4 ${width}`} />
+      ))}
+    </div>
   );
 }
 
@@ -331,9 +440,7 @@ function Loading() {
       <span className="sr-only">{copy.loadingNote}</span>
       <Skeleton className="h-10 w-4/5" />
       <Skeleton className="mb-6 h-24 w-full" />
-      {["w-full", "w-11/12", "w-full", "w-3/4"].map((width, index) => (
-        <Skeleton key={index} className={`h-4 ${width}`} />
-      ))}
+      <TextSkeleton />
     </div>
   );
 }

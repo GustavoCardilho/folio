@@ -8,7 +8,14 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { "@": path.resolve(import.meta.dirname, "./src") },
+    alias: {
+      "@": path.resolve(import.meta.dirname, "./src"),
+      // Its browser build needs `document`, which the note worker does not have.
+      "decode-named-character-reference": path.resolve(
+        import.meta.dirname,
+        "./node_modules/decode-named-character-reference/index.js",
+      ),
+    },
   },
   clearScreen: false,
   server: {

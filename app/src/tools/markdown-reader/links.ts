@@ -1,9 +1,12 @@
 /** Where a link in a note leads. Only these kinds do something when clicked. */
 export type LinkTarget =
   | { kind: "external"; url: string }
-  | { kind: "anchor"; id: string }
+  /** `raw` is the id as written, when decoding changed it: footnotes keep theirs encoded. */
+  | { kind: "anchor"; id: string; raw?: string }
   | { kind: "note"; target: string; heading: string | null }
   | { kind: "none" };
+
+export const isNotePath = (path: string) => /\.(md|markdown)$/i.test(path);
 
 const NONE: LinkTarget = { kind: "none" };
 
@@ -19,7 +22,12 @@ export function decode(text: string): string {
 export function classifyLink(href: string | undefined): LinkTarget {
   const url = href?.trim() ?? "";
   if (!url || /^[\\/]{2}/.test(url)) return NONE;
-  if (url.startsWith("#")) return url.length > 1 ? { kind: "anchor", id: decode(url.slice(1)) } : NONE;
+  if (url.startsWith("#")) {
+    const raw = url.slice(1);
+    const id = decode(raw);
+    if (!raw) return NONE;
+    return raw === id ? { kind: "anchor", id } : { kind: "anchor", id, raw };
+  }
   // One letter before the colon is a Windows drive, not a scheme.
   if (/^[a-z][a-z\d+.-]+:/i.test(url)) {
     return /^(https?|mailto):/i.test(url) ? { kind: "external", url } : NONE;
@@ -27,7 +35,7 @@ export function classifyLink(href: string | undefined): LinkTarget {
   const [path, heading] = splitHeading(url);
   const target = decode(path);
   const name = target.split(/[\\/]/).at(-1) ?? "";
-  const isNote = /\.(md|markdown)$/i.test(name) || (name !== "" && !name.includes("."));
+  const isNote = isNotePath(name) || (name !== "" && !name.includes("."));
   return isNote ? { kind: "note", target, heading: heading === null ? null : decode(heading) } : NONE;
 }
 

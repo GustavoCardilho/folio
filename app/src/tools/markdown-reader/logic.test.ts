@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { filterNotes, formatAuthors, formatDate, indexNotes, moveActive, visibleRange } from "./note-list";
 import { classifyImage, classifyLink, classifyWikiLink } from "./links";
-import { headingId, splitTitle } from "./text";
+import { headingId } from "./text";
 import type { NoteSummary } from "./types";
 
 describe("links", () => {
@@ -34,19 +34,7 @@ describe("links", () => {
   });
 });
 
-describe("title", () => {
-  test("a leading h1 leaves the body", () => {
-    expect(splitTitle("\n# A *b*\n\ntext")).toEqual({ title: "# A *b*", body: "\ntext" });
-    expect(splitTitle("\r\n\r\n# A\r\ntext")).toEqual({ title: "# A", body: "text" });
-    expect(splitTitle("# A")).toEqual({ title: "# A", body: "" });
-  });
-
-  test("anything else stays", () => {
-    for (const body of ["", "text\n# A", "## A", "    # code", "#tag", "# A[^1]\n", "```\n# a\n```"]) {
-      expect(splitTitle(body)).toEqual({ title: null, body });
-    }
-  });
-
+describe("headings", () => {
   test("heading ids match links written in other styles", () => {
     expect(headingId("2.1 Padronização de Metadados")).toBe("s-2-1-padronizacao-de-metadados");
     expect(headingId("2-1-padronização--de-metadados")).toBe("s-2-1-padronizacao-de-metadados");
