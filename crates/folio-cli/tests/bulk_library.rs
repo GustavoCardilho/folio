@@ -406,12 +406,15 @@ fn failed_overwrite_preserves_old_note_and_old_assets_and_successful_overwrite_c
     assert!(note_dir.join(target).is_file(), "new figure asset must exist");
 
     // 4. Successful overwrite with figures skipped (`no_images: true`) updates note
-    //    and removes its old asset folder without breaking other notes' assets.
+    //    while keeping existing generated figures on disk so nothing is lost.
     let lib4 = Library::open(&note_dir).unwrap();
     let r4 = convert_file_in(&pdf, &opts(&vault, true, true), &lib4).unwrap();
     assert_eq!(r4.status, ConvertStatus::Written);
     assert_eq!(r4.figures, 0);
-    assert!(!asset_dir.exists(), "old asset folder must be cleaned up when overwritten without figures");
+    assert!(
+        note_dir.join(target).is_file(),
+        "existing generated figures must stay on disk when overwriting with --no-images"
+    );
     assert!(legacy_fig.is_file(), "unrelated note's assets must remain untouched");
 
     // Clean up legacy assets and verify no empty `assets/` is created when converting with no_images.
@@ -598,14 +601,14 @@ fn user_file_inside_owned_asset_folder_survives_overwrite() {
     );
     assert!(generated_fig.is_file());
 
-    // Overwrite with figures skipped: Folio-generated figures are removed, user file survives.
+    // Overwrite with figures skipped: existing figures and user file both stay on disk.
     let lib3 = Library::open(&note_dir).unwrap();
     let r3 = convert_file_in(&pdf, &opts(&vault, true, true), &lib3).unwrap();
     assert_eq!(r3.status, ConvertStatus::Written);
     assert_eq!(r3.figures, 0);
     assert!(
-        !generated_fig.exists(),
-        "Folio-generated figure must be removed when overwritten with --no-images"
+        generated_fig.is_file(),
+        "existing generated figures must stay on disk when overwritten with --no-images"
     );
     assert_eq!(
         fs::read(&user_file).expect("user file must survive overwrite with --no-images"),
@@ -791,6 +794,280 @@ fn cli_reports_missing_path_and_accepts_explicit_file_without_pdf_extension() {
     assert!(fs::read_to_string(&notes[0])
         .unwrap()
         .contains("Converted without .pdf extension."));
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn finding_1_ambiguous_notes_with_same_source_id_never_overwrite() {
+    let root = temp_dir("finding-1-ambiguous");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    let pdf = root.join("paper.pdf");
+    write_minimal_pdf(&pdf, "Paper", "Original paper body.");
+
+    let lib1 = Library::open(&note_dir).unwrap();
+    let r1 = convert_file_in(&pdf, &opts(&vault, false, true), &lib1).unwrap();
+    assert_eq!(r1.status, ConvertStatus::Written);
+
+    // User duplicates Paper.md as "Paper - minhas anotacoes.md" (which sorts BEFORE "Paper.md"!)
+    // and writes notes in the copy, keeping `source_id`.
+    let copy_path = note_dir.join("Paper - minhas anotacoes.md");
+    let mut copy_text = fs::read_to_string(&r1.note).unwrap();
+    copy_text.push_str("\nMinhas anotacoes importantes.\n");
+    fs::write(&copy_path, &copy_text).unwrap();
+
+    // With overwrite ON: MUST leave BOTH notes untouched and skip with ambiguous_note naming them.
+    let lib2 = Library::open(&note_dir).unwrap();
+    let r2 = convert_file_in(&pdf, &opts(&vault, true, true), &lib2).unwrap();
+    assert_eq!(r2.status, ConvertStatus::Skipped);
+    assert_eq!(r2.skip_reason, Some(folio_cli::SkipReason::AmbiguousNote));
+    let joined_warnings = r2.warnings.join("\n");
+    assert!(
+        joined_warnings.contains("Paper - minhas anotacoes.md")
+            && joined_warnings.contains("Paper.md"),
+        "ambiguous skip warning must name both notes, got: {joined_warnings}"
+    );
+    assert!(fs::read_to_string(&copy_path)
+        .unwrap()
+        .contains("Minhas anotacoes importantes."));
+
+    // With overwrite OFF: skip as already_exists.
+    let lib3 = Library::open(&note_dir).unwrap();
+    let r3 = convert_file_in(&pdf, &opts(&vault, false, true), &lib3).unwrap();
+    assert_eq!(r3.status, ConvertStatus::Skipped);
+    assert_eq!(r3.skip_reason, Some(folio_cli::SkipReason::AlreadyExists));
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn finding_2_overwrite_fails_instead_of_deleting_figures_when_engine_fails() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_folio");
+    let root = temp_dir("finding-2-engine-fail");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    let pdf = root.join("en-figures.pdf");
+    fs::copy(fixture_path("en-figures.pdf"), &pdf).unwrap();
+
+    // 1. Initial conversion WITH real figures.
+    let lib1 = Library::open(&note_dir).unwrap();
+    let r1 = convert_file_in(&pdf, &opts(&vault, false, false), &lib1).unwrap();
+    assert_eq!(r1.status, ConvertStatus::Written);
+    assert!(r1.figures > 0);
+    let original_note = fs::read_to_string(&r1.note).unwrap();
+    let embed_start = original_note.find("![[assets/").unwrap();
+    let after = &original_note[embed_start + 3..];
+    let target = &after[..after.find("]]").unwrap()];
+    let fig_file = note_dir.join(target);
+    assert!(fig_file.is_file());
+
+    // 2. Overwrite with images requested, but FOLIO_PY_ENGINE points to a nonexistent path.
+    //    Must FAIL non-zero and leave note + assets completely untouched!
+    let out_ow = Command::new(bin)
+        .env("FOLIO_PY_ENGINE", root.join("nonexistent-engine"))
+        .args([
+            "convert",
+            pdf.to_str().unwrap(),
+            "--vault",
+            vault.to_str().unwrap(),
+            "--overwrite",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out_ow.status.success(),
+        "overwrite of note with figures must fail when image engine fails"
+    );
+    assert_eq!(
+        fs::read_to_string(&r1.note).unwrap(),
+        original_note,
+        "existing note must stay untouched when engine fails"
+    );
+    assert!(
+        fig_file.is_file(),
+        "existing figures must stay untouched when engine fails"
+    );
+
+    // 3. New note with broken engine still succeeds with text + warning.
+    let new_vault = root.join("new-vault");
+    let out_new = Command::new(bin)
+        .env("FOLIO_PY_ENGINE", root.join("nonexistent-engine"))
+        .args([
+            "convert",
+            pdf.to_str().unwrap(),
+            "--vault",
+            new_vault.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_new.status.success(),
+        "new note with missing/failing engine should still write text + warning, stderr: {}",
+        String::from_utf8_lossy(&out_new.stderr)
+    );
+    assert_eq!(note_files(&new_vault.join("Articles")).len(), 1);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn finding_3_new_batch_separates_settled_set_and_forgets_deleted_notes() {
+    let root = temp_dir("finding-3-new-batch");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    let pdf = root.join("paper.pdf");
+    write_minimal_pdf(&pdf, "Batch Paper", "Body text.");
+
+    let base_lib = Library::open(&note_dir).unwrap();
+
+    // Batch 1 converts the PDF; duplicate in Batch 1 skips as duplicate_in_batch.
+    let batch1 = base_lib.new_batch();
+    let r1 = convert_file_in(&pdf, &opts(&vault, false, true), &batch1).unwrap();
+    assert_eq!(r1.status, ConvertStatus::Written);
+    let r1_dup = convert_file_in(&pdf, &opts(&vault, true, true), &batch1).unwrap();
+    assert_eq!(r1_dup.status, ConvertStatus::Skipped);
+    assert_eq!(r1_dup.skip_reason, Some(folio_cli::SkipReason::DuplicateInBatch));
+
+    // Batch 2 (from the SAME base Library!) with overwrite ON must overwrite, NOT skip as duplicate.
+    let batch2 = base_lib.new_batch();
+    let r2 = convert_file_in(&pdf, &opts(&vault, true, true), &batch2).unwrap();
+    assert_eq!(r2.status, ConvertStatus::Written);
+    assert_eq!(r2.note, r1.note);
+
+    // User deletes the note on disk; Batch 3 (even with overwrite OFF) must notice it's gone
+    // and recreate it instead of skipping to a missing file!
+    fs::remove_file(&r1.note).unwrap();
+    let batch3 = base_lib.new_batch();
+    let r3 = convert_file_in(&pdf, &opts(&vault, false, true), &batch3).unwrap();
+    assert_eq!(r3.status, ConvertStatus::Written);
+    assert!(r3.note.is_file());
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn finding_4_concurrent_separate_libraries_never_overwrite_each_others_new_notes() {
+    use std::sync::Barrier;
+
+    let root = temp_dir("finding-4-cross-process");
+    let vault = root.join("vault");
+    let note_dir = vault.join("Articles");
+    fs::create_dir_all(&note_dir).unwrap();
+
+    for round in 0..20 {
+        let round_dir = note_dir.join(format!("r{round}"));
+        fs::create_dir_all(&round_dir).unwrap();
+        let pdf_a = root.join(format!("a-{round}.pdf"));
+        let pdf_b = root.join(format!("b-{round}.pdf"));
+        write_minimal_pdf(&pdf_a, "Same Title", &format!("Unique body A {round}"));
+        write_minimal_pdf(&pdf_b, "Same Title", &format!("Unique body B {round}"));
+
+        // Two completely independent Library instances simulating two OS processes.
+        let lib_a = Library::open(&round_dir).unwrap();
+        let lib_b = Library::open(&round_dir).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = Arc::clone(&barrier);
+        let b2 = Arc::clone(&barrier);
+        let opts_a = opts(&vault, false, true);
+        let opts_b = opts(&vault, false, true);
+
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            convert_file_in(&pdf_a, &opts_a, &lib_a).unwrap()
+        });
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            convert_file_in(&pdf_b, &opts_b, &lib_b).unwrap()
+        });
+
+        let ra = t1.join().unwrap();
+        let rb = t2.join().unwrap();
+        assert_eq!(ra.status, ConvertStatus::Written);
+        assert_eq!(rb.status, ConvertStatus::Written);
+        assert_ne!(ra.note, rb.note, "round {round}: two processes overwrote each other's new note");
+        assert_eq!(note_files(&round_dir).len(), 2, "round {round}: lost a note");
+    }
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn finding_11_open_cleans_stale_tmp_and_restores_missing_old_assets_without_deleting_backup() {
+    let root = temp_dir("finding-11-stale-cleanup");
+    let note_dir = root.join("Articles");
+    let assets_dir = note_dir.join("assets");
+    fs::create_dir_all(&assets_dir).unwrap();
+
+    // 1. Live current-process temp dir MUST NOT be deleted.
+    let live_tmp = note_dir.join(format!(".folio-tmp-assets-{}-1", std::process::id()));
+    fs::create_dir_all(&live_tmp).unwrap();
+    fs::write(live_tmp.join("in-progress.png"), b"live").unwrap();
+
+    // 2. Dead-PID temp dir & temp note file MUST be cleaned on Linux (/proc).
+    let dead_pid = 4_000_000u32;
+    let dead_tmp_dir = note_dir.join(format!(".folio-tmp-assets-{dead_pid}-1"));
+    fs::create_dir_all(&dead_tmp_dir).unwrap();
+    fs::write(dead_tmp_dir.join("junk.png"), b"stale").unwrap();
+    let dead_tmp_note = note_dir.join(format!(".folio-tmp-note-{dead_pid}-2.tmp"));
+    fs::write(&dead_tmp_note, b"half note").unwrap();
+
+    // 3. `.folio-old-assets-*` whose target folder is MISSING its files:
+    //    must restore the missing files AND never delete the backup dir itself.
+    let restore_backup = note_dir.join(format!(".folio-old-assets-{dead_pid}-3"));
+    fs::create_dir_all(&restore_backup).unwrap();
+    fs::write(restore_backup.join(".folio-restore-target"), "recover-me").unwrap();
+    fs::write(restore_backup.join("fig-1.png"), b"rescued figure").unwrap();
+    fs::write(
+        restore_backup.join(".folio-source"),
+        r#"{"source_id":"hash-recover","files":["fig-1.png"]}"#,
+    )
+    .unwrap();
+
+    // 4. `.folio-old-assets-*` whose target folder ALREADY has the files:
+    //    must leave both the target folder and the backup dir untouched.
+    let intact_target = assets_dir.join("already-ok");
+    fs::create_dir_all(&intact_target).unwrap();
+    fs::write(intact_target.join("fig-1.png"), b"newer good figure").unwrap();
+    let intact_backup = note_dir.join(format!(".folio-old-assets-{dead_pid}-4"));
+    fs::create_dir_all(&intact_backup).unwrap();
+    fs::write(intact_backup.join(".folio-restore-target"), "already-ok").unwrap();
+    fs::write(intact_backup.join("fig-1.png"), b"older backup figure").unwrap();
+
+    let _lib = Library::open(&note_dir).unwrap();
+
+    assert!(live_tmp.is_dir(), "live process temp folder must stay");
+
+    #[cfg(target_os = "linux")]
+    {
+        assert!(!dead_tmp_dir.exists(), "dead-PID .folio-tmp-assets-* must be removed");
+        assert!(!dead_tmp_note.exists(), "dead-PID .folio-tmp-note-* must be removed");
+        assert_eq!(
+            fs::read(assets_dir.join("recover-me").join("fig-1.png"))
+                .expect("missing figure must be restored from .folio-old-assets-*"),
+            b"rescued figure"
+        );
+        assert!(
+            assets_dir.join("recover-me").join(".folio-source").is_file(),
+            ".folio-source must also be restored"
+        );
+        assert!(
+            restore_backup.is_dir(),
+            ".folio-old-assets-* must never be deleted automatically"
+        );
+        assert_eq!(
+            fs::read(intact_target.join("fig-1.png")).unwrap(),
+            b"newer good figure",
+            "existing good figure must not be overwritten by backup"
+        );
+        assert_eq!(
+            fs::read(intact_backup.join("fig-1.png")).unwrap(),
+            b"older backup figure",
+            "intact backup file must be left alone"
+        );
+    }
 
     fs::remove_dir_all(&root).unwrap();
 }

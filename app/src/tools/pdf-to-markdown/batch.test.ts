@@ -8,7 +8,7 @@ import {
   trackBatch,
   untrackBatch,
 } from "./batch";
-import { batchMessage } from "./copy";
+import { batchMessage, copy, formatErrorMessage, formatWarning, formatWarnings } from "./copy";
 
 function row(id: string, status: FileRow["status"], extra: Partial<FileRow> = {}): FileRow {
   return {
@@ -78,6 +78,11 @@ describe("BatchTracker", () => {
       {
         written: 1,
         skipped: 1,
+        skipReasons: {
+          already_exists: 1,
+          duplicate_in_batch: 0,
+          ambiguous_note: 0,
+        },
         errors: 2,
         cancelled: 1,
         notes: ["/v/A/a.md", "/v/A/b.md"],
@@ -102,6 +107,11 @@ describe("BatchTracker", () => {
       {
         written: 1,
         skipped: 0,
+        skipReasons: {
+          already_exists: 0,
+          duplicate_in_batch: 0,
+          ambiguous_note: 0,
+        },
         errors: 0,
         cancelled: 0,
         notes: ["/v/A/a.md"],
@@ -116,6 +126,11 @@ describe("BatchTracker", () => {
       {
         written: 1,
         skipped: 0,
+        skipReasons: {
+          already_exists: 0,
+          duplicate_in_batch: 0,
+          ambiguous_note: 0,
+        },
         errors: 1,
         cancelled: 0,
         notes: ["/v/A/b.md"],
@@ -182,8 +197,41 @@ describe("batchMessage", () => {
     });
   });
 
-  test("explains a batch where every note already existed", () => {
-    expect(batchMessage(outcome(0, 2, 0)).tone).toBe("info");
+  test("explains a batch where every note already existed and suggests overwrite only then", () => {
+    const existing = batchMessage({
+      ...outcome(0, 2, 0),
+      skipReasons: { already_exists: 2, duplicate_in_batch: 0, ambiguous_note: 0 },
+    });
+    expect(existing.tone).toBe("info");
+    expect(existing.text).toContain("Sobrescrever existentes");
+
+    // Duplicate-in-batch skips must NEVER suggest "Sobrescrever existentes".
+    const dup = batchMessage({
+      ...outcome(0, 1, 0),
+      skipReasons: { already_exists: 0, duplicate_in_batch: 1, ambiguous_note: 0 },
+    });
+    expect(dup.tone).toBe("info");
+    expect(dup.text).not.toContain("Sobrescrever existentes");
+    expect(dup.text).toContain("cópia repetida");
+
+    // Ambiguous-note skips warn and never suggest "Sobrescrever existentes".
+    const amb = batchMessage({
+      ...outcome(0, 1, 0),
+      skipReasons: { already_exists: 0, duplicate_in_batch: 0, ambiguous_note: 1 },
+    });
+    expect(amb.tone).toBe("warning");
+    expect(amb.text).not.toContain("Sobrescrever existentes");
+    expect(amb.text).toContain("mais de uma nota");
+
+    // Mixed written + duplicate in batch describes the duplicate accurately.
+    const writtenAndDup = batchMessage({
+      ...outcome(1, 1, 0),
+      skipReasons: { already_exists: 0, duplicate_in_batch: 1, ambiguous_note: 0 },
+    });
+    expect(writtenAndDup).toEqual({
+      tone: "success",
+      text: "Terminei! 1 virou nota e 1 era cópia repetida.",
+    });
   });
 
   test("lists a mixed batch including cancelled and warns when something failed", () => {
@@ -195,5 +243,57 @@ describe("batchMessage", () => {
       tone: "success",
       text: "Terminei! 1 virou nota e 2 cancelados.",
     });
+  });
+});
+
+describe("Portuguese warning and skip localization", () => {
+  test("suppresses CLI-only skip hints and localizes ambiguous note names", () => {
+    expect(copy.statusLabel("skipped", "already_exists")).toBe("Já existia");
+    expect(copy.statusLabel("skipped", "duplicate_in_batch")).toBe("Repetido");
+    expect(copy.statusLabel("skipped", "ambiguous_note")).toBe("Várias notas");
+    expect(copy.skippedHint("duplicate_in_batch")).toBe("PDF repetido neste lote");
+
+    expect(
+      formatWarnings(["note already exists; use --overwrite to replace it"], "already_exists"),
+    ).toEqual([]);
+    expect(
+      formatWarnings(["duplicate PDF in this batch; already converted"], "duplicate_in_batch"),
+    ).toEqual([]);
+    expect(
+      formatWarnings(
+        ["multiple notes match this PDF; left all untouched: Paper - copia.md, Paper.md"],
+        "ambiguous_note",
+      ),
+    ).toEqual([
+      "Encontrei mais de uma nota para este PDF e deixei todas intactas: Paper - copia.md, Paper.md.",
+    ]);
+  });
+
+  test("translates backend image engine, crossref, and python warnings to Portuguese", () => {
+    expect(
+      formatWarning("image engine not found; set FOLIO_PY_ENGINE (images skipped)"),
+    ).toBe("Não encontrei o extrator de imagens; salvei só o texto.");
+    expect(
+      formatWarning("could not start image engine via uv: No such file (images skipped)"),
+    ).toBe("Não consegui iniciar o extrator de imagens; salvei só o texto (No such file).");
+    expect(
+      formatWarning("image engine failed: exit status 1 (images skipped)"),
+    ).toBe("O extrator de imagens falhou; salvei só o texto (exit status 1).");
+    expect(formatWarning("crossref: timeout")).toBe(
+      "Não consegui consultar os metadados no CrossRef (timeout).",
+    );
+    expect(formatWarning("page 3: skipped due to error: bad stream")).toBe(
+      "Página 3: não consegui analisar as figuras (bad stream).",
+    );
+    expect(formatWarning("mupdf: minor xref repair")).toBe(
+      "Aviso ao ler o PDF: minor xref repair",
+    );
+    expect(
+      formatErrorMessage(
+        "refusing to overwrite note with existing figures because image extraction failed: image engine not found",
+      ),
+    ).toBe(
+      "Não sobrescrevi esta nota porque ela já tem figuras e o extrator de imagens falhou (image engine not found).",
+    );
   });
 });

@@ -1,10 +1,13 @@
 import { isFinishedStatus } from "@/state";
-import type { ConversionProgressEvent, FileRow } from "@/types";
+import type { ConversionProgressEvent, FileRow, SkipReason } from "@/types";
+
+export type SkipReasonCounts = Record<SkipReason, number>;
 
 /** How a batch of conversions ended, once none of its jobs is still running. */
 export interface BatchOutcome {
   written: number;
   skipped: number;
+  skipReasons?: Partial<SkipReasonCounts>;
   errors: number;
   cancelled: number;
   /** Notes Folio wrote or found already there. */
@@ -18,6 +21,7 @@ export interface TrackedBatch {
   pending: Set<string>;
   written: number;
   skipped: number;
+  skipReasons: SkipReasonCounts;
   errors: number;
   cancelled: number;
   notes: string[];
@@ -62,6 +66,11 @@ export function trackBatch(
     pending,
     written: 0,
     skipped: 0,
+    skipReasons: {
+      already_exists: 0,
+      duplicate_in_batch: 0,
+      ambiguous_note: 0,
+    },
     errors: 0,
     cancelled: 0,
     notes: [],
@@ -108,6 +117,8 @@ export function recordBatchEvents(
       batch.written += 1;
     } else if (event.status === "skipped") {
       batch.skipped += 1;
+      const reason: SkipReason = event.skipReason ?? "already_exists";
+      batch.skipReasons[reason] += 1;
     } else if (event.status === "error") {
       batch.errors += 1;
       batch.firstError ??= event.error;
@@ -124,6 +135,7 @@ export function recordBatchEvents(
       settled.push({
         written: batch.written,
         skipped: batch.skipped,
+        skipReasons: { ...batch.skipReasons },
         errors: batch.errors,
         cancelled: batch.cancelled,
         notes: batch.notes,

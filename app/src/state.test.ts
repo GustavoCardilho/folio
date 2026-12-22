@@ -369,6 +369,44 @@ describe("queue state transitions", () => {
     expect(written[0].title).toBe("Recovered");
   });
 
+  test("tracks skipReason on skipped rows and clears it on retry", () => {
+    const { rows } = enqueueRows([], ["/p/dup.pdf", "/p/amb.pdf"], (() => {
+      let i = 0;
+      return () => `s-${++i}`;
+    })());
+
+    const updated = applyProgressBatch(rows, [
+      {
+        id: "s-1",
+        source: "/p/dup.pdf",
+        status: "skipped",
+        skipReason: "duplicate_in_batch",
+        note: "/v/Articles/dup.md",
+        title: null,
+        figures: 0,
+        warnings: ["duplicate PDF in this batch; already converted"],
+        error: null,
+      },
+      {
+        id: "s-2",
+        source: "/p/amb.pdf",
+        status: "skipped",
+        skipReason: "ambiguous_note",
+        note: "/v/Articles/a.md",
+        title: null,
+        figures: 0,
+        warnings: ["multiple notes match this PDF; left all untouched: a.md, b.md"],
+        error: null,
+      },
+    ]);
+
+    expect(updated[0].skipReason).toBe("duplicate_in_batch");
+    expect(updated[1].skipReason).toBe("ambiguous_note");
+
+    const retried = resetRowForRetry(updated, "s-2");
+    expect(retried[1].skipReason).toBeNull();
+  });
+
   test("handles 5,000 rows in linear time", () => {
     const paths = Array.from({ length: 5000 }, (_, i) => `/bulk/paper-${i}.pdf`);
     let seq = 0;
