@@ -1230,6 +1230,18 @@ mod tests {
         assert!(prompt.ends_with("mescle isso"));
     }
 
+    /// Whether a killed process disappears; a busy system may take a while.
+    #[cfg(unix)]
+    async fn is_gone(pid: i32) -> bool {
+        for _ in 0..250 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
     #[cfg(unix)]
     fn write_exec_script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
@@ -1535,8 +1547,9 @@ wait
         let cancel_clone = Arc::clone(&cancel);
         let pid_file_wait = pid_file.clone();
         tokio::spawn(async move {
-            for _ in 0..50 {
-                if pid_file_wait.exists() {
+            // The shell creates the file before it writes the pid: wait for the line.
+            for _ in 0..500 {
+                if std::fs::read_to_string(&pid_file_wait).is_ok_and(|pid| pid.ends_with('\n')) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1562,8 +1575,7 @@ wait
             .trim()
             .parse()
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_ne!(unsafe { libc::kill(grandchild_pid, 0) }, 0);
+        assert!(is_gone(grandchild_pid).await);
     }
 
     fn request(agent: AgentId) -> AgentSendRequest {
@@ -1709,7 +1721,6 @@ for raw in sys.stdin:
         assert!(matches!(events.last().unwrap().kind, AgentEventKind::Error { .. }));
         assert!(!events.iter().any(|e| matches!(e.kind, AgentEventKind::Done { .. })));
         let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+        assert!(is_gone(pid).await);
     }
 }
