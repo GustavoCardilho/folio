@@ -8,6 +8,7 @@ import {
   flowFromRule,
   JOB_WORDS,
   missingInRule,
+  problemInWords,
   readableInstruction,
   RULE_EXAMPLES,
   ruleFromFlow,
@@ -162,4 +163,13 @@ test("the ready examples are complete rules that read as they were written", () 
     expect(missingInRule(rule)).toEqual({});
     expect(ruleFromFlow(flowFromRule(rule))).toEqual(rule);
   }
+});
+
+test("problems go to the field they are about, with no code in sight", () => {
+  const at = (code: string, field?: string) => problemInWords({ code, field });
+  expect(at("missing_required_param", "path").field).toBe("when");
+  expect(at("param_too_long", "instruction").field).toBe("instruction");
+  expect(at("invalid_template", "instruction").text).toContain("chaves");
+  expect(at("flow_name_too_long").field).toBe("name");
+  expect(at("brand_new")).toEqual({ field: null, text: "Falta ajustar alguma coisa nesta regra." });
 });

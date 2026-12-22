@@ -1,6 +1,6 @@
 import type { AgentId } from "@/folio/agent-api";
 import { basenameOfPath } from "@/folio/chat-logic";
-import type { DisabledReason, Flow, FlowDetails, FlowNode } from "@/flows/api";
+import type { DisabledReason, Flow, FlowDetails, FlowNode, FlowProblem } from "@/flows/api";
 
 /**
  * A rule is the sentence view of a flow with a trigger and one "Pedir à IA"
@@ -276,6 +276,26 @@ export function missingInRule(rule: Rule): Partial<Record<RuleField, string>> {
   }
   if (!rule.instruction.trim()) missing.instruction = "Escreva o que a IA deve fazer.";
   return missing;
+}
+
+/** What the engine found wrong, said next to the field it is about. */
+export function problemInWords(problem: FlowProblem): { field: RuleField | "name" | null; text: string } {
+  const { code, field } = problem;
+  if (code === "flow_name_too_long") return { field: "name", text: "Esse nome está longo demais." };
+  if (code === "invalid_flow_name") return { field: "name", text: "Esse nome tem algo que não dá para usar." };
+  if (code === "invalid_template" || code === "unknown_template_var") {
+    return { field: "instruction", text: "Tire as chaves { } do pedido: elas têm um uso especial aqui." };
+  }
+  if (field === "instruction") {
+    return {
+      field: "instruction",
+      text: code === "param_too_long" ? "O pedido está longo demais." : "Escreva o que a IA deve fazer.",
+    };
+  }
+  if (field === "path") return { field: "when", text: "Escolha outra pasta: essa não dá para usar." };
+  if (field === "at") return { field: "when", text: "Escolha um horário." };
+  if (field === "nameContains") return { field: "when", text: "O trecho do nome está longo demais." };
+  return { field: null, text: "Falta ajustar alguma coisa nesta regra." };
 }
 
 /** Why a rule that was on is off now. */

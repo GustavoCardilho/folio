@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { FLOWS_PAGE_READY, openFlowsPage } from "@/agents/flows-link";
 import { useNavigation } from "@/app/navigation";
 import { usePanel } from "@/panel/panel";
 import { useReader } from "@/tools/markdown-reader/reader";
@@ -27,7 +26,6 @@ import {
   resolveLiveAction,
   settleChatJobs,
   shouldRefreshFromLiveEvent,
-  systemPageForShow,
   type LiveEvent,
   type LiveJobState,
   type LiveOpenEvent,
@@ -39,6 +37,9 @@ export interface LiveEventsContextValue {
   dismissLiveJob: (run: string) => void;
   clearLiveJobs: () => void;
 }
+
+/** What `show` calls the tab Gatilhos, which is not a tool. */
+const TRIGGERS_PAGE = "automations";
 
 const LiveEventsContext = createContext<LiveEventsContextValue | null>(null);
 
@@ -89,13 +90,8 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
 
   const executeShow = useCallback(
     (event: LiveShowEvent) => {
-      const page = systemPageForShow(event.tool);
-      if (page === "triggers") {
+      if (event.tool === TRIGGERS_PAGE) {
         navigate("agents:triggers");
-        return;
-      }
-      if (page === "flows") {
-        openFlowsPage(navigate);
         return;
       }
       if (event.tool === "markdown-reader" && event.files[0]) {
@@ -140,10 +136,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
       }
 
       if (event.type === "show") {
-        const page = systemPageForShow(event.tool);
-        if (page === "flows" && !FLOWS_PAGE_READY) return;
-        const name =
-          page === "triggers" ? "Gatilhos" : page === "flows" ? "Fluxos" : findTool(event.tool)?.name;
+        const name = event.tool === TRIGGERS_PAGE ? "Gatilhos" : findTool(event.tool)?.name;
         if (!name) return;
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {

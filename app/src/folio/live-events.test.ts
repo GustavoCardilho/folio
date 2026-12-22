@@ -9,7 +9,6 @@ import {
   resolveLiveAction,
   settleChatJobs,
   shouldRefreshFromLiveEvent,
-  systemPageForShow,
   type LiveEvent,
   type LiveJobEvent,
   type LiveJobState,
@@ -209,8 +208,4 @@ describe("jobs that end outside the app", () => {
     expect(friendlyJobMessage("1 of 2 file(s) failed")).toBe("1 de 2 arquivos não deu certo.");
     expect(friendlyJobMessage("sem espaço")).toBe("sem espaço");
   });
-});
-
-test("show opens the pages that are not tools by the names the CLI uses", () => {
-  expect(["automations", "flows", "merge-pdf"].map(systemPageForShow)).toEqual(["triggers", "flows", null]);
 });

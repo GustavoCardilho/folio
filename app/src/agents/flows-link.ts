@@ -1,11 +1,18 @@
-import type { NavigationValue } from "@/app/navigation";
+export interface FlowsLink {
+  /** Open one flow in the editor. */
+  openFlow: (id: string) => void;
+  /** Open the page Fluxos. */
+  openList: () => void;
+}
 
 /**
- * The one place that connects this page and `show flows` to the page Fluxos.
- * To connect it: set `FLOWS_PAGE_READY` to true and make `openFlowsPage` call
- * `navigate(flowId ? flowView(flowId) : "flows")`.
+ * The one place that connects the rules to the page Fluxos; while it returns
+ * `null`, links to it are not shown. To connect it once that page is here:
+ *
+ *   const { navigate } = useNavigation();
+ *   const openFlow = useOpenFlow(); // "@/flows/open-flow"
+ *   return { openFlow, openList: () => navigate("flows") };
  */
-export const FLOWS_PAGE_READY: boolean = false;
-
-/** Open Fluxos, or one flow in its editor. */
-export function openFlowsPage(_navigate: NavigationValue["navigate"], _flowId?: string): void {}
+export function useFlowsLink(): FlowsLink | null {
+  return null;
+}

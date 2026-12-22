@@ -191,12 +191,6 @@ export function resolveLiveAction(
   return event.type === "show" && hasUnsavedWork ? "offer" : "execute";
 }
 
-/** `show` also opens two pages that are not tools; the CLI calls them by these names. */
-export function systemPageForShow(tool: string): "triggers" | "flows" | null {
-  if (tool === "automations") return "triggers";
-  return tool === "flows" ? "flows" : null;
-}
-
 export const INTERRUPTED_MESSAGE = "A tarefa parou antes de terminar.";
 
 /**
