@@ -308,11 +308,15 @@ function Toolbar({
 
 const BUBBLE_VARIANT: Record<FolioTone, "muted" | "tinted" | "outline" | "destructive"> = {
   info: "muted",
-  success: "tinted",
-  celebrate: "tinted",
+  success: "outline",
+  celebrate: "outline",
   warning: "outline",
   error: "destructive",
 };
+
+/** Success and celebrate bubbles use the shared green surface tokens. */
+const SUCCESS_BUBBLE =
+  "*:data-[slot=bubble-content]:border-success-border *:data-[slot=bubble-content]:bg-success-surface *:data-[slot=bubble-content]:text-success-foreground";
 
 /** Warnings have no Bubble variant: a warm amber tint on the outline one. */
 const WARNING_BUBBLE =
@@ -398,13 +402,26 @@ function FeedBubble({
   onDismiss: (id: string) => void;
 }) {
   const isError = message.tone === "error";
+  const isSuccess = message.tone === "success" || message.tone === "celebrate";
+  const isWarning = message.tone === "warning";
   return (
     <Bubble
       variant={BUBBLE_VARIANT[message.tone]}
-      className={cn("group/bubble max-w-full", message.tone === "warning" && WARNING_BUBBLE)}
+      className={cn(
+        "group/bubble max-w-full",
+        isSuccess && SUCCESS_BUBBLE,
+        isWarning && WARNING_BUBBLE,
+      )}
       role={isError ? "alert" : undefined}
     >
-      <BubbleContent className={cn("border-border/60 pr-7 shadow-md", isLast && "rounded-bl-sm", isError && "border-destructive/25")}>
+      <BubbleContent
+        className={cn(
+          "pr-7 shadow-md",
+          !isSuccess && !isWarning && !isError && "border-border/60",
+          isLast && "rounded-bl-sm",
+          isError && "border-destructive/25",
+        )}
+      >
         <p className={cn(message.tone === "celebrate" && "font-medium")}>{message.text}</p>
         {message.detail && <Detail text={message.detail} />}
         {message.actions && message.actions.length > 0 && (
@@ -414,7 +431,11 @@ function FeedBubble({
                 key={action.label}
                 size="xs"
                 variant={isError ? "destructive" : "outline"}
-                className="rounded-full"
+                className={cn(
+                  "rounded-full",
+                  isSuccess &&
+                    "border-success-border bg-background/85 text-foreground hover:bg-background dark:bg-background/45 dark:hover:bg-background/70",
+                )}
                 onClick={() => {
                   action.onSelect();
                   onDismiss(message.id);
@@ -432,8 +453,12 @@ function FeedBubble({
           aria-label="Dispensar mensagem"
           onClick={() => onDismiss(message.id)}
           className={cn(
-            "absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full text-muted-foreground transition-[opacity,color,background-color] outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-            isError ? "text-destructive/70 opacity-100" : "opacity-0 group-hover/bubble:opacity-100",
+            "absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full transition-[opacity,color,background-color] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+            isError
+              ? "text-destructive/70 opacity-100 hover:bg-destructive/10 hover:text-destructive"
+              : isSuccess
+                ? "text-success-foreground/75 opacity-0 group-hover/bubble:opacity-100 hover:bg-success-foreground/10 hover:text-success-foreground"
+                : "text-muted-foreground opacity-0 group-hover/bubble:opacity-100 hover:bg-foreground/10 hover:text-foreground",
           )}
         >
           <X className="size-3" />
