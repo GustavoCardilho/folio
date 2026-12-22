@@ -1,6 +1,6 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use folio_cli::{config, convert_file, ConvertOptions, ConvertStatus};
+use folio_cli::{config, convert_file_in, inputs, ConvertOptions, ConvertStatus, Library};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -63,12 +63,12 @@ fn main() -> anyhow::Result<()> {
                 overwrite,
                 crossref,
             };
-            let files = collect_pdfs(&input)?;
-            anyhow::ensure!(!files.is_empty(), "no PDF files found in {}", input.display());
+            let files = resolve_cli_inputs(&input)?;
             let jobs = jobs
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
                 .max(1);
-            let failed = run_batch(&files, &opts, jobs);
+            let library = Library::open(&opts.vault.join(&opts.folder))?;
+            let failed = run_batch(&files, &opts, &library, jobs);
             if failed > 0 {
                 anyhow::bail!("{failed} of {} file(s) failed", files.len());
             }
@@ -77,28 +77,35 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn collect_pdfs(input: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    if input.is_file() {
+/// Resolve a CLI input path: missing paths fail explicitly, an explicitly named
+/// single file is tried regardless of extension, and directories expand
+/// recursively through `inputs::expand`.
+fn resolve_cli_inputs(input: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let meta = match std::fs::metadata(input) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("path does not exist: {}", input.display());
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot read {}", input.display()));
+        }
+    };
+    if meta.is_file() {
         return Ok(vec![input.to_path_buf()]);
     }
-    let mut out = Vec::new();
-    let mut stack = vec![input.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).with_context(|| format!("cannot read {}", dir.display()))? {
-            let path = entry?.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                out.push(path);
-            }
-        }
+    if meta.is_dir() {
+        let _ = std::fs::read_dir(input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        let dir = input.to_path_buf();
+        let files = inputs::expand(std::slice::from_ref(&dir)).pdfs;
+        anyhow::ensure!(!files.is_empty(), "no PDF files found in {}", input.display());
+        return Ok(files);
     }
-    out.sort();
-    Ok(out)
+    Ok(vec![input.to_path_buf()])
 }
 
 /// Convert files on `jobs` threads; prints one line per file. Returns failures.
-fn run_batch(files: &[PathBuf], opts: &ConvertOptions, jobs: usize) -> usize {
+fn run_batch(files: &[PathBuf], opts: &ConvertOptions, library: &Library, jobs: usize) -> usize {
     let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
     let stdout = Mutex::new(());
@@ -107,7 +114,7 @@ fn run_batch(files: &[PathBuf], opts: &ConvertOptions, jobs: usize) -> usize {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(pdf) = files.get(i) else { break };
-                let result = convert_file(pdf, opts);
+                let result = convert_file_in(pdf, opts, library);
                 let _lock = stdout.lock();
                 match result {
                     Ok(r) => {

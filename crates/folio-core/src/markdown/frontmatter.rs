@@ -38,6 +38,10 @@ pub(crate) fn render_frontmatter(meta: &Meta, opts: &RenderOptions) -> String {
         lines.push(format!("source: {}", format_yaml_scalar(source)));
     }
 
+    if let Some(source_id) = non_empty_trimmed(Some(opts.source_id.as_str())) {
+        lines.push(format!("source_id: {}", format_yaml_scalar(source_id)));
+    }
+
     if let Some(converted_at) = non_empty_trimmed(Some(opts.converted_at.as_str())) {
         lines.push(format!("converted_at: {}", format_yaml_scalar(converted_at)));
     }

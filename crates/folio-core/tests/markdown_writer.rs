@@ -13,6 +13,7 @@ struct ParsedFrontmatter {
     pages: u32,
     fonts: Option<Vec<String>>,
     source: Option<String>,
+    source_id: Option<String>,
     converted_at: Option<String>,
     tags: Vec<String>,
 }
@@ -197,6 +198,7 @@ fn snapshot_full_english_article() {
         assets_dir: "assets/attention-a-clean-study".to_string(),
         keep_alignment: false,
         converted_at: "2026-12-21T10:00:00Z".to_string(),
+        source_id: String::new(),
     };
 
     let actual = render(&doc, &opts);
@@ -275,6 +277,7 @@ col_a | col_b
             pages: 8,
             fonts: Some(vec!["Times-Roman".to_string(), "Courier".to_string()]),
             source: Some("attention.pdf".to_string()),
+            source_id: None,
             converted_at: Some("2026-12-21T10:00:00Z".to_string()),
             tags: vec!["article".to_string()],
         }
@@ -889,6 +892,7 @@ fn edge_cases_headings_multiline_items_figures_and_interleaved_footnotes() {
             assets_dir: "assets/my-paper/".to_string(),
             keep_alignment: false,
             converted_at: String::new(),
+            source_id: String::new(),
         },
     );
     assert_output_invariants(&out);
@@ -1197,4 +1201,66 @@ x = h * k<sub>1</sub> and *A* * *T*, but a\\*b and a \\*\\* b escape.
   \\* * \\*
 ";
     assert_eq!(body, expected);
+}
+
+#[test]
+fn frontmatter_writes_source_id_after_source_when_non_empty() {
+    let doc = Document {
+        meta: Meta {
+            title: Some("Sample".to_string()),
+            pages: 2,
+            lang: Lang::En,
+            source: "sample.pdf".to_string(),
+            ..Default::default()
+        },
+        blocks: vec![],
+    };
+
+    let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let with_id = render(
+        &doc,
+        &RenderOptions {
+            source_id: hash.to_string(),
+            converted_at: "2026-12-21T10:00:00Z".to_string(),
+            ..Default::default()
+        },
+    );
+    assert_output_invariants(&with_id);
+
+    let fm = extract_frontmatter(&with_id);
+    let source_pos = fm.find("source: sample.pdf\n").expect("source line present");
+    let source_id_pos = fm
+        .find(&format!("source_id: {hash}\n"))
+        .expect("source_id line present");
+    let converted_pos = fm
+        .find("converted_at: ")
+        .expect("converted_at line present");
+    assert!(source_pos < source_id_pos);
+    assert!(source_id_pos < converted_pos);
+
+    let parsed: ParsedFrontmatter = serde_yaml_ng::from_str(fm).expect("valid YAML");
+    assert_eq!(parsed.source_id.as_deref(), Some(hash));
+
+    // Empty or whitespace-only source_id is omitted.
+    let without_id = render(
+        &doc,
+        &RenderOptions {
+            source_id: "   ".to_string(),
+            ..Default::default()
+        },
+    );
+    assert!(!without_id.contains("source_id:"));
+
+    // Numeric-looking hash still round-trips as a YAML string.
+    let numeric_id = "1234567890123456789012345678901234567890123456789012345678901234";
+    let numeric_out = render(
+        &doc,
+        &RenderOptions {
+            source_id: numeric_id.to_string(),
+            ..Default::default()
+        },
+    );
+    let parsed_numeric: ParsedFrontmatter =
+        serde_yaml_ng::from_str(extract_frontmatter(&numeric_out)).expect("valid YAML");
+    assert_eq!(parsed_numeric.source_id.as_deref(), Some(numeric_id));
 }

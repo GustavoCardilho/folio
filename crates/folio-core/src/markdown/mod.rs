@@ -20,6 +20,9 @@ pub struct RenderOptions {
     pub keep_alignment: bool,
     /// ISO-8601 timestamp written as `converted_at` in frontmatter.
     pub converted_at: String,
+    /// Content identity (hex SHA-256) of the source PDF, written as `source_id`
+    /// after `source` when non-empty.
+    pub source_id: String,
 }
 
 /// Render a structured [`Document`] into an Obsidian Markdown note.
