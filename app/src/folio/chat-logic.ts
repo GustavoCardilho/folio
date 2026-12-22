@@ -77,6 +77,8 @@ export interface ChatState {
 export interface ChatSuggestion {
   label: string;
   prompt: string;
+  /** Makes no sense without a file: ask for one before sending. */
+  needsFile?: boolean;
 }
 
 export interface ChatErrorCopy {
@@ -808,6 +810,7 @@ export function buildSuggestions(
         {
           label: "Converter um PDF",
           prompt: "Converta o PDF que eu anexar em uma nota Markdown e abra o resultado.",
+          needsFile: true,
         },
         {
           label: "Explicar as opções",
@@ -827,6 +830,7 @@ export function buildSuggestions(
         {
           label: "Juntar PDFs em ordem",
           prompt: "Anexei alguns PDFs. Mescle todos na ordem certa e abra o resultado para eu conferir.",
+          needsFile: true,
         },
         {
           label: "Conferir PDFs travados",
@@ -846,18 +850,22 @@ export function buildSuggestions(
         {
           label: "Separar capítulos",
           prompt: "Anexei um PDF. Veja quantas páginas ele tem e me ajude a dividir por partes.",
+          needsFile: true,
         },
         {
           label: "Extrair só um trecho",
           prompt: "Extraia só as páginas que eu pedir em um PDF separado.",
+          needsFile: true,
         },
         {
           label: "Uma página por arquivo",
           prompt: "Divida o PDF anexado salvando cada página em um arquivo próprio.",
+          needsFile: true,
         },
         {
           label: "Converter depois",
           prompt: "Extraia a parte principal do PDF e já converta em nota Markdown.",
+          needsFile: true,
         },
       ];
     case "tool:protect-pdf":
@@ -866,6 +874,7 @@ export function buildSuggestions(
         {
           label: "Checar se tem senha",
           prompt: "Anexei um PDF. Verifique se ele está protegido ou tem assinatura digital.",
+          needsFile: true,
         },
         {
           label: "Abrir desbloqueio",
@@ -884,11 +893,13 @@ export function buildSuggestions(
       return [
         {
           label: "Resumir um PDF",
-          prompt: "Vou anexar um PDF — faça um resumo direto dos pontos principais.",
+          prompt: "Faça um resumo direto dos pontos principais deste PDF.",
+          needsFile: true,
         },
         {
           label: "Converter para nota",
-          prompt: "Converta um PDF para nota Markdown na minha pasta e abra no painel.",
+          prompt: "Converta este PDF em nota Markdown na minha pasta e abra no painel.",
+          needsFile: true,
         },
         {
           label: "Juntar ou dividir PDFs",
@@ -928,6 +939,11 @@ export function parseAbsoluteDocumentPath(raw: string): ExtractedDocumentPath | 
   const name = basenameOfPath(trimmed);
   if (!name || name === "." || name === "..") return null;
   return { path: trimmed, kind, name };
+}
+
+/** Whether the answer already shows this path as a chip in the middle of the text. */
+export function isInlineChip(text: string, path: string): boolean {
+  return text.includes(`\`${path}\``) || text.includes(`](${path})`);
 }
 
 /**

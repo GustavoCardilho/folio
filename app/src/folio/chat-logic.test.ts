@@ -16,6 +16,7 @@ import {
   extractDocumentPaths,
   formatAgentError,
   formatUnsupportedReason,
+  isInlineChip,
   isLostSessionError,
   markRunningTurnStopped,
   openNewChat,
@@ -509,4 +510,15 @@ describe("turn lifecycle", () => {
     expect(next.chats).toHaveLength(2);
     expect(openNewChat(next, "claude", 4000).chats).toHaveLength(2);
   });
+});
+
+test("asks for a file only when a suggestion needs one and none is open", () => {
+  expect(buildSuggestions("home", null).some((s) => s.needsFile)).toBe(true);
+  expect(buildSuggestions("home", { kind: "pdf", path: "/a.pdf" }).some((s) => s.needsFile)).toBe(false);
+});
+
+test("a path shown inside the text is not repeated below it", () => {
+  expect(isInlineChip("Salvei em `/n/A.md`.", "/n/A.md")).toBe(true);
+  expect(isInlineChip("[nota](/n/A.md)", "/n/A.md")).toBe(true);
+  expect(isInlineChip("Salvei em /n/A.md", "/n/A.md")).toBe(false);
 });

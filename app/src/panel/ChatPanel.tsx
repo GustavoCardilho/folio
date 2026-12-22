@@ -48,6 +48,7 @@ import {
   extractDocumentPaths,
   formatAgentError,
   formatUnsupportedReason,
+  isInlineChip,
   type ChatMessage,
   type ChatSession,
   type ChatToolStep,
@@ -571,7 +572,7 @@ const MessageRow = memo(function MessageRow({
       seen.add(extracted.path);
       combined.push(extracted);
     }
-    return combined;
+    return combined.filter((doc) => !isInlineChip(message.text, doc.path));
   }, [message.outputs, message.streaming, message.text]);
 
   const errorCopy = message.error
@@ -776,6 +777,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
 
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isAtBottomRef = useRef(true);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -805,12 +807,27 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
   }, [addAttachments, playSound]);
 
   // Auto-resize composer textarea cleanly.
-  useEffect(() => {
+  const fitComposer = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
-  }, [draft]);
+  }, []);
+  useEffect(fitComposer, [draft, fitComposer]);
+
+  // The column opens and resizes, which wraps the same text differently.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fitComposer();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fitComposer]);
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollerRef.current;
@@ -820,27 +837,40 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     setShowJumpBottom(false);
   }, []);
 
+  // Only the user's own move up stops the following: the answer growing does not.
+  const lastScrollTopRef = useRef(0);
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const atBottom = distance <= 36;
-    isAtBottomRef.current = atBottom;
-    setShowJumpBottom(!atBottom);
+    const movedUp = el.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 36;
+    if (atBottom) isAtBottomRef.current = true;
+    else if (movedUp) isAtBottomRef.current = false;
+    setShowJumpBottom(!isAtBottomRef.current);
   }, []);
 
-  // Follow the stream only while the user is at the bottom.
-  const lastMsg = activeChat.messages.at(-1);
-  const streamSignature = `${activeChat.id}:${activeChat.messages.length}:${lastMsg?.text.length ?? 0}:${lastMsg?.tools?.length ?? 0}:${lastMsg?.outputs?.length ?? 0}`;
-  useEffect(() => {
-    if (!isAtBottomRef.current) return;
-    scrollToBottom(false);
-  }, [streamSignature, scrollToBottom]);
+  const isEmpty = activeChat.messages.length === 0;
 
-  // Switching chats starts at the bottom of that conversation.
+  // Follow the answer while the user is at the bottom. Watching the size covers
+  // whatever makes it grow: text, steps, errors, or blocks measured late.
   useEffect(() => {
-    scrollToBottom(false);
-  }, [activeChat.id, scrollToBottom]);
+    const scroller = scrollerRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (isAtBottomRef.current) scrollToBottom(false);
+    });
+    observer.observe(content);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [isEmpty, scrollToBottom]);
+
+  // Switching chats starts at the bottom of that conversation; a new one at the top.
+  useEffect(() => {
+    if (isEmpty) scrollerRef.current?.scrollTo({ top: 0 });
+    else scrollToBottom(false);
+  }, [activeChat.id, isEmpty, scrollToBottom]);
 
   const suggestions = useMemo(
     () => buildSuggestions(view, openDocumentIncluded ? openDocument : null),
@@ -957,8 +987,6 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
     [playSound],
   );
   const lastAnswerId = activeChat.messages.filter((m) => m.role === "assistant").at(-1)?.id;
-
-  const isEmpty = activeChat.messages.length === 0;
 
   return (
     <div
@@ -1099,7 +1127,10 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
                     disabled={isRunning}
                     onClick={() => {
                       playSound("click");
-                      if (hasReadyAgent || agents.length === 0) {
+                      if (item.needsFile && attachments.length === 0) {
+                        setDraft(item.prompt);
+                        void handlePickFiles();
+                      } else if (hasReadyAgent || agents.length === 0) {
                         void handleSend(item.prompt);
                       } else {
                         setDraft(item.prompt);
@@ -1134,7 +1165,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
               ) : null}
             </div>
           ) : (
-            <div className="flex flex-col gap-3" role="log" aria-label="Conversa" aria-busy={isRunning}>
+            <div ref={contentRef} className="flex flex-col gap-3" role="log" aria-label="Conversa" aria-busy={isRunning}>
               {activeChat.messages.map((msg) => (
                 <MessageRow
                   key={msg.id}
@@ -1279,7 +1310,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
             value={draft}
             data-testid="chat-composer-input"
             aria-label="Mensagem para o Folio"
-            placeholder="Pergunte algo ou solte um arquivo aqui…"
+            placeholder="Pergunte ao Folio…"
             onChange={(e) => setDraft(e.currentTarget.value)}
             onKeyDown={handleTextareaKeyDown}
             className="max-h-36 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-sm leading-snug outline-none placeholder:text-muted-foreground"
