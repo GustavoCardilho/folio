@@ -144,6 +144,10 @@ pub struct Merger {
 }
 
 impl Merger {
+    pub fn shutdown(&self) {
+        crate::pdf_tools::stop_for_exit(&self.running);
+    }
+
     /// Takes the only place there is, until the job is dropped.
     pub fn start(&self) -> Result<MergeJob, MergeError> {
         let mut running = lock(&self.running);
