@@ -5,8 +5,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use mupdf::pdf::{Encryption, PdfWriteOptions};
+use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
 
+use crate::copy;
 use crate::error::ToolError;
 use crate::forms;
 use crate::io;
@@ -114,6 +115,7 @@ fn run_protect(
     stop_if(cancel)?;
     let temporary = io::temporary_file(&target, output, "protect").map_err(ToolError::from_io)?;
 
+    pad_empty_page_streams(&source.doc, pages);
     let options = aes256_options(new_password)?;
     io::save_with_options(&source.doc, &temporary, options)
         .map_err(|err| ToolError::write_failed(output, err))?;
@@ -243,7 +245,7 @@ pub(crate) fn aes256_options(password: &str) -> Result<PdfWriteOptions, ToolErro
 /// Saves `doc` to `temporary`, re-encrypting with AES-256 and verifying the
 /// written file whenever `reencrypt_password` is `Some`.
 pub(crate) fn save_preserving_protection(
-    doc: &mupdf::pdf::PdfDocument,
+    doc: &PdfDocument,
     temporary: &Path,
     output: &Path,
     expected_pages: u32,
@@ -251,12 +253,38 @@ pub(crate) fn save_preserving_protection(
 ) -> Result<(), ToolError> {
     match reencrypt_password {
         Some(pw) => {
+            pad_empty_page_streams(doc, expected_pages);
             let options = aes256_options(pw)?;
             io::save_with_options(doc, temporary, options)
                 .map_err(|err| ToolError::write_failed(output, err))?;
             verify_protected(temporary, pw, expected_pages)
         }
         None => io::save(doc, temporary).map_err(|err| ToolError::write_failed(output, err)),
+    }
+}
+
+/// Workaround for an upstream MuPDF AES-256 bug: `pdf_encrypted_len` returns 32
+/// for a 0-byte stream while `pdf_encrypt_data` writes 0 bytes, leaving a
+/// corrupted `/Length 32` empty stream. Padding 0-byte page content streams
+/// with a single space keeps them a valid PDF no-op of non-zero length.
+fn pad_empty_page_streams(doc: &PdfDocument, pages: u32) {
+    let Ok(count) = i32::try_from(pages) else { return };
+    for idx in 0..count {
+        let Ok(page) = doc.find_page(idx) else { continue };
+        let Ok(Some(contents)) = copy::get(&page, "Contents") else { continue };
+        let mut streams = if contents.is_array().unwrap_or(false) {
+            copy::items(&contents).unwrap_or_default()
+        } else {
+            vec![contents]
+        };
+        for stream in &mut streams {
+            if stream.is_indirect().unwrap_or(false)
+                && stream.is_stream().unwrap_or(false)
+                && stream.read_raw_stream().is_ok_and(|raw| raw.is_empty())
+            {
+                let _ = stream.write_stream_string(" ");
+            }
+        }
     }
 }
 
