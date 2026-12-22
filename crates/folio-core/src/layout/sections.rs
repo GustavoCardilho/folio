@@ -813,8 +813,20 @@ fn extract_bullet_items_from_block(
         .collect()
 }
 
+/// `s` after `prefix`, which is in lower case. The length of a prefix cannot be
+/// measured in the lower case of `s`: some letters change their number of bytes.
+fn strip_prefix_ignoring_case<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
+    let mut rest = s.chars();
+    for expected in prefix.chars() {
+        let found = rest.next()?;
+        if found != expected && !found.to_lowercase().eq(std::iter::once(expected)) {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
 fn strip_abstract_prefix_len(s: &str) -> usize {
-    let lower = s.to_lowercase();
     for prefix in [
         "abstract:",
         "abstract—",
@@ -829,10 +841,8 @@ fn strip_abstract_prefix_len(s: &str) -> usize {
         "summary:",
         "summary—",
     ] {
-        if lower.starts_with(prefix) {
-            let after = &s[prefix.len()..];
-            let ws = after.len() - after.trim_start().len();
-            return prefix.len() + ws;
+        if let Some(after) = strip_prefix_ignoring_case(s, prefix) {
+            return s.len() - after.trim_start().len();
         }
     }
     0
@@ -840,7 +850,6 @@ fn strip_abstract_prefix_len(s: &str) -> usize {
 
 /// Parse a `Keywords: ...` / `Palavras-chave: ...` line into individual keywords.
 pub fn parse_keywords_line(line: &str) -> Vec<String> {
-    let lower = line.trim().to_lowercase();
     let mut rest = line.trim();
     for prefix in [
         "keywords:",
@@ -857,8 +866,8 @@ pub fn parse_keywords_line(line: &str) -> Vec<String> {
         "palavras chave:",
         "descritores:",
     ] {
-        if lower.starts_with(prefix) {
-            rest = line.trim()[prefix.len()..].trim();
+        if let Some(after) = strip_prefix_ignoring_case(line.trim(), prefix) {
+            rest = after.trim();
             break;
         }
     }
@@ -873,6 +882,16 @@ pub fn parse_keywords_line(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefixes_are_cut_between_characters() {
+        // The Kelvin sign has three bytes, and its lower case `k` only one.
+        assert_eq!(parse_keywords_line("\u{212A}eywords: ação; visão"), ["ação", "visão"]);
+        assert_eq!(parse_keywords_line("PALAVRAS-CHAVE: Çedilha, é."), ["Çedilha", "é"]);
+        let text = "RESUMO— Ação e reação";
+        assert_eq!(&text[strip_abstract_prefix_len(text)..], "Ação e reação");
+        assert_eq!(strip_abstract_prefix_len("İ"), 0);
+    }
 
     #[test]
     fn parses_en_and_pt_keywords() {
