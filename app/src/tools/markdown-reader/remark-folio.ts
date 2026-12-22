@@ -3,6 +3,7 @@ import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdow
 import type { Construct, Extension as SyntaxExtension, State } from "micromark-util-types";
 import type { Processor } from "unified";
 
+import { copy } from "./copy";
 import { imageType } from "./links";
 import { headingId } from "./text";
 
@@ -23,8 +24,13 @@ export function remarkFolio(this: Processor) {
   (data.fromMarkdownExtensions ??= []).push(wikiFromMarkdown);
 
   return (tree: Root, file: { value: unknown }) => {
-    const usedIds = new Set<string>();
-    transform(tree as unknown as Node, { source: String(file.value), usedIds });
+    const root = tree as unknown as Node;
+    const source = String(file.value);
+    const definitions = collect(root, "footnoteDefinition");
+    const footnotes = new Set(definitions.map((node) => node.identifier ?? ""));
+    transform(root, { source, usedIds: new Set(), footnotes });
+    showUnusedDefinitions(root, source);
+    showLooseFootnotes(root, definitions);
   };
 }
 
@@ -33,14 +39,20 @@ interface Node {
   type: string;
   value?: string;
   alt?: string | null;
+  /** Of references and definitions; compares equal whatever the case. */
+  identifier?: string;
+  label?: string | null;
+  align?: (string | null)[];
   children?: Node[];
   data?: { hName?: string; hProperties?: Record<string, unknown>; hChildren?: unknown[] };
-  position?: { start: { offset?: number } };
+  position?: { start: { offset?: number }; end: { offset?: number } };
 }
 
 interface Context {
   source: string;
   usedIds: Set<string>;
+  /** Identifiers of the note's footnotes. */
+  footnotes: Set<string>;
 }
 
 const text = (value: string): Node => ({ type: "text", value });
@@ -51,6 +63,17 @@ function textOf(node: Node): string {
   if (node.type === "html") return "";
   if (node.type === "wikiLink") return (node.data?.hChildren?.[0] as Node | undefined)?.value ?? "";
   return node.value ?? node.children?.map(textOf).join("") ?? "";
+}
+
+/** Every node of a type under `node`, in order. */
+function collect(node: Node, ...types: string[]): Node[] {
+  const found: Node[] = [];
+  const visit = (current: Node) => {
+    if (types.includes(current.type)) found.push(current);
+    current.children?.forEach(visit);
+  };
+  visit(node);
+  return found;
 }
 
 function transform(node: Node, context: Context): void {
@@ -64,10 +87,16 @@ function transform(node: Node, context: Context): void {
     node.data = { ...node.data, hProperties: { id } };
   }
 
+  if (node.type === "table") {
+    // Cells beyond the header's columns would be dropped.
+    const columns = node.children.reduce((most, row) => Math.max(most, row.children?.length ?? 0), 0);
+    node.align = Array.from({ length: columns }, (_, index) => node.align?.[index] ?? null);
+  }
+
   for (const child of node.children) transform(child, context);
 
   const isBlock = BLOCK_PARENTS.has(node.type);
-  node.children = isBlock ? node.children.map(readHtmlBlock) : pairTags(node.children);
+  node.children = isBlock ? node.children.map((child) => readHtmlBlock(child, context.footnotes)) : pairTags(node.children);
 
   if (node.type === "blockquote") readCallout(node, context.source);
   if (node.type === "paragraph") readFigure(node);
@@ -79,9 +108,9 @@ const BLOCK_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefini
 /* HTML                                                                      */
 /* ------------------------------------------------------------------------ */
 
-function readHtmlBlock(node: Node): Node {
+function readHtmlBlock(node: Node, footnotes: Set<string>): Node {
   if (node.type !== "html") return node;
-  return readAlignedParagraph(node.value ?? "") ?? {
+  return readAlignedParagraph(node.value ?? "", footnotes) ?? {
     type: "paragraph",
     children: [text(node.value ?? "")],
     data: { hProperties: { dataHtml: "" } },
@@ -126,7 +155,7 @@ const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">
  * three entities, see `render_spans_html` in folio-core. Anything else in it
  * means someone else wrote it, and the result is `null`.
  */
-function readAlignedParagraph(html: string): Node | null {
+function readAlignedParagraph(html: string, footnotes: Set<string>): Node | null {
   const match = /^<p align="(center|right)">([\s\S]*)<\/p>$/.exec(html.trim());
   if (!match) return null;
 
@@ -134,7 +163,9 @@ function readAlignedParagraph(html: string): Node | null {
   for (const token of match[2].match(/<[^>]*>|[^<]+|</g) ?? []) {
     const { tag, children } = stack.at(-1)!;
     if (!token.startsWith("<")) {
-      children.push(text(token.replace(/&(amp|lt|gt);/g, (entity) => ENTITIES[entity])));
+      const value = token.replace(/&(amp|lt|gt);/g, (entity) => ENTITIES[entity]);
+      const inCode = stack.some((entry) => entry.tag === "code");
+      children.push(...(inCode ? [text(value)] : readFootnoteMarks(value, footnotes)));
     } else if (token === "<br>") {
       children.push({ type: "break" });
     } else if (/^<(code|em|strong|sub|sup)>$/.test(token)) {
@@ -148,6 +179,97 @@ function readAlignedParagraph(html: string): Node | null {
   }
   if (stack.length > 1) return null;
   return { type: "paragraph", children: stack[0].children, data: { hProperties: { dataAlign: match[1] } } };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Footnotes and definitions                                                 */
+/* ------------------------------------------------------------------------ */
+
+/** `[^1]` inside an aligned paragraph, which Markdown itself does not read. */
+function readFootnoteMarks(value: string, footnotes: Set<string>): Node[] {
+  return value
+    .split(/(\[\^[^\s[\]]+\])/)
+    .filter(Boolean)
+    .map((part) => {
+      const label = /^\[\^(.+)\]$/.exec(part)?.[1];
+      // Upper case first, like the parser: it folds letters such as "ß" too.
+      const identifier = label?.toUpperCase().toLowerCase();
+      return identifier && footnotes.has(identifier)
+        ? { type: "footnoteReference", identifier, label }
+        : text(part);
+    });
+}
+
+/**
+ * Markdown shows only the footnotes the text refers to, and only the first of
+ * each label. Folio writes them all, with or without a mark, so the others go
+ * at the end under their own heading.
+ */
+function showLooseFootnotes(root: Node, definitions: Node[]): void {
+  if (definitions.length === 0) return;
+  const byIdentifier = new Map<string, Node>();
+  for (const definition of definitions) {
+    const identifier = definition.identifier ?? "";
+    if (!byIdentifier.has(identifier)) byIdentifier.set(identifier, definition);
+  }
+
+  const shown = new Set<Node>();
+  const visit = (node: Node) => {
+    if (node.type === "footnoteReference") {
+      const definition = byIdentifier.get(node.identifier ?? "");
+      if (!definition || shown.has(definition)) return;
+      shown.add(definition);
+      definition.children?.forEach(visit);
+    } else if (node.type !== "footnoteDefinition") {
+      node.children?.forEach(visit);
+    }
+  };
+  visit(root);
+
+  const loose: Node[] = [];
+  for (const definition of definitions) {
+    if (shown.has(definition)) continue;
+    shown.add(definition);
+    loose.push(definition);
+    definition.children?.forEach(visit);
+  }
+  if (loose.length === 0) return;
+
+  const items = loose.map((definition) => {
+    const label = [element("strong", [text(definition.label ?? definition.identifier ?? "")]), text(" ")];
+    const [first, ...rest] = definition.children ?? [];
+    return element(
+      "li",
+      first?.type === "paragraph"
+        ? [{ ...first, children: [...label, ...(first.children ?? [])] }, ...rest]
+        : [{ type: "paragraph", children: label }, ...(definition.children ?? [])],
+    );
+  });
+  const section = element("section", [element("h2", [text(copy.looseFootnotes)]), element("ul", items)]);
+  section.data!.hProperties = { dataLooseFootnotes: "" };
+  root.children!.push(section);
+}
+
+/**
+ * `[1]: Smith` in a PDF reads as the definition of a link. When no link uses
+ * it, it is text, and stays where it was.
+ */
+function showUnusedDefinitions(root: Node, source: string): void {
+  const used = new Set(collect(root, "linkReference", "imageReference").map((node) => node.identifier));
+  const visit = (node: Node) => {
+    if (!node.children) return;
+    node.children = node.children.map((child) => {
+      if (child.type !== "definition") {
+        visit(child);
+        return child;
+      }
+      // The first definition of a label is the one links use.
+      if (used.delete(child.identifier)) return child;
+      const { start, end } = child.position ?? {};
+      return { type: "paragraph", children: [text(source.slice(start?.offset, end?.offset))] };
+    });
+  };
+  visit(root);
 }
 
 /* ------------------------------------------------------------------------ */

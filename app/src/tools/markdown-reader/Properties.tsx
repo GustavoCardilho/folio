@@ -5,22 +5,30 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { copy, propertyLabel } from "./copy";
 import type { LinkTarget } from "./links";
+import { fold } from "./text";
 import type { NoteProperty } from "./types";
 
 /** Shown first, in this order. The rest waits behind "Mais detalhes". */
-const MAIN = ["authors", "year", "doi", "keywords", "source", "converted_at"];
+const MAIN = ["title", "authors", "year", "doi", "keywords", "source", "converted_at"];
 const CHIPS = new Set(["keywords", "tags"]);
+
+/** For comparing titles: spacing and punctuation differ between the PDF's metadata and its page. */
+const plain = (text: string) => fold(text).replace(/[^\p{L}\p{N}]+/gu, "");
 
 /** The note's frontmatter as a compact block, like Notion's page properties. */
 export function Properties({
   properties,
+  title,
   onFollow,
 }: {
   properties: NoteProperty[];
+  /** The title above the block, which is not repeated; `null` while it is not known. */
+  title: string | null;
   onFollow: (target: LinkTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const filled = properties.filter(({ key, value }) => key !== "title" && value.length > 0);
+  const repeated = (value: string | string[]) => title === null || (typeof value === "string" && plain(value) === plain(title));
+  const filled = properties.filter(({ key, value }) => value.length > 0 && !(key === "title" && repeated(value)));
   const main = MAIN.flatMap((key) => filled.find((property) => property.key === key) ?? []);
   const others = filled.filter(({ key }) => !MAIN.includes(key));
   // A hand-written note may have only unknown keys: no reason to hide them.

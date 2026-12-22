@@ -1,22 +1,13 @@
-import { Component, memo, useContext, type ComponentProps, type ReactNode } from "react";
-import ReactMarkdown, { type Components, type Options } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Component, memo, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
+import type { ElementContent } from "hast";
+import type { Components } from "hast-util-to-jsx-runtime";
 
 import { copy } from "./copy";
 import { classifyLink, classifyWikiLink } from "./links";
 import { NoteContext } from "./note-context";
 import { NoteImage } from "./NoteImage";
-import { remarkFolio } from "./remark-folio";
+import { renderTree } from "./render";
 import "./note.css";
-
-const PLUGINS: Options["remarkPlugins"] = [remarkGfm, remarkFolio];
-
-const REHYPE: Options["remarkRehypeOptions"] = {
-  clobberPrefix: "nota-",
-  footnoteLabel: copy.footnotes,
-  footnoteLabelProperties: {},
-  footnoteBackLabel: copy.footnoteBack,
-};
 
 /**
  * No `href` for links that leave the note: the webview's own menu and middle
@@ -63,43 +54,54 @@ function NoteLink({
 }
 
 const COMPONENTS: Components = {
-  a: ({ node: _node, ...props }) => <NoteLink {...props} />,
+  a: NoteLink,
   img: ({ src, alt, width }) => <NoteImage src={typeof src === "string" ? src : undefined} alt={alt} width={width} />,
   // Focusable, so the keyboard can scroll them sideways.
-  table: ({ node: _node, ...props }) => (
+  table: (props) => (
     <div className="note-table" role="region" aria-label={copy.table} tabIndex={0}>
       <table {...props} />
     </div>
   ),
-  pre: ({ node: _node, ...props }) => <pre role="region" aria-label={copy.code} tabIndex={0} {...props} />,
+  pre: (props) => <pre role="region" aria-label={copy.code} tabIndex={0} {...props} />,
 };
 
 /**
- * Markdown as React elements, never as HTML. URLs pass through untouched
- * because none reaches the page: links and images go through the components above.
+ * A piece of a note as React elements, never as HTML. URLs come here
+ * untouched because none reaches the page: links and images go through the
+ * components above. Pieces do not change, so adding one renders only that one.
  */
-export const NoteMarkdown = memo(function NoteMarkdown({ children }: { children: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={PLUGINS}
-      remarkRehypeOptions={REHYPE}
-      components={COMPONENTS}
-      urlTransform={(url) => url}
-    >
-      {children}
-    </ReactMarkdown>
-  );
+export const NoteBlocks = memo(function NoteBlocks({ blocks }: { blocks: ElementContent[] }) {
+  return renderTree({ type: "root", children: blocks }, COMPONENTS);
 });
+
+/** Characters per piece of plain text; the browser skips the pieces out of view. */
+const TEXT_PIECE = 20_000;
 
 /** The note as it was written. */
 export function PlainText({ children }: { children: string }) {
+  const pieces = useMemo(() => {
+    const found: string[] = [];
+    for (let start = 0; start < children.length; ) {
+      const lineEnd = children.indexOf("\n", start + TEXT_PIECE);
+      const end = lineEnd === -1 ? children.length : lineEnd + 1;
+      found.push(children.slice(start, end));
+      start = end;
+    }
+    return found;
+  }, [children]);
   return (
-    <pre className="font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap select-text">{children}</pre>
+    <div className="font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap select-text">
+      {pieces.map((piece, index) => (
+        <div key={index} className="[contain-intrinsic-size:auto_100rem] [content-visibility:auto]">
+          {piece}
+        </div>
+      ))}
+    </div>
   );
 }
 
-/** Shows the plain text if a note cannot be rendered (absurdly deep nesting, for one). */
-export class NoteBoundary extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
+/** Shows `fallback` if a note cannot be rendered. */
+export class NoteBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -107,15 +109,6 @@ export class NoteBoundary extends Component<{ text: string; children: ReactNode 
   }
 
   render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <div>
-        <p className="font-medium">{copy.renderErrorTitle}</p>
-        <p className="mt-1 text-sm text-muted-foreground">{copy.renderErrorText}</p>
-        <div className="mt-6">
-          <PlainText>{this.props.text}</PlainText>
-        </div>
-      </div>
-    );
+    return this.state.failed ? this.props.fallback : this.props.children;
   }
 }
