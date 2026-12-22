@@ -166,8 +166,10 @@ fn temporary_file(target: &Path, output: &Path) -> Result<TempPath, MergeError> 
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     };
+    // Random names come from the clock alone, so merges started at the same
+    // instant in the same folder would otherwise pick the same one.
     tempfile::Builder::new()
-        .prefix(".folio-merge-")
+        .prefix(&format!(".folio-merge-{}-", std::process::id()))
         .suffix(".tmp")
         .tempfile_in(folder)
         .map(tempfile::NamedTempFile::into_temp_path)
