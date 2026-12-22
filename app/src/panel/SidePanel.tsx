@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -100,18 +99,25 @@ export function SidePanel({ children }: { children: ReactNode }) {
     [containerWidth, hasDocument, hasChat, preferences.panelSizes],
   );
 
-  // Apply persisted sizes whenever columns open or close without remounting the page.
+  // Apply persisted sizes once child panels have registered with the Group.
   const latestLayoutRef = useRef(layout);
   latestLayoutRef.current = layout;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const group = groupRef.current;
     if (!group) return;
     const current = latestLayoutRef.current;
     const target: Layout = { page: current.page.defaultSize };
     if (hasDocument && current.document) target.document = current.document.defaultSize;
     if (hasChat && current.chat) target.chat = current.chat.defaultSize;
-    group.setLayout(target);
+    const registered = group.getLayout();
+    const targetIds = Object.keys(target);
+    if (
+      Object.keys(registered).length === targetIds.length &&
+      targetIds.every((id) => id in registered)
+    ) {
+      group.setLayout(target);
+    }
   }, [hasDocument, hasChat]);
 
   const handleLayoutChanged = useCallback(
