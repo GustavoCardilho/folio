@@ -10,26 +10,41 @@ import {
 } from "react";
 
 import {
+  cancelConversions,
   convertFiles,
+  expandInputs,
   onConversionProgress,
   onNativeFileDrop,
   openInObsidian,
+  pickInputFolders,
   pickPdfFiles,
   pickVaultFolder,
 } from "@/api";
 import { useConfig } from "@/app/config";
+import { toolView, useNavigation } from "@/app/navigation";
 import { useFolio, type FolioAction } from "@/folio/folio";
 import { usePreferences } from "@/settings/preferences";
 import {
-  applyProgressEvent,
+  applyProgressBatch,
   clearFinishedRows,
   enqueueRows,
-  partitionPdfPaths,
+  failedRowItems,
   resetRowForRetry,
+  resetRowsForRetry,
 } from "@/state";
+import { useReader } from "@/tools/markdown-reader/reader";
 import type { ConvertFileItem, ConvertOptionsState, FileRow } from "@/types";
-import { settleBatch } from "./batch";
+import {
+  createBatchTracker,
+  recordBatchEvents,
+  trackBatch,
+  untrackBatch,
+  type BatchOutcome,
+  type BatchTracker,
+} from "./batch";
 import { batchMessage, copy } from "./copy";
+
+const CONVERTER_VIEW = toolView("pdf-to-markdown");
 
 /**
  * The converter's state lives above the pages so a running batch keeps its
@@ -39,17 +54,26 @@ interface ConverterValue {
   rows: FileRow[];
   options: ConvertOptionsState;
   setOption: (key: keyof ConvertOptionsState, value: boolean) => void;
-  /** True while files are dragged over the window (native drag and drop). */
+  /** True while files or folders are dragged over the converter window. */
   isDragging: boolean;
+  /** True while Rust is expanding dropped/picked folders off the UI thread. */
+  isExpanding: boolean;
   /** Bumped each time a batch finishes cleanly, to replay the celebration. */
   celebration: number;
   submitPaths: (paths: string[]) => Promise<void>;
   chooseFiles: () => Promise<void>;
+  chooseFolders: () => Promise<void>;
   retry: (row: FileRow) => Promise<void>;
+  retryAllFailed: () => Promise<void>;
+  cancelOne: (id: string) => Promise<void>;
+  cancelAll: () => Promise<void>;
   clearFinished: () => void;
+  readNote: (notePath: string) => void;
   openNote: (notePath: string) => Promise<void>;
   /** Pick the destination folder; `folder` overrides the current subfolder. */
   pickDestination: (folder?: string) => Promise<void>;
+  /** Save a known destination path (such as `<Documents>/Folio`). */
+  setDestinationPath: (vaultPath: string, folder?: string) => Promise<void>;
   saveFolder: (folder: string) => Promise<void>;
 }
 
@@ -59,6 +83,11 @@ function formatError(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+function joinDisplayPath(vault: string, folder: string): string {
+  const sep = vault.includes("\\") && !vault.includes("/") ? "\\" : "/";
+  return `${vault.replace(/[\\/]+$/, "")}${sep}${folder}`;
 }
 
 let jobCounter = 0;
@@ -84,6 +113,8 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { say, playSound } = useFolio();
   const { config, update } = useConfig();
   const { preferences } = usePreferences();
+  const { view } = useNavigation();
+  const { openNote: readerOpenNote } = useReader();
 
   const [rows, setRows] = useState<FileRow[]>([]);
   const [options, setOptions] = useState<ConvertOptionsState>({
@@ -92,6 +123,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     overwrite: false,
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [expandingCount, setExpandingCount] = useState(0);
   const [celebration, setCelebration] = useState(0);
 
   // Latest values for the long-lived native listeners and async flows.
@@ -101,11 +133,19 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   optionsRef.current = options;
   const obsidianRef = useRef(preferences.obsidianEnabled);
   obsidianRef.current = preferences.obsidianEnabled;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   /** A config save still in flight: conversions wait for it, like the CLI expects. */
   const pendingSave = useRef<Promise<unknown> | null>(null);
-  /** Batches (ids submitted together) waiting to be summarized. */
-  const batches = useRef<string[][]>([]);
+  /** Batch tracker independent of visible rows (survives clearing finished rows). */
+  const batchTracker = useRef<BatchTracker>(createBatchTracker());
+
+  useEffect(() => {
+    if (view !== CONVERTER_VIEW) setIsDragging(false);
+  }, [view]);
 
   const track = useCallback(<T,>(save: Promise<T>): Promise<T> => {
     pendingSave.current = save;
@@ -114,6 +154,13 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     });
     return save;
   }, []);
+
+  const readNote = useCallback(
+    (notePath: string) => {
+      readerOpenNote(notePath);
+    },
+    [readerOpenNote],
+  );
 
   const openNote = useCallback(
     async (notePath: string) => {
@@ -126,18 +173,45 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [say],
   );
 
+  const announceBatchOutcome = useCallback(
+    (outcome: BatchOutcome) => {
+      const { tone, text } = batchMessage(outcome);
+      const actions: FolioAction[] = [];
+      const firstNote = outcome.notes[0];
+      if (firstNote && tone !== "error") {
+        actions.push({ label: copy.readNote, onSelect: () => readNote(firstNote) });
+        if (obsidianRef.current) {
+          actions.push({ label: copy.openInObsidian, onSelect: () => void openNote(firstNote) });
+        }
+      }
+      say({
+        tone,
+        text,
+        detail: outcome.errors > 0 ? (outcome.firstError ?? undefined) : undefined,
+        actions: actions.length > 0 ? actions : undefined,
+      });
+      if (tone === "celebrate") setCelebration((n) => n + 1);
+    },
+    [openNote, readNote, say],
+  );
+
+  const announceRef = useRef(announceBatchOutcome);
+  announceRef.current = announceBatchOutcome;
+
   const runBatch = useCallback(
     async (items: ConvertFileItem[]) => {
+      if (items.length === 0) return;
       const ids = items.map((item) => item.id);
-      batches.current.push(ids);
+      const batchId = trackBatch(batchTracker.current, ids);
       try {
         const { keepAlignment, noImages, overwrite } = optionsRef.current;
         await convertFiles({ files: items, keepAlignment, noImages, overwrite });
       } catch (err) {
-        // The batch never started: mark its rows and say it once, here.
-        batches.current = batches.current.filter((batch) => batch !== ids);
+        // The batch never started: untrack it, mark its rows and say it once, here.
+        untrackBatch(batchTracker.current, batchId);
         const message = formatError(err);
-        setRows((prev) => items.reduce((acc, item) => applyProgressEvent(acc, errorEvent(item, message)), prev));
+        const errorEvents = items.map((item) => errorEvent(item, message));
+        setRows((prev) => applyProgressBatch(prev, errorEvents));
         say({ tone: "error", text: copy.convertError, detail: message });
       }
     },
@@ -147,18 +221,31 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const submitPaths = useCallback(
     async (rawPaths: string[]) => {
       if (pendingSave.current) await pendingSave.current;
-      if (!configRef.current.vault) return;
+      if (!configRef.current.vault || rawPaths.length === 0) return;
 
-      const { pdfs, ignoredCount } = partitionPdfPaths(rawPaths);
+      setExpandingCount((n) => n + 1);
+      let pdfs: string[];
+      let ignored: number;
+      try {
+        const expanded = await expandInputs(rawPaths);
+        pdfs = expanded.pdfs;
+        ignored = expanded.ignored;
+      } catch (err) {
+        say({ tone: "error", text: copy.expandError, detail: formatError(err) });
+        return;
+      } finally {
+        setExpandingCount((n) => Math.max(0, n - 1));
+      }
+
       if (pdfs.length === 0) {
-        say({ tone: "info", text: ignoredCount > 0 ? copy.ignoredNonPdf(ignoredCount) : copy.noPdf });
+        say({ tone: "info", text: ignored > 0 ? copy.ignoredNonPdf(ignored) : copy.noPdf });
         return;
       }
-      if (ignoredCount > 0) say({ tone: "info", text: copy.ignoredNonPdf(ignoredCount) });
+      if (ignored > 0) say({ tone: "info", text: copy.ignoredNonPdf(ignored) });
 
       // Build the new rows alone, then prepend them: newest submissions on top.
       const { rows: added, items } = enqueueRows([], pdfs, nextJobId);
-      setRows((prev) => [...added, ...prev]);
+      setRows((prev) => (prev.length === 0 ? added : [...added, ...prev]));
       await runBatch(items);
     },
     [runBatch, say],
@@ -173,6 +260,15 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     }
   }, [say, submitPaths]);
 
+  const chooseFolders = useCallback(async () => {
+    try {
+      const paths = await pickInputFolders();
+      if (paths.length > 0) await submitPaths(paths);
+    } catch (err) {
+      say({ tone: "error", text: copy.pickError, detail: formatError(err) });
+    }
+  }, [say, submitPaths]);
+
   const retry = useCallback(
     async (row: FileRow) => {
       setRows((prev) => resetRowForRetry(prev, row.id));
@@ -180,6 +276,37 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     },
     [runBatch],
   );
+
+  const retryAllFailed = useCallback(async () => {
+    const items = failedRowItems(rowsRef.current);
+    if (items.length === 0) return;
+    setRows((prev) =>
+      resetRowsForRetry(
+        prev,
+        items.map((item) => item.id),
+      ),
+    );
+    await runBatch(items);
+  }, [runBatch]);
+
+  const cancelOne = useCallback(
+    async (id: string) => {
+      try {
+        await cancelConversions([id]);
+      } catch (err) {
+        say({ tone: "error", text: copy.cancelError, detail: formatError(err) });
+      }
+    },
+    [say],
+  );
+
+  const cancelAll = useCallback(async () => {
+    try {
+      await cancelConversions(null);
+    } catch (err) {
+      say({ tone: "error", text: copy.cancelError, detail: formatError(err) });
+    }
+  }, [say]);
 
   const clearFinished = useCallback(() => {
     setRows((prev) => clearFinishedRows(prev));
@@ -193,6 +320,20 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [playSound],
   );
 
+  const setDestinationPath = useCallback(
+    async (vaultPath: string, folderOverride?: string) => {
+      const folder = folderOverride ?? configRef.current.folder;
+      const saved = await track(update({ vault: vaultPath, folder }));
+      if (saved?.vault) {
+        say({
+          tone: "success",
+          text: copy.destinationSaved(joinDisplayPath(saved.vault, saved.folder)),
+        });
+      }
+    },
+    [say, track, update],
+  );
+
   const pickDestination = useCallback(
     async (folderOverride?: string) => {
       let selected: string | null;
@@ -203,13 +344,9 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!selected) return;
-      const folder = folderOverride ?? configRef.current.folder;
-      const saved = await track(update({ vault: selected, folder }));
-      if (saved?.vault) {
-        say({ tone: "success", text: copy.destinationSaved(`${saved.vault}/${saved.folder}`) });
-      }
+      await setDestinationPath(selected, folderOverride);
     },
-    [say, track, update],
+    [say, setDestinationPath],
   );
 
   const saveFolder = useCallback(
@@ -221,11 +358,18 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     [track, update],
   );
 
-  // Conversion progress from the Rust side.
+  // Batched conversion progress from the Rust side.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    onConversionProgress((event) => setRows((prev) => applyProgressEvent(prev, event)))
+    onConversionProgress((events) => {
+      if (events.length === 0) return;
+      setRows((prev) => applyProgressBatch(prev, events));
+      const settled = recordBatchEvents(batchTracker.current, events);
+      for (const outcome of settled) {
+        announceRef.current(outcome);
+      }
+    })
       .then((fn) => (cancelled ? fn() : (unlisten = fn)))
       .catch(() => {
         // Outside Tauri (a plain browser) there are no events to listen to.
@@ -236,7 +380,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Native drag and drop: the whole window is a drop target once a destination exists.
+  // Native drag and drop: the whole window is a drop target while on the converter page.
   useEffect(() => {
     const prevent = (event: Event) => event.preventDefault();
     window.addEventListener("dragover", prevent);
@@ -246,11 +390,11 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     onNativeFileDrop({
       onDragStateChange(dragging) {
-        if (!configRef.current.vault) return;
+        if (viewRef.current !== CONVERTER_VIEW || !configRef.current.vault) return;
         setIsDragging(dragging);
       },
       onDrop(paths) {
-        if (!configRef.current.vault) return;
+        if (viewRef.current !== CONVERTER_VIEW || !configRef.current.vault) return;
         playSound("drop");
         void submitPaths(paths);
       },
@@ -266,32 +410,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
     };
   }, [playSound, submitPaths]);
 
-  // Summarize each batch once all of its rows have settled.
-  useEffect(() => {
-    if (batches.current.length === 0) return;
-    const still: string[][] = [];
-    for (const ids of batches.current) {
-      const outcome = settleBatch(rows, ids);
-      if (!outcome) {
-        still.push(ids);
-        continue;
-      }
-      const { tone, text } = batchMessage(outcome);
-      const actions: FolioAction[] = [];
-      const firstNote = outcome.notes[0];
-      if (firstNote && obsidianRef.current && tone !== "error") {
-        actions.push({ label: copy.openInObsidian, onSelect: () => void openNote(firstNote) });
-      }
-      say({
-        tone,
-        text,
-        detail: outcome.errors > 0 ? (outcome.firstError ?? undefined) : undefined,
-        actions: actions.length > 0 ? actions : undefined,
-      });
-      if (tone === "celebrate") setCelebration((n) => n + 1);
-    }
-    batches.current = still;
-  }, [rows, say, openNote]);
+  const isExpanding = expandingCount > 0;
 
   const value = useMemo<ConverterValue>(
     () => ({
@@ -299,13 +418,20 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       options,
       setOption,
       isDragging,
+      isExpanding,
       celebration,
       submitPaths,
       chooseFiles,
+      chooseFolders,
       retry,
+      retryAllFailed,
+      cancelOne,
+      cancelAll,
       clearFinished,
+      readNote,
       openNote,
       pickDestination,
+      setDestinationPath,
       saveFolder,
     }),
     [
@@ -313,13 +439,20 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       options,
       setOption,
       isDragging,
+      isExpanding,
       celebration,
       submitPaths,
       chooseFiles,
+      chooseFolders,
       retry,
+      retryAllFailed,
+      cancelOne,
+      cancelAll,
       clearFinished,
+      readNote,
       openNote,
       pickDestination,
+      setDestinationPath,
       saveFolder,
     ],
   );

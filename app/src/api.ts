@@ -7,6 +7,7 @@ import type {
   AppConfig,
   ConversionProgressEvent,
   ConvertBatchRequest,
+  InputExpansion,
 } from "./types.ts";
 import type { NoteDocument, NoteSummary } from "./tools/markdown-reader/types.ts";
 
@@ -20,8 +21,20 @@ export async function saveConfig(config: AppConfig): Promise<AppConfig> {
   return invoke<AppConfig>("save_config", { config });
 }
 
+export async function defaultDestination(): Promise<string | null> {
+  return invoke<string | null>("default_destination");
+}
+
+export async function expandInputs(paths: string[]): Promise<InputExpansion> {
+  return invoke<InputExpansion>("expand_inputs", { paths });
+}
+
 export async function convertFiles(request: ConvertBatchRequest): Promise<void> {
   return invoke<void>("convert_files", { request });
+}
+
+export async function cancelConversions(ids: string[] | null): Promise<number> {
+  return invoke<number>("cancel_conversions", { ids });
 }
 
 export async function openInObsidian(notePath: string): Promise<void> {
@@ -94,12 +107,27 @@ export async function pickPdfFiles(): Promise<string[]> {
   return [];
 }
 
-export async function onConversionProgress(
-  handler: (event: ConversionProgressEvent) => void,
-): Promise<UnlistenFn> {
-  return listen<ConversionProgressEvent>(PROGRESS_EVENT, (ev) => {
-    handler(ev.payload);
+export async function pickInputFolders(): Promise<string[]> {
+  const selected = await open({
+    directory: true,
+    multiple: true,
+    title: "Escolher pasta com PDFs",
   });
+  if (Array.isArray(selected)) return selected;
+  if (typeof selected === "string") return [selected];
+  return [];
+}
+
+export async function onConversionProgress(
+  handler: (events: ConversionProgressEvent[]) => void,
+): Promise<UnlistenFn> {
+  return listen<ConversionProgressEvent[] | ConversionProgressEvent>(
+    PROGRESS_EVENT,
+    (ev) => {
+      const payload = ev.payload;
+      handler(Array.isArray(payload) ? payload : [payload]);
+    },
+  );
 }
 
 export interface FileDropHandlers {

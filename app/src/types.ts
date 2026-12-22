@@ -14,7 +14,15 @@ export type FileProgressStatus =
   | "converting"
   | "written"
   | "skipped"
-  | "error";
+  | "error"
+  | "cancelled";
+
+export type QueueFilter = "all" | FileProgressStatus;
+
+export interface InputExpansion {
+  pdfs: string[];
+  ignored: number;
+}
 
 export interface ConvertFileItem {
   id: string;

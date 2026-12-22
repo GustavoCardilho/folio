@@ -13,7 +13,7 @@ export function PdfToMarkdownPage() {
   const { config, loading } = useConfig();
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-10 pt-16 pb-28">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-6 pt-14 pb-24 sm:gap-8 sm:px-10 sm:pt-16 sm:pb-28">
       <header className="flex flex-col gap-3">
         <AnimateIcon animateOnHover asChild>
           <span className="grid size-14 place-items-center rounded-2xl bg-primary/10 text-primary">
