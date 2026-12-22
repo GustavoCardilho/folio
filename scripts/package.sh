@@ -89,7 +89,7 @@ find "$stage/engine/src" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 cp "$root/app/src-tauri/icons/128x128.png" "$stage/share/folio.png"
 
 if [[ "$os" == "linux" ]]; then
-  cat > "$stage/share/folio.desktop" <<'EOF'
+  cat > "$stage/share/folio-pdf.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Folio

@@ -187,3 +187,36 @@ fn run_batch(files: &[PathBuf], opts: &ConvertOptions, library: &Library, jobs: 
     });
     failed.into_inner()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+
+    #[test]
+    fn version_keeps_folio_prefix_for_all_invoked_names() {
+        let expected = format!("folio {}\n", env!("CARGO_PKG_VERSION"));
+
+        for argv0 in ["folio-pdf", "folio", "folio-pdf.exe", "folio.exe"] {
+            let err = Cli::command().try_get_matches_from([argv0, "--version"]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::DisplayVersion);
+            assert_eq!(err.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn help_usage_reflects_invoked_command_name() {
+        let err = Cli::command().try_get_matches_from(["folio-pdf", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf <COMMAND>"));
+
+        let err = Cli::command().try_get_matches_from(["folio-pdf", "convert", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio-pdf convert"));
+
+        let err = Cli::command().try_get_matches_from(["folio", "--help"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("Usage: folio <COMMAND>"));
+    }
+}

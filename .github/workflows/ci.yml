@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -142,6 +143,20 @@ jobs:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install uv (Linux installer suite)
+        if: runner.os == 'Linux'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run Windows installer test suite
+        if: runner.os == 'Windows'
+        run: .\scripts\test-install-ps1.ps1
+
+      - name: Run Linux installer test suite
+        if: runner.os == 'Linux'
+        run: sh ./scripts/test-install-sh.sh
 
       # Run the real code paths (release lookup included) the way users do,
       # without installing anything. Only interpreter/runtime errors fail the

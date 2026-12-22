@@ -15,8 +15,8 @@ once, read the notes right in Folio, and merge PDFs into a single file.
 an optional integration, not a requirement.
 
 ```
-article.pdf  ──►  folio  ──►  Notes/Articles/Article Title.md
-                              Notes/Articles/assets/article-title/fig-1.png
+article.pdf  ──►  folio-pdf  ──►  Notes/Articles/Article Title.md
+                                  Notes/Articles/assets/article-title/fig-1.png
 ```
 
 - **Rust** reads the text: fonts, sizes, styles and positions, then rebuilds
@@ -33,7 +33,7 @@ article.pdf  ──►  folio  ──►  Notes/Articles/Article Title.md
 ## Install
 
 One command, or on Windows a setup program you double-click. Either way you get
-the latest release and what Folio needs to run, `folio` goes on your PATH and
+the latest release and what Folio needs to run, `folio-pdf` goes on your PATH and
 Folio is added to your app menu.
 
 **Linux** (x86_64):
@@ -59,7 +59,7 @@ irm https://raw.githubusercontent.com/GustavoCardilho/folio/main/install.ps1 | i
 Open a new terminal afterwards and check:
 
 ```sh
-folio --version
+folio-pdf --version
 ```
 
 What the installer takes care of:
@@ -151,13 +151,13 @@ scripts or loads remote content from a note.
 
 ```sh
 # one article
-folio convert ~/Downloads/paper.pdf
+folio-pdf convert ~/Downloads/paper.pdf
 
 # a whole folder (subfolders included), 4 at a time
-folio convert ~/Downloads/papers/ --jobs 4
+folio-pdf convert ~/Downloads/papers/ --jobs 4
 
 # another vault or folder
-folio convert paper.pdf --vault ~/Obsidian --folder "Reading/Papers"
+folio-pdf convert paper.pdf --vault ~/Obsidian --folder "Reading/Papers"
 ```
 
 Each PDF becomes `<vault>/<folder>/<Article title>.md`, and its figures go to
@@ -170,7 +170,7 @@ In the app, open **Mesclar PDFs**, drop files or folders, put them in order
 order of the arguments is the order of the result:
 
 ```sh
-folio merge cover.pdf chapters/ appendix.pdf --output book.pdf
+folio-pdf merge cover.pdf chapters/ appendix.pdf --output book.pdf
 ```
 
 The originals are never changed. Links, annotations, form fields and bookmarks
@@ -233,14 +233,14 @@ Users expect newly published material to become searchable in *near-real-time* .
 | `--crossref` | Fill missing title/authors/year from [CrossRef](https://www.crossref.org). Sends **only the DOI**; nothing else leaves your machine. |
 | `--jobs <n>` | Files converted in parallel. |
 
-`folio inspect paper.pdf` prints every text fragment Folio read (font, size,
+`folio-pdf inspect paper.pdf` prints every text fragment Folio read (font, size,
 style, position) as JSON, which helps explain an odd conversion.
 
 ## Troubleshooting
 
 - **Notes have no figures**: run `doctor`; the image engine needs `uv`. Folio
   still converts the text and prints a warning.
-- **`folio: command not found`**: open a new terminal. On Linux, make sure
+- **`folio-pdf: command not found`**: open a new terminal. On Linux, make sure
   `~/.local/bin` is on your PATH (`doctor` tells you the exact line to add).
 - **The desktop app does not start on Linux**: WebKitGTK 4.1 is missing; run
   `doctor` and install the package it names.
