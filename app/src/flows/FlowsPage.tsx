@@ -1,6 +1,7 @@
 import "./flows.css";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { useIsPresent } from "motion/react";
 import { CircleAlert, Copy, Ellipsis, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 
 import { flowView, useNavigation } from "@/app/navigation";
@@ -321,8 +322,13 @@ function TemplateCard({ template, catalogue }: { template: FlowTemplate; catalog
 }
 
 export function FlowsPage() {
-  const { flows, templates, catalogue, loadError, reload, create } = useFlows();
-  const { waiting } = useRuns();
+  const { templates, catalogue, reload, create, ...latest } = useFlows();
+  const { waiting: latestWaiting } = useRuns();
+  // Sections that come in while the page is leaving would never finish leaving.
+  const present = useIsPresent();
+  const shown = useRef({ flows: latest.flows, loadError: latest.loadError, waiting: latestWaiting.length > 0 });
+  if (present) shown.current = { flows: latest.flows, loadError: latest.loadError, waiting: latestWaiting.length > 0 };
+  const { flows, loadError, waiting } = shown.current;
   const none = flows?.length === 0;
 
   const blank = (
@@ -337,7 +343,7 @@ export function FlowsPage() {
   );
 
   const sections = [
-    ...(waiting.length > 0 ? [<Waiting key="waiting" />] : []),
+    ...(waiting ? [<Waiting key="waiting" />] : []),
     <DescribeIt key="describe" />,
     ...(loadError
       ? [

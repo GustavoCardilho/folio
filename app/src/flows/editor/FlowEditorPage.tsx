@@ -9,6 +9,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   CircleAlert,
@@ -507,9 +508,13 @@ function Editor({ draft, catalogue }: { draft: Draft; catalogue: graph.Catalogue
       </div>
 
       <Popover open={adding !== null} onOpenChange={(open) => !open && setAdding(null)}>
-        <PopoverTrigger asChild>
-          <span aria-hidden="true" className="pointer-events-none fixed size-px" style={{ left: adding?.at.x ?? 0, top: adding?.at.y ?? 0 }} />
-        </PopoverTrigger>
+        {/* On the body: the page's own transition would shift fixed places. */}
+        {createPortal(
+          <PopoverTrigger asChild>
+            <span aria-hidden="true" className="pointer-events-none fixed size-px" style={{ left: adding?.at.x ?? 0, top: adding?.at.y ?? 0 }} />
+          </PopoverTrigger>,
+          document.body,
+        )}
         <PopoverContent
           key={adding ? `${adding.from}|${adding.output}|${adding.before ?? ""}` : "none"}
           side="right"
@@ -533,7 +538,7 @@ function Editor({ draft, catalogue }: { draft: Draft; catalogue: graph.Catalogue
 
 function Ghost({ spec, x, y }: { spec: StepSpec; x: number; y: number }) {
   const Icon = stepIcon(spec.kind);
-  return (
+  return createPortal(
     <div
       aria-hidden="true"
       className={cn("pointer-events-none fixed z-50 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border bg-card px-3 py-2 text-sm font-medium shadow-lg", groupHue(spec.group))}
@@ -543,7 +548,8 @@ function Ghost({ spec, x, y }: { spec: StepSpec; x: number; y: number }) {
         <Icon className="size-4" />
       </span>
       {stepWords(spec.kind).title}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

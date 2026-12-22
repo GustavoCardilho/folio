@@ -18,16 +18,17 @@ export interface ChipOption {
 }
 
 /** What the field holds, read back from what is on screen. */
-function read(root: Node, syntax: TemplateSyntax): string {
+function read(root: { childNodes: Iterable<Node> }, syntax: TemplateSyntax, partial = false): string {
   let text = "";
-  root.childNodes.forEach((child, i) => {
+  const children = [...root.childNodes];
+  children.forEach((child, i) => {
     if (child.nodeType === Node.TEXT_NODE) {
       text += child.textContent ?? "";
       return;
     }
     if (!(child instanceof HTMLElement)) return;
     if (child.dataset.variable !== undefined) text += writeVariable(child.dataset.variable, syntax);
-    else if (child.tagName === "BR") text += i === root.childNodes.length - 1 ? "" : "\n";
+    else if (child.tagName === "BR") text += i === children.length - 1 && !partial ? "" : "\n";
     else text += (text && !text.endsWith("\n") ? "\n" : "") + read(child, syntax);
   });
   return text.replace(/[\u00a0]/g, " ").replace(/\u200b/g, "");
@@ -64,7 +65,8 @@ export function ChipInput({
   labelledBy: string;
 }) {
   const field = useRef<HTMLDivElement>(null);
-  const caret = useRef<Range | null>(null);
+  const caret = useRef<[number, number] | null>(null);
+  const chosen = useRef(false);
   const shown = useRef<string | null>(null);
   const [empty, setEmpty] = useState(value === "");
 
@@ -80,7 +82,7 @@ export function ChipInput({
   const draw = (text: string) => {
     const parts = parseTemplate(text, syntax).map((s) => (s.type === "text" ? document.createTextNode(s.value) : chip(s.key)));
     // A caret cannot stand after a chip that ends the field.
-    if (parts.at(-1) instanceof HTMLElement) parts.push(document.createTextNode("\u200b"));
+    if (parts.at(-1) instanceof HTMLElement || text.endsWith("\n")) parts.push(document.createTextNode("\u200b"));
     field.current?.replaceChildren(...parts);
     shown.current = text;
     setEmpty(text === "");
@@ -99,28 +101,53 @@ export function ChipInput({
     onChange(text);
   };
 
+  /** The caret, counted in what the field holds: drawing again keeps it. */
   const remember = () => {
+    const root = field.current;
     const selection = document.getSelection();
-    if (selection?.rangeCount && field.current?.contains(selection.anchorNode)) caret.current = selection.getRangeAt(0).cloneRange();
+    if (!root || !selection?.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+    const upTo = (node: Node, offset: number) => {
+      const before = document.createRange();
+      before.selectNodeContents(root);
+      before.setEnd(node, offset);
+      return read(before.cloneContents(), syntax, true).length;
+    };
+    caret.current = [upTo(range.startContainer, range.startOffset), upTo(range.endContainer, range.endOffset)];
   };
 
-  const insert = (nodes: Node[]) => {
+  const placeCaret = (at: number) => {
     const root = field.current;
     if (!root) return;
     root.focus();
-    const range = caret.current && root.contains(caret.current.startContainer) ? caret.current : document.createRange();
-    if (range !== caret.current) {
-      range.selectNodeContents(root);
-      range.collapse(false);
-    }
-    range.deleteContents();
-    for (const node of nodes.reverse()) range.insertNode(node);
+    const range = document.createRange();
+    range.selectNodeContents(root);
     range.collapse(false);
+    let left = at;
+    for (const child of root.childNodes) {
+      const size = child instanceof HTMLElement ? read({ childNodes: [child] }, syntax).length : (child.textContent ?? "").replace(/\u200b/g, "").length;
+      if (child.nodeType === Node.TEXT_NODE && left <= size) {
+        range.setStart(child, left);
+        range.collapse(true);
+        break;
+      }
+      left -= size;
+      if (left < 0) break;
+    }
     const selection = document.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
+  };
+
+  const insert = (piece: string) => {
+    const text = shown.current ?? "";
+    const [start, end] = caret.current ?? [text.length, text.length];
+    const next = text.slice(0, start) + piece + text.slice(end);
+    draw(next);
+    placeCaret(start + piece.length);
     remember();
-    changed();
+    onChange(next);
   };
 
   /** Chips go away whole, in every engine. */
@@ -172,8 +199,7 @@ export function ChipInput({
               event.preventDefault();
               if (!multiline) return;
               remember();
-              const atEnd = field.current?.lastChild === caret.current?.endContainer;
-              insert([document.createTextNode(atEnd ? "\n\u200b" : "\n")]);
+              insert("\n");
             }
             if ((event.key === "Backspace" || event.key === "Delete") && removeChip(event)) event.preventDefault();
           }}
@@ -181,7 +207,7 @@ export function ChipInput({
             event.preventDefault();
             const text = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
             remember();
-            insert(parseTemplate(text, syntax).map((s) => (s.type === "text" ? document.createTextNode(s.value) : chip(s.key))));
+            insert(multiline ? text : text.replace(/\s*\n\s*/g, " "));
           }}
           onDrop={(event) => event.preventDefault()}
           className={cn(
@@ -206,9 +232,18 @@ export function ChipInput({
               Pôr uma informação
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-64" onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuContent className="w-64" 
+            onCloseAutoFocus={(e) => {
+              if (chosen.current) e.preventDefault();
+              chosen.current = false;
+            }}
+          >
             {options.map((option) => (
-              <DropdownMenuItem key={option.key} onSelect={() => insert([chip(option.key), document.createTextNode("\u200b")])}>
+              <DropdownMenuItem key={option.key} onSelect={() => {
+                  chosen.current = true;
+                  // After the menu lets go of the focus, but before it fades out.
+                  window.setTimeout(() => insert(writeVariable(option.key, syntax)));
+                }}>
                 <span className="min-w-0 flex-1 truncate">{option.label}</span>
                 {option.hint ? <span className="max-w-28 truncate text-xs text-muted-foreground">{option.hint}</span> : null}
               </DropdownMenuItem>

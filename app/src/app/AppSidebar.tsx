@@ -20,6 +20,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { useFolio } from "@/folio/folio";
 import { usePreferences } from "@/settings/preferences";
@@ -40,6 +41,7 @@ function NavItem({
 }) {
   const { view: current, navigate } = useNavigation();
   const { playSound } = useFolio();
+  const { setOpenMobile } = useSidebar();
   const active = current === view || (view === "flows" && current.startsWith("flow:"));
   return (
     <SidebarMenuItem>
@@ -50,6 +52,8 @@ function NavItem({
           onClick={() => {
             if (!active) playSound("click");
             navigate(view);
+            // In a narrow window the sidebar covers the page it just opened.
+            setOpenMobile(false);
           }}
         >
           <Icon />

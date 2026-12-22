@@ -15,7 +15,7 @@ const BUTTON =
 
 export const StepEdge = memo(function StepEdge(props: EdgeProps<StepRfEdge>) {
   const { run, openAdd, edit, stepTitle } = useEditor();
-  const [path, x, y] = getBezierPath({ ...props, curvature: 0.35 });
+  const [path, x, y] = getBezierPath({ ...props, sourceX: props.sourceX - 12, curvature: 0.35 });
   const edge = props.data?.edge;
   if (!edge) return null;
   const count = run ? edgeCount(run.record, edge) : null;

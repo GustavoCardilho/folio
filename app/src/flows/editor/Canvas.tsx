@@ -155,7 +155,7 @@ function Inner({ ref, showMap }: { ref?: Ref<CanvasHandle>; showMap: boolean }) 
   );
 
   const fit = useCallback(
-    (instant = false) => void api.fitView({ padding: 0.16, maxZoom: 1, duration: instant ? 0 : duration }),
+    (instant = false) => void api.fitView({ padding: "28px", maxZoom: 1, duration: instant ? 0 : duration }),
     [api, duration],
   );
 

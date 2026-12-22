@@ -47,7 +47,7 @@ let client: Promise<FlowsClient> | null = null;
 /** The app's own client, or a pretend one when the page is open in a browser. */
 export function flowsClient(): Promise<FlowsClient> {
   client ??=
-    import.meta.env?.DEV && !("__TAURI_INTERNALS__" in window)
+    import.meta.env?.DEV && (!("__TAURI_INTERNALS__" in window) || location.search.includes("flows="))
       ? import("./dev/fake-client").then((m) => m.createFakeClient())
       : Promise.resolve(tauriClient);
   return client;
