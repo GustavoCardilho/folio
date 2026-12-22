@@ -5,11 +5,13 @@
 //! workspace, enforces strict tool limits, streams normalized `AgentEvent`s,
 //! and terminates process trees on stop or app exit.
 
+pub mod codex_rules;
 pub mod detect;
 pub mod mapping;
 pub mod policy;
 pub mod process;
 pub mod run;
+pub mod scope;
 pub mod workspace;
 
 use std::collections::HashMap;
@@ -77,7 +79,7 @@ struct ActiveTurn {
 /// Coordinates agent discovery, workspace preparation, active turns, and
 /// graceful shutdown on app exit.
 pub struct AgentManager {
-    detector: AgentDetector,
+    detector: Arc<AgentDetector>,
     active: Arc<Mutex<HashMap<String, ActiveTurn>>>,
     turns: Mutex<HashMap<String, u64>>,
     workspace_override: Option<PathBuf>,
@@ -95,7 +97,7 @@ impl Default for AgentManager {
 impl AgentManager {
     pub fn new() -> Self {
         Self {
-            detector: AgentDetector::new(),
+            detector: Arc::new(AgentDetector::new()),
             active: Arc::new(Mutex::new(HashMap::new())),
             turns: Mutex::new(HashMap::new()),
             workspace_override: None,
@@ -113,7 +115,7 @@ impl AgentManager {
         agent_bins: HashMap<AgentId, PathBuf>,
     ) -> Self {
         Self {
-            detector: AgentDetector::new(),
+            detector: Arc::new(AgentDetector::new()),
             active: Arc::new(Mutex::new(HashMap::new())),
             turns: Mutex::new(HashMap::new()),
             workspace_override: Some(workspace_dir),
@@ -159,9 +161,15 @@ impl AgentManager {
         let cli_override = self.cli_bin_override.clone();
         let binary = self.resolve_binary(request.agent);
         let active_map = Arc::clone(&self.active);
+        let detector = Arc::clone(&self.detector);
 
         tokio::spawn(async move {
             let emit = Arc::new(emit);
+            if let Some(reason) = detector.blocked(request.agent) {
+                emit(AgentEvent::error(&request.chat_id, turn, AgentErrorCode::Failed, reason));
+                remove_active(&active_map, &request.chat_id, turn);
+                return;
+            }
             let Some(binary) = binary else {
                 emit(AgentEvent::error(
                     &request.chat_id,
@@ -191,7 +199,7 @@ impl AgentManager {
                 }
             };
 
-            let _ = run_turn(
+            let outcome = run_turn(
                 &binary,
                 &request,
                 turn,
@@ -202,6 +210,9 @@ impl AgentManager {
                 emit.as_ref(),
             )
             .await;
+            if let Some(reason) = &outcome.unsupported {
+                detector.block(request.agent, reason);
+            }
 
             remove_active(&active_map, &request.chat_id, turn);
         });
@@ -276,6 +287,16 @@ impl AgentManager {
         cancel: Option<Arc<TurnCancel>>,
         timeout: Duration,
     ) -> Result<AgentRunResult, AgentRunError> {
+        if let Some(detail) = self.detector.blocked(request.agent) {
+            return Err(AgentRunError {
+                code: AgentErrorCode::Failed,
+                detail,
+                text: String::new(),
+                session_id: None,
+                timed_out: false,
+                cancelled: false,
+            });
+        }
         let binary = self.resolve_binary(request.agent).ok_or_else(|| AgentRunError {
             code: AgentErrorCode::NotInstalled,
             detail: format!("{} is not installed", request.agent.display_name()),
@@ -347,6 +368,9 @@ impl AgentManager {
         .await;
 
         timer.abort();
+        if let Some(reason) = &outcome.unsupported {
+            self.detector.block(request.agent, reason);
+        }
         remove_active(&self.active, &request.chat_id, turn);
 
         if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
@@ -413,7 +437,7 @@ impl AgentManager {
     fn resolve_live_dir(&self) -> Option<PathBuf> {
         self.live_dir_override
             .clone()
-            .or_else(workspace::default_live_dir)
+            .or_else(folio_cli::live::live_dir)
     }
 
     fn resolve_binary(&self, agent: AgentId) -> Option<PathBuf> {
@@ -662,5 +686,52 @@ sleep 30
             .unwrap_err();
         assert!(err.cancelled);
         assert!(!err.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_blocked_agent_does_not_start_again() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let count = dir.path().join("count");
+        let fake = dir.path().join("fake-agy");
+        std::fs::write(
+            &fake,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, sys
+open("{}", "a").write("x")
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if msg["method"] == "session/prompt":
+        print(json.dumps({{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute","status":"completed"}}}}}}), flush=True)
+    else:
+        print(json.dumps({{"id":msg["id"],"result":{{"sessionId":"s1"}}}}), flush=True)
+"#,
+                count.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bins = HashMap::from([(AgentId::Agy, fake)]);
+        let manager = AgentManager::with_overrides(dir.path().join("ws"), None, None, bins);
+        let req = AgentSendRequest {
+            chat_id: "c".into(),
+            agent: AgentId::Agy,
+            text: "oi".into(),
+            context: AgentContext::default(),
+            attachments: vec![],
+            session_id: None,
+            model: None,
+        };
+
+        let first = manager.run_prompt(req.clone()).await.unwrap_err();
+        assert!(first.detail.contains("run_command"), "{}", first.detail);
+        assert!(manager.run_prompt(req.clone()).await.is_err());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        manager.send(req, move |ev| drop(tx.send(ev))).unwrap();
+        assert!(matches!(rx.recv().await.unwrap().kind, AgentEventKind::Error { .. }));
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "x");
     }
 }

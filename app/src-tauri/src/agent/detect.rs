@@ -4,7 +4,7 @@
 //! desktop launchers often inherit a minimal `PATH`), runs checks in parallel
 //! with strict timeouts, and caches the result. Never reads credential files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::agent::codex_rules;
 use crate::agent::process::{configure_background_command, read_bounded, strip_parent_agent_env};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -89,6 +90,8 @@ pub struct AgentInfo {
 #[derive(Default)]
 pub struct AgentDetector {
     cache: Mutex<Option<Vec<AgentInfo>>>,
+    /// Agents that ignored Folio's limits, and what they did.
+    blocked: Mutex<HashMap<AgentId, String>>,
 }
 
 impl AgentDetector {
@@ -98,19 +101,42 @@ impl AgentDetector {
 
     /// List all supported agents, using cached results unless `refresh` is true.
     pub async fn list(&self, refresh: bool) -> Vec<AgentInfo> {
-        if !refresh {
-            if let Ok(guard) = self.cache.lock() {
-                if let Some(cached) = guard.as_ref() {
-                    return cached.clone();
+        let cached = self.cache.lock().ok().and_then(|cache| cache.clone());
+        let mut list = match cached {
+            Some(list) if !refresh => list,
+            _ => {
+                if refresh {
+                    self.unblock_all();
                 }
+                let detected = detect_all().await;
+                if let Ok(mut cache) = self.cache.lock() {
+                    *cache = Some(detected.clone());
+                }
+                detected
+            }
+        };
+        for info in &mut list {
+            if let Some(reason) = self.blocked(info.id) {
+                info.state = AgentState::Unsupported;
+                info.reason = Some(reason);
             }
         }
+        list
+    }
 
-        let detected = detect_all().await;
-        if let Ok(mut guard) = self.cache.lock() {
-            *guard = Some(detected.clone());
-        }
-        detected
+    /// Report `agent` as unsupported, and do not run it, until a refresh.
+    pub fn block(&self, agent: AgentId, reason: &str) {
+        let mut blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        blocked.insert(agent, reason.to_string());
+    }
+
+    pub fn blocked(&self, agent: AgentId) -> Option<String> {
+        let blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        blocked.get(&agent).cloned()
+    }
+
+    fn unblock_all(&self) {
+        self.blocked.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Resolve the executable path for `agent`, using the cached path when
@@ -156,7 +182,14 @@ async fn detect_one(id: AgentId) -> AgentInfo {
         };
     };
 
-    let (version, state) = tokio::join!(probe_version(&path), probe_auth(id, &path));
+    let (version, mut state) = tokio::join!(probe_version(&path), probe_auth(id, &path));
+    let mut reason = None;
+    if id == AgentId::Codex {
+        reason = codex_rules::problem();
+        if reason.is_some() {
+            state = AgentState::Unsupported;
+        }
+    }
 
     AgentInfo {
         id,
@@ -166,7 +199,7 @@ async fn detect_one(id: AgentId) -> AgentInfo {
         path: Some(path.to_string_lossy().into_owned()),
         login_command: id.login_command().to_string(),
         install_hint: id.install_hint().to_string(),
-        reason: None,
+        reason,
     }
 }
 
@@ -559,5 +592,32 @@ mod tests {
             ),
             Some(exec)
         );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_agent_is_unsupported_until_the_next_refresh() {
+        let info = |id: AgentId| AgentInfo {
+            id,
+            name: id.display_name().into(),
+            state: AgentState::Ready,
+            version: None,
+            path: None,
+            login_command: String::new(),
+            install_hint: String::new(),
+            reason: None,
+        };
+        let detector = AgentDetector::new();
+        *detector.cache.lock().unwrap() = Some(AgentId::ALL.map(info).to_vec());
+        detector.block(AgentId::Agy, "ran a tool");
+
+        let list = detector.list(false).await;
+        assert_eq!(list[2].state, AgentState::Unsupported);
+        assert_eq!(list[2].reason.as_deref(), Some("ran a tool"));
+        assert_eq!(list[0].state, AgentState::Ready);
+        assert_eq!(detector.blocked(AgentId::Agy).as_deref(), Some("ran a tool"));
+
+        detector.unblock_all();
+        assert_eq!(detector.blocked(AgentId::Agy), None);
+        assert_eq!(detector.list(false).await[2].state, AgentState::Ready);
     }
 }
