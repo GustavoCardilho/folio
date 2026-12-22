@@ -168,7 +168,18 @@ mod tests {
 
     /// Commands documented in `skills/folio/SKILL.md` that are added by the
     /// sibling `v05-cli-tools` workstream. Remove entries as they land in clap.
-    const PENDING_SKILL_COMMANDS: &[&str] = &["split", "protect", "unlock", "info", "text"];
+    const PENDING_SKILL_COMMANDS: &[&str] = &[
+        "split",
+        "protect",
+        "unlock",
+        "rotate",
+        "organize",
+        "watermark",
+        "number",
+        "info",
+        "text",
+        "note",
+    ];
 
     #[test]
     fn version_keeps_folio_prefix_for_all_invoked_names() {

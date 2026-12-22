@@ -1,11 +1,11 @@
-//! Persistent automation store shared by the CLI and desktop app.
+//! Persistent automation (trigger rule) store shared by the CLI and desktop app.
 //!
 //! Stored at `<config>/folio/automations.json`. Mutations coordinate across
 //! processes with an exclusive lock file and atomic temp-file replacement so
 //! two writers can never corrupt or lose updates.
 
 use crate::config;
-use crate::live::{generate_id, is_pid_alive};
+use crate::live::{generate_id, is_pid_alive, VALID_JOB_TOOLS};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -15,45 +15,110 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const AUTOMATIONS_VERSION: u32 = 1;
-/// Consecutive failures after which an automation is automatically disabled.
+/// Consecutive failures after which a rule is automatically disabled.
 pub const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Maximum number of recent runs retained per rule.
+pub const MAX_RUN_HISTORY: usize = 10;
+/// Maximum length (in Unicode scalar values) kept for a run's `summary`.
+pub const MAX_SUMMARY_CHARS: usize = 2_000;
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STALE_LOCK_PID_GRACE: Duration = Duration::from_millis(100);
 const STALE_LOCK_MAX_AGE: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum EventOutcome {
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Trigger {
+    Event {
+        /// Tool names to match; empty matches any Folio job tool.
+        #[serde(default)]
+        tools: Vec<String>,
+        outcome: EventOutcome,
+        #[serde(
+            rename = "nameContains",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        name_contains: Option<String>,
+    },
+    Folder {
+        path: String,
+    },
+    Daily {
+        at: String,
+    },
     Manual,
-    Folder(String),
-    Daily(String),
 }
 
 impl Trigger {
-    /// Validate trigger parameters (non-empty folder path, valid 24-hour `HH:MM`).
-    pub fn validate(&self) -> Result<(), AutomationError> {
+    /// Normalize and validate trigger parameters.
+    pub fn normalized(self) -> Result<Self, AutomationError> {
         match self {
-            Trigger::Manual => Ok(()),
-            Trigger::Folder(path) => {
-                if path.trim().is_empty() {
+            Trigger::Event {
+                tools,
+                outcome,
+                name_contains,
+            } => {
+                let mut clean_tools = Vec::with_capacity(tools.len());
+                for raw in tools {
+                    let tool = raw.trim().to_string();
+                    if tool.is_empty() || !VALID_JOB_TOOLS.contains(&tool.as_str()) {
+                        return Err(AutomationError::Invalid(format!(
+                            "unknown event tool '{tool}'; expected one of: {}",
+                            VALID_JOB_TOOLS.join(", ")
+                        )));
+                    }
+                    if !clean_tools.contains(&tool) {
+                        clean_tools.push(tool);
+                    }
+                }
+                let clean_name = match name_contains {
+                    Some(raw) => {
+                        let trimmed = raw.trim().to_string();
+                        if trimmed.is_empty() {
+                            return Err(AutomationError::Invalid(
+                                "nameContains filter must not be empty".into(),
+                            ));
+                        }
+                        Some(trimmed)
+                    }
+                    None => None,
+                };
+                Ok(Trigger::Event {
+                    tools: clean_tools,
+                    outcome,
+                    name_contains: clean_name,
+                })
+            }
+            Trigger::Folder { path } => {
+                let trimmed = path.trim().to_string();
+                if trimmed.is_empty() {
                     Err(AutomationError::Invalid(
                         "folder trigger requires a non-empty folder path".into(),
                     ))
                 } else {
-                    Ok(())
+                    Ok(Trigger::Folder { path: trimmed })
                 }
             }
-            Trigger::Daily(time) => {
-                if is_valid_hhmm(time) {
-                    Ok(())
+            Trigger::Daily { at } => {
+                let trimmed = at.trim().to_string();
+                if is_valid_hhmm(&trimmed) {
+                    Ok(Trigger::Daily { at: trimmed })
                 } else {
                     Err(AutomationError::Invalid(format!(
-                        "daily trigger must use 24-hour HH:MM format (got '{time}')"
+                        "daily trigger must use 24-hour HH:MM format (got '{trimmed}')"
                     )))
                 }
             }
+            Trigger::Manual => Ok(Trigger::Manual),
         }
     }
 }
@@ -92,15 +157,20 @@ pub enum RunStatus {
     Cancelled,
 }
 
+/// One execution recorded in an automation's run history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LastRun {
+pub struct RunRecord {
     /// Unix timestamp in milliseconds.
     pub at: u64,
+    /// What fired this run (e.g. `"event:merge"`, `"folder"`, `"daily"`, `"manual"`).
+    pub trigger: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     pub status: RunStatus,
     pub summary: String,
     #[serde(default)]
-    pub output: Option<String>,
+    pub outputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,10 +183,14 @@ pub struct Automation {
     pub agent: Option<String>,
     pub trigger: Trigger,
     pub enabled: bool,
+    /// Why the app automatically turned this rule off (e.g. failure streak or loop guard).
+    #[serde(default)]
+    pub disabled_reason: Option<String>,
     #[serde(default)]
     pub created_by: CreatedBy,
+    /// Most recent runs, newest first (at most [`MAX_RUN_HISTORY`]).
     #[serde(default)]
-    pub last_run: Option<LastRun>,
+    pub runs: Vec<RunRecord>,
     #[serde(default)]
     pub failures: u32,
 }
@@ -147,7 +221,11 @@ impl fmt::Display for AutomationError {
             Self::NotFound(id) => write!(f, "automation not found: {id}"),
             Self::Invalid(msg) => write!(f, "{msg}"),
             Self::LockTimeout(path) => {
-                write!(f, "timed out waiting for automation store lock: {}", path.display())
+                write!(
+                    f,
+                    "timed out waiting for automation store lock: {}",
+                    path.display()
+                )
             }
             Self::Io(err) => write!(f, "{err}"),
             Self::Parse(msg) => write!(f, "invalid automations store: {msg}"),
@@ -179,6 +257,22 @@ enum StorePayload {
 /// Default path `<config>/folio/automations.json`.
 pub fn default_path() -> Option<PathBuf> {
     Some(config::config_dir()?.join("automations.json"))
+}
+
+/// Truncate a run summary safely at a Unicode scalar value boundary.
+pub fn bound_summary(summary: &str) -> String {
+    let mut chars = summary.chars();
+    let bounded: String = chars.by_ref().take(MAX_SUMMARY_CHARS).collect();
+    if chars.next().is_some() {
+        let mut out: String = bounded
+            .chars()
+            .take(MAX_SUMMARY_CHARS.saturating_sub(1))
+            .collect();
+        out.push('…');
+        out
+    } else {
+        bounded
+    }
 }
 
 /// Lock-protected, atomically-replaced store for [`Automation`] records.
@@ -258,12 +352,7 @@ impl AutomationStore {
             }
             None => None,
         };
-        let trigger = match new.trigger {
-            Trigger::Manual => Trigger::Manual,
-            Trigger::Folder(dir) => Trigger::Folder(dir.trim().to_string()),
-            Trigger::Daily(time) => Trigger::Daily(time.trim().to_string()),
-        };
-        trigger.validate()?;
+        let trigger = new.trigger.normalized()?;
 
         self.update(|items| {
             let id = allocate_unique_id(items);
@@ -274,8 +363,9 @@ impl AutomationStore {
                 agent,
                 trigger,
                 enabled: new.enabled,
+                disabled_reason: None,
                 created_by: new.created_by,
-                last_run: None,
+                runs: Vec::new(),
                 failures: 0,
             };
             items.push(record.clone());
@@ -283,7 +373,8 @@ impl AutomationStore {
         })
     }
 
-    /// Enable or disable an automation by `id`. Enabling resets consecutive `failures`.
+    /// Enable or disable an automation by `id`. Enabling resets `failures` and
+    /// clears `disabled_reason`; manual disabling clears `disabled_reason`.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Automation, AutomationError> {
         self.update(|items| {
             let item = items
@@ -291,9 +382,33 @@ impl AutomationStore {
                 .find(|a| a.id == id)
                 .ok_or_else(|| AutomationError::NotFound(id.to_string()))?;
             item.enabled = enabled;
+            item.disabled_reason = None;
             if enabled {
                 item.failures = 0;
             }
+            Ok(item.clone())
+        })
+    }
+
+    /// Disable an automation and store the reason (used by the app when turning
+    /// a rule off automatically, e.g. loop guard or failure limit).
+    pub fn disable_with_reason(
+        &self,
+        id: &str,
+        reason: impl Into<String>,
+    ) -> Result<Automation, AutomationError> {
+        let reason = bound_summary(reason.into().trim());
+        self.update(|items| {
+            let item = items
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| AutomationError::NotFound(id.to_string()))?;
+            item.enabled = false;
+            item.disabled_reason = if reason.is_empty() {
+                None
+            } else {
+                Some(reason)
+            };
             Ok(item.clone())
         })
     }
@@ -311,10 +426,12 @@ impl AutomationStore {
 
     /// Record the outcome of an automation run.
     ///
-    /// Resets `failures` to `0` on [`RunStatus::Ok`]; increments `failures` on
-    /// [`RunStatus::Failed`] and disables the automation once it reaches
-    /// [`MAX_CONSECUTIVE_FAILURES`].
-    pub fn record_run(&self, id: &str, run: LastRun) -> Result<Automation, AutomationError> {
+    /// Bounds `run.summary` to [`MAX_SUMMARY_CHARS`], keeps at most the
+    /// [`MAX_RUN_HISTORY`] (10) most recent runs (newest first), resets
+    /// `failures` on [`RunStatus::Ok`], and disables the rule with a
+    /// `disabled_reason` after [`MAX_CONSECUTIVE_FAILURES`] consecutive failures.
+    pub fn record_run(&self, id: &str, mut run: RunRecord) -> Result<Automation, AutomationError> {
+        run.summary = bound_summary(&run.summary);
         self.update(|items| {
             let item = items
                 .iter_mut()
@@ -326,11 +443,15 @@ impl AutomationStore {
                     item.failures = item.failures.saturating_add(1);
                     if item.failures >= MAX_CONSECUTIVE_FAILURES {
                         item.enabled = false;
+                        item.disabled_reason = Some(format!(
+                            "disabled after {MAX_CONSECUTIVE_FAILURES} consecutive failures"
+                        ));
                     }
                 }
                 RunStatus::Cancelled => {}
             }
-            item.last_run = Some(run);
+            item.runs.insert(0, run);
+            item.runs.truncate(MAX_RUN_HISTORY);
             Ok(item.clone())
         })
     }
@@ -338,7 +459,6 @@ impl AutomationStore {
 
 fn allocate_unique_id(existing: &[Automation]) -> String {
     loop {
-        // 12 lowercase hex characters: compact to type in CLI, 48 bits of entropy.
         let full = generate_id();
         let candidate = full[..12].to_string();
         if !existing.iter().any(|a| a.id == candidate) {
@@ -524,53 +644,86 @@ mod tests {
     }
 
     #[test]
-    fn json_shape_matches_spec_fields_and_triggers() {
+    fn json_shape_matches_tagged_trigger_runs_and_disabled_reason() {
         let item = Automation {
             id: "a1b2c3d4e5f6".into(),
-            name: "Inbox".into(),
-            prompt: "Convert PDFs".into(),
+            name: "Number merged PDFs".into(),
+            prompt: "Add page numbers".into(),
             agent: Some("claude".into()),
-            trigger: Trigger::Daily("08:30".into()),
+            trigger: Trigger::Event {
+                tools: vec!["merge".into()],
+                outcome: EventOutcome::Done,
+                name_contains: Some("relatorio".into()),
+            },
             enabled: false,
+            disabled_reason: Some("rate limit exceeded".into()),
             created_by: CreatedBy::Agent,
-            last_run: Some(LastRun {
+            runs: vec![RunRecord {
                 at: 1766400000000,
+                trigger: "event:merge".into(),
+                files: vec!["/docs/relatorio.pdf".into()],
                 status: RunStatus::Ok,
-                summary: "Converted 2 files".into(),
-                output: Some("/notes/a.md".into()),
-            }),
+                summary: "Numbered 12 pages".into(),
+                outputs: vec!["/docs/relatorio-numbered.pdf".into()],
+            }],
             failures: 0,
         };
-        let v = serde_json::to_value(&item).unwrap();
         assert_eq!(
-            v,
+            serde_json::to_value(&item).unwrap(),
             json!({
                 "id": "a1b2c3d4e5f6",
-                "name": "Inbox",
-                "prompt": "Convert PDFs",
+                "name": "Number merged PDFs",
+                "prompt": "Add page numbers",
                 "agent": "claude",
-                "trigger": { "daily": "08:30" },
-                "enabled": false,
-                "createdBy": "agent",
-                "lastRun": {
-                    "at": 1766400000000u64,
-                    "status": "ok",
-                    "summary": "Converted 2 files",
-                    "output": "/notes/a.md"
+                "trigger": {
+                    "type": "event",
+                    "tools": ["merge"],
+                    "outcome": "done",
+                    "nameContains": "relatorio"
                 },
+                "enabled": false,
+                "disabledReason": "rate limit exceeded",
+                "createdBy": "agent",
+                "runs": [{
+                    "at": 1766400000000u64,
+                    "trigger": "event:merge",
+                    "files": ["/docs/relatorio.pdf"],
+                    "status": "ok",
+                    "summary": "Numbered 12 pages",
+                    "outputs": ["/docs/relatorio-numbered.pdf"]
+                }],
                 "failures": 0
             })
         );
 
-        assert_eq!(serde_json::to_value(Trigger::Manual).unwrap(), json!("manual"));
         assert_eq!(
-            serde_json::to_value(Trigger::Folder("/tmp/inbox".into())).unwrap(),
-            json!({ "folder": "/tmp/inbox" })
+            serde_json::to_value(Trigger::Event {
+                tools: vec![],
+                outcome: EventOutcome::Failed,
+                name_contains: None,
+            })
+            .unwrap(),
+            json!({ "type": "event", "tools": [], "outcome": "failed" })
+        );
+        assert_eq!(
+            serde_json::to_value(Trigger::Folder {
+                path: "/tmp/inbox".into()
+            })
+            .unwrap(),
+            json!({ "type": "folder", "path": "/tmp/inbox" })
+        );
+        assert_eq!(
+            serde_json::to_value(Trigger::Daily { at: "08:30".into() }).unwrap(),
+            json!({ "type": "daily", "at": "08:30" })
+        );
+        assert_eq!(
+            serde_json::to_value(Trigger::Manual).unwrap(),
+            json!({ "type": "manual" })
         );
     }
 
     #[test]
-    fn validates_daily_hhmm_and_required_fields() {
+    fn validates_triggers_and_required_fields() {
         assert!(is_valid_hhmm("00:00"));
         assert!(is_valid_hhmm("09:05"));
         assert!(is_valid_hhmm("23:59"));
@@ -582,65 +735,113 @@ mod tests {
         let store = AutomationStore::new(dir.path().join("automations.json"));
         assert!(store.add(sample_new("  ", Trigger::Manual)).is_err());
         assert!(store
-            .add(sample_new("Bad", Trigger::Daily("25:00".into())))
+            .add(sample_new("Bad", Trigger::Daily { at: "25:00".into() }))
             .is_err());
         assert!(store
-            .add(sample_new("Bad", Trigger::Folder("   ".into())))
+            .add(sample_new("Bad", Trigger::Folder { path: "   ".into() }))
+            .is_err());
+        assert!(store
+            .add(sample_new(
+                "Bad tool",
+                Trigger::Event {
+                    tools: vec!["not-a-tool".into()],
+                    outcome: EventOutcome::Done,
+                    name_contains: None,
+                }
+            ))
+            .is_err());
+        assert!(store
+            .add(sample_new(
+                "Bad filter",
+                Trigger::Event {
+                    tools: vec![],
+                    outcome: EventOutcome::Done,
+                    name_contains: Some("   ".into()),
+                }
+            ))
             .is_err());
     }
 
     #[test]
-    fn crud_enable_disable_remove_and_three_failures_disable() {
+    fn keeps_last_ten_runs_bounds_summary_and_records_disabled_reason() {
         let dir = tempfile::tempdir().unwrap();
         let store = AutomationStore::new(dir.path().join("folio/automations.json"));
-        assert!(store.list().unwrap().is_empty());
 
-        let added = store.add(sample_new("Daily", Trigger::Manual)).unwrap();
-        assert!(!added.enabled);
-        assert_eq!(store.get(&added.id).unwrap(), Some(added.clone()));
+        let added = store.add(sample_new("Summarise", Trigger::Manual)).unwrap();
+        store.set_enabled(&added.id, true).unwrap();
 
-        let enabled = store.set_enabled(&added.id, true).unwrap();
-        assert!(enabled.enabled);
-
-        // Two failures keep it enabled; third disables it.
-        for expected in 1..=2 {
-            let after = store
+        let huge_summary = "é".repeat(MAX_SUMMARY_CHARS + 500);
+        for i in 1..=12u64 {
+            store
                 .record_run(
                     &added.id,
-                    LastRun {
-                        at: expected as u64,
-                        status: RunStatus::Failed,
-                        summary: "boom".into(),
-                        output: None,
+                    RunRecord {
+                        at: i,
+                        trigger: "manual".into(),
+                        files: vec![format!("/f/{i}.pdf")],
+                        status: RunStatus::Ok,
+                        summary: if i == 12 {
+                            huge_summary.clone()
+                        } else {
+                            format!("run {i}")
+                        },
+                        outputs: vec![],
                     },
                 )
                 .unwrap();
-            assert_eq!(after.failures, expected);
-            assert!(after.enabled);
         }
-        let disabled = store
-            .record_run(
-                &added.id,
-                LastRun {
-                    at: 3,
-                    status: RunStatus::Failed,
-                    summary: "boom 3".into(),
-                    output: None,
-                },
-            )
-            .unwrap();
-        assert_eq!(disabled.failures, 3);
-        assert!(!disabled.enabled);
 
-        // Re-enabling resets the failure streak.
+        let loaded = store.get(&added.id).unwrap().unwrap();
+        assert_eq!(loaded.runs.len(), MAX_RUN_HISTORY);
+        assert_eq!(loaded.runs[0].at, 12);
+        assert_eq!(loaded.runs[9].at, 3);
+        assert_eq!(loaded.runs[0].summary.chars().count(), MAX_SUMMARY_CHARS);
+        assert!(loaded.runs[0].summary.ends_with('…'));
+
+        // Three consecutive failures disable the rule with a reason.
+        for i in 101..=103u64 {
+            store
+                .record_run(
+                    &added.id,
+                    RunRecord {
+                        at: i,
+                        trigger: "manual".into(),
+                        files: vec![],
+                        status: RunStatus::Failed,
+                        summary: "boom".into(),
+                        outputs: vec![],
+                    },
+                )
+                .unwrap();
+        }
+        let failed = store.get(&added.id).unwrap().unwrap();
+        assert!(!failed.enabled);
+        assert_eq!(failed.failures, 3);
+        assert!(failed.disabled_reason.is_some());
+
+        // Re-enabling clears both failures and disabledReason.
         let reenabled = store.set_enabled(&added.id, true).unwrap();
-        assert_eq!(reenabled.failures, 0);
         assert!(reenabled.enabled);
+        assert_eq!(reenabled.failures, 0);
+        assert_eq!(reenabled.disabled_reason, None);
+
+        // App-initiated disable_with_reason stores the explanation.
+        let throttled = store
+            .disable_with_reason(&added.id, "fired more than 20 times in an hour")
+            .unwrap();
+        assert!(!throttled.enabled);
+        assert_eq!(
+            throttled.disabled_reason.as_deref(),
+            Some("fired more than 20 times in an hour")
+        );
 
         let removed = store.remove(&added.id).unwrap();
         assert_eq!(removed.id, added.id);
         assert!(store.list().unwrap().is_empty());
-        assert!(matches!(store.remove(&added.id), Err(AutomationError::NotFound(_))));
+        assert!(matches!(
+            store.remove(&added.id),
+            Err(AutomationError::NotFound(_))
+        ));
     }
 
     #[test]
@@ -667,7 +868,6 @@ mod tests {
         let store = AutomationStore::new(path);
         let items = store.list().unwrap();
         assert_eq!(items.len(), workers * per_worker);
-        // No leftover lock or temp files.
         let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert_eq!(entries.len(), 1);
     }
@@ -678,7 +878,6 @@ mod tests {
         let path = dir.path().join("automations.json");
         let lock = lock_file_path(&path);
         fs::write(&lock, "4000000\n").unwrap();
-        // Wait past the PID grace period so stale-lock recovery triggers.
         std::thread::sleep(STALE_LOCK_PID_GRACE + Duration::from_millis(20));
 
         let store = AutomationStore::new(path);

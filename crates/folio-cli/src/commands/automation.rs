@@ -1,7 +1,7 @@
 use crate::commands::{abs_path_string, print_json, CliError};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use folio_cli::automations::{
-    Automation, AutomationError, AutomationStore, CreatedBy, NewAutomation, Trigger,
+    Automation, AutomationError, AutomationStore, CreatedBy, EventOutcome, NewAutomation, Trigger,
 };
 use folio_cli::live::{LivePayload, LiveWriter};
 use serde::Serialize;
@@ -15,6 +15,21 @@ pub struct AutomationArgs {
 
     #[command(subcommand)]
     pub command: AutomationCommand,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum EventOutcomeArg {
+    Done,
+    Failed,
+}
+
+impl From<EventOutcomeArg> for EventOutcome {
+    fn from(value: EventOutcomeArg) -> Self {
+        match value {
+            EventOutcomeArg::Done => EventOutcome::Done,
+            EventOutcomeArg::Failed => EventOutcome::Failed,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -31,14 +46,23 @@ pub enum AutomationCommand {
         #[arg(long)]
         agent: Option<String>,
         /// Trigger only when run manually (default).
-        #[arg(long, conflicts_with_all = ["folder", "daily"])]
+        #[arg(long, conflicts_with_all = ["folder", "daily", "on_event", "tools", "name_contains"])]
         manual: bool,
         /// Trigger when a new PDF appears in this folder.
-        #[arg(long, conflicts_with_all = ["manual", "daily"])]
+        #[arg(long, conflicts_with_all = ["manual", "daily", "on_event", "tools", "name_contains"])]
         folder: Option<PathBuf>,
         /// Trigger once per day at HH:MM (24-hour local time).
-        #[arg(long, value_name = "HH:MM", conflicts_with_all = ["manual", "folder"])]
+        #[arg(long, value_name = "HH:MM", conflicts_with_all = ["manual", "folder", "on_event", "tools", "name_contains"])]
         daily: Option<String>,
+        /// Trigger when a Folio job finishes (`done`) or fails (`failed`).
+        #[arg(long, value_enum, conflicts_with_all = ["manual", "folder", "daily"])]
+        on_event: Option<EventOutcomeArg>,
+        /// Filter `--on-event` to specific Folio tool(s) (repeatable; omit for any tool).
+        #[arg(long = "tool", requires = "on_event")]
+        tools: Vec<String>,
+        /// Filter `--on-event` to jobs whose file name contains this text.
+        #[arg(long, requires = "on_event")]
+        name_contains: Option<String>,
     },
     /// List all saved automations.
     List,
@@ -81,11 +105,22 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
             manual: _,
             folder,
             daily,
+            on_event,
+            tools,
+            name_contains,
         } => {
-            let trigger = if let Some(dir) = folder {
-                Trigger::Folder(abs_path_string(&dir))
-            } else if let Some(time) = daily {
-                Trigger::Daily(time)
+            let trigger = if let Some(outcome) = on_event {
+                Trigger::Event {
+                    tools,
+                    outcome: outcome.into(),
+                    name_contains,
+                }
+            } else if let Some(dir) = folder {
+                Trigger::Folder {
+                    path: abs_path_string(&dir),
+                }
+            } else if let Some(at) = daily {
+                Trigger::Daily { at }
             } else {
                 Trigger::Manual
             };
@@ -131,7 +166,7 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
                 for a in &automations {
                     let state = if a.enabled { "enabled " } else { "disabled" };
                     println!(
-                        "  {}  {state}  {:18}  {}",
+                        "  {}  {state}  {:24}  {}",
                         a.id,
                         format_trigger(&a.trigger),
                         a.name
@@ -161,6 +196,9 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
                         "disabled"
                     }
                 );
+                if let Some(reason) = &automation.disabled_reason {
+                    println!("reason:     {reason}");
+                }
                 println!("trigger:    {}", format_trigger(&automation.trigger));
                 println!(
                     "agent:      {}",
@@ -174,6 +212,7 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
                     }
                 );
                 println!("failures:   {}", automation.failures);
+                println!("runs:       {}", automation.runs.len());
                 println!("prompt:     {}", automation.prompt);
             }
             Ok(())
@@ -230,12 +269,10 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
 }
 
 fn is_agent_session() -> bool {
-    std::env::var("FOLIO_AGENT")
-        .ok()
-        .is_some_and(|v| {
-            let trimmed = v.trim();
-            !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
-        })
+    std::env::var("FOLIO_AGENT").ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+    })
 }
 
 fn notify_automations_changed() {
@@ -244,9 +281,28 @@ fn notify_automations_changed() {
 
 fn format_trigger(trigger: &Trigger) -> String {
     match trigger {
+        Trigger::Event {
+            tools,
+            outcome,
+            name_contains,
+        } => {
+            let out = match outcome {
+                EventOutcome::Done => "done",
+                EventOutcome::Failed => "failed",
+            };
+            let tool_part = if tools.is_empty() {
+                "*".to_string()
+            } else {
+                tools.join(",")
+            };
+            match name_contains {
+                Some(filter) => format!("event:{tool_part}:{out}~{filter}"),
+                None => format!("event:{tool_part}:{out}"),
+            }
+        }
+        Trigger::Folder { path } => format!("folder:{path}"),
+        Trigger::Daily { at } => format!("daily:{at}"),
         Trigger::Manual => "manual".to_string(),
-        Trigger::Folder(dir) => format!("folder:{dir}"),
-        Trigger::Daily(time) => format!("daily:{time}"),
     }
 }
 
