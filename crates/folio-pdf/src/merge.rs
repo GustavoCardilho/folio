@@ -1,10 +1,10 @@
 //! Joins PDFs into one file, which appears complete or not at all.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use mupdf::pdf::PdfDocument;
 use mupdf::Error;
@@ -98,13 +98,15 @@ fn run(
     on_progress: &mut dyn FnMut(MergeProgress),
     cancel: &AtomicBool,
 ) -> Result<MergeReport, MergeError> {
+    stop_if(cancel)?;
     if inputs.is_empty() {
         return Err(MergeError::NoInputs);
     }
     for input in inputs {
+        stop_if(cancel)?;
         source::check_file(input).map_err(|problem| MergeError::from_problem(input, problem))?;
     }
-    check_output(inputs, output)?;
+    check_output(inputs, output, cancel)?;
     // Through a link, replace the file it points to and not the link.
     let target = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
     // Find out that the folder is not writable before the long part.
@@ -115,9 +117,11 @@ fn run(
     let total = inputs.len();
     for (done, input) in inputs.iter().enumerate() {
         on_progress(MergeProgress { phase: MergePhase::Reading, done, total });
+        stop_if(cancel)?;
         merged.add_file(&mut doc, input, cancel)?;
     }
     on_progress(MergeProgress { phase: MergePhase::Reading, done: total, total });
+    stop_if(cancel)?;
     let (pages, signed_inputs) = merged.finish(&mut doc).map_err(internal)?;
 
     let saving = |done| MergeProgress { phase: MergePhase::Saving, done, total: 1 };
@@ -141,16 +145,19 @@ fn stop_if(cancel: &AtomicBool) -> Result<(), MergeError> {
     if cancel.load(Ordering::Relaxed) { Err(MergeError::Cancelled) } else { Ok(()) }
 }
 
-/// Refuses an output that is a folder or, by any path or link, an input.
-fn check_output(inputs: &[PathBuf], output: &Path) -> Result<(), MergeError> {
-    if output.is_dir() {
-        return Err(MergeError::write_failed(output, "it is a folder"));
-    }
-    if !output.exists() {
-        return Ok(());
+/// Refuses an output that is not a file or, by any path or link, is an input.
+fn check_output(inputs: &[PathBuf], output: &Path, cancel: &AtomicBool) -> Result<(), MergeError> {
+    match fs::metadata(output) {
+        // Opening a pipe, as done below, could wait forever.
+        Ok(meta) if meta.is_dir() => return Err(MergeError::write_failed(output, "it is a folder")),
+        Ok(meta) if !meta.is_file() => return Err(MergeError::write_failed(output, "it is not a regular file")),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(MergeError::write_failed(output, err)),
     }
     let existing = same_file::Handle::from_path(output).map_err(|err| MergeError::write_failed(output, err))?;
     for input in inputs {
+        stop_if(cancel)?;
         let handle = same_file::Handle::from_path(input)
             .map_err(|err| MergeError::Unreadable { path: input.clone(), detail: err.to_string() })?;
         if handle == existing {
@@ -168,8 +175,10 @@ fn temporary_file(target: &Path, output: &Path) -> Result<TempPath, MergeError> 
     };
     // Random names come from the clock alone, so merges started at the same
     // instant in the same folder would otherwise pick the same one.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
     tempfile::Builder::new()
-        .prefix(&format!(".folio-merge-{}-", std::process::id()))
+        .prefix(&format!(".folio-merge-{}-{serial}-", std::process::id()))
         .suffix(".tmp")
         .tempfile_in(folder)
         .map(tempfile::NamedTempFile::into_temp_path)
@@ -194,9 +203,14 @@ fn save(doc: &PdfDocument, path: &Path) -> Result<(), Error> {
 fn settle(temporary: &Path, target: &Path) -> std::io::Result<u64> {
     let file = fs::OpenOptions::new().write(true).open(temporary)?;
     file.sync_all()?;
+    // On Windows this would only copy the read-only mark, and a read-only
+    // temporary file cannot be removed when the merge is cancelled.
+    #[cfg(unix)]
     if let Ok(replaced) = fs::metadata(target) {
         let _ = file.set_permissions(replaced.permissions());
     }
+    #[cfg(not(unix))]
+    let _ = target;
     Ok(file.metadata()?.len())
 }
 

@@ -691,3 +691,28 @@ fn references_to_references_are_followed_or_dropped() {
     let lines: Vec<&str> = data.lines().collect();
     assert!(!lines.windows(2).any(|pair| pair[0].ends_with(" 0 obj") && pair[1].ends_with(" 0 R")));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_output_that_is_not_a_file_fails_at_once() {
+    let case = Case::new();
+    let (input, pipe) = (case.simple("a.pdf"), case.path("pipe.pdf"));
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (send, receive) = std::sync::mpsc::channel();
+    let output = pipe.clone();
+    // Opening a pipe waits for the other end, which never comes.
+    std::thread::spawn(move || send.send(try_merge(&[input], &output)));
+    let result = receive.recv_timeout(std::time::Duration::from_secs(10)).expect("the merge hangs");
+    assert!(matches!(result, Err(MergeError::WriteFailed { path, .. }) if path == pipe));
+}
+
+#[test]
+fn a_merge_cancelled_before_it_starts_does_nothing() {
+    let case = Case::new();
+    let mut events = 0;
+    let inputs = [case.path("missing.pdf")];
+    let output = case.path("no/such/folder/out.pdf");
+    let result = merge(&inputs, &output, |_| events += 1, &AtomicBool::new(true));
+    assert!(matches!(result, Err(MergeError::Cancelled)));
+    assert_eq!(events, 0);
+}

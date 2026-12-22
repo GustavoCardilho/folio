@@ -160,6 +160,9 @@ impl<'a> Copier<'a> {
         let mut copied = HashMap::new();
         let mut pages = Vec::with_capacity(page_count as usize);
         for index in 0..i32::try_from(page_count).map_err(Error::from)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
             let page = retry(|| src.find_page(index))?;
             let copy = dst.create_object()?.as_indirect()?;
             pages.push(copy);
