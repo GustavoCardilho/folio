@@ -409,3 +409,244 @@ fn odd_rules_and_breaks_never_panic() {
         blocks(&page(runs, rules));
     }
 }
+
+// --- Found by an independent review ----------------------------------------
+
+/// Horizontal rules at `ys` and vertical ones at `xs`, as a full grid.
+fn grid(xs: &[f32], ys: &[f32]) -> Vec<Rect> {
+    let (left, right) = (xs[0], xs[xs.len() - 1]);
+    let (top, bottom) = (ys[0], ys[ys.len() - 1]);
+    let horizontal = ys.iter().map(|y| hline(left, right, *y));
+    horizontal.chain(xs.iter().map(|x| vline(*x, top, bottom))).collect()
+}
+
+#[test]
+fn rules_of_the_page_header_and_footer_do_not_make_a_table() {
+    // References in a narrower column than the rules, with numbers apart.
+    let mut runs = Vec::new();
+    for i in 0..27 {
+        let y = 76.0 + i as f32 * 24.0;
+        runs.push(run(&format!("{}.", i + 1), 200.0, y, 9.0));
+        runs.push(run("Author A, Author B. The title of a paper about some things.", 222.0, y, 9.0));
+        runs.push(run("Journal of papers 2019; 28: 656 to 715.", 222.0, y + 11.0, 9.0));
+    }
+    let raw = page(runs, vec![hline(36.0, 576.0, 54.0), hline(36.0, 576.0, 744.0)]);
+    assert!(tables(&raw).is_empty(), "{:?}", tables(&raw));
+}
+
+#[test]
+fn text_below_a_table_does_not_hide_it() {
+    let xs = [40.0, 200.0, 400.0];
+    let mut runs = cells(&[&["Gene", "Total", "Age"], &["CTLD", "26", "17"], &["SPI", "7", "6"]], &xs, 100.0, 14.0);
+    for i in 0..47 {
+        runs.push(run("mature reproductives and also the expression levels of three genes", 200.0, 170.0 + i as f32 * 12.0, 10.0));
+    }
+    // The last rule is that of the page footer.
+    let rules = [88.0, 104.0, 132.0, 744.0].map(|y| hline(36.0, 576.0, y)).to_vec();
+    assert_eq!(tables(&page(runs, rules)), [[["Gene", "Total", "Age"], ["CTLD", "26", "17"], ["SPI", "7", "6"]]]);
+}
+
+#[test]
+fn underlined_links_do_not_split_a_row() {
+    let xs = [105.0, 265.0, 365.0];
+    let mut runs = cells(&[&["Cipher", "Size", "Bits"]], &xs, 200.0, 12.0);
+    runs.extend(cells(&[&["Whirlpool [46], Streebog [42],", "8", "64"], &["Kalyna [43]", "", ""]], &xs, 216.0, 11.0));
+    runs.extend(cells(&[&["Kuznyechik", "16", "128"]], &xs, 244.0, 11.0));
+    let mut rules = grid(&[100.0, 260.0, 360.0, 460.0], &[188.0, 205.0, 232.0, 250.0]);
+    // Under `[46]`, right in the middle of the column.
+    let x = 105.0 + width("Whirlpool ", 10.0);
+    rules.push(Rect::new(x, 217.2, x + width("[46],", 10.0), 217.2));
+    rules.push(Rect::new(x + 40.0, 217.2, x + 70.0, 217.2));
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Cipher", "Size", "Bits"],
+            ["Whirlpool [46], Streebog [42], Kalyna [43]", "8", "64"],
+            ["Kuznyechik", "16", "128"],
+        ]]
+    );
+}
+
+#[test]
+fn title_between_two_rules_stays_out_of_the_table() {
+    let xs = [50.0, 230.0, 330.0];
+    let mut runs = vec![
+        run("Tabela 2", 45.0, 80.0, 8.0),
+        run("Prevalência de insegurança alimentar da população segundo cor e sexo.", 45.0, 100.0, 7.0),
+    ];
+    runs.extend(cells(&[&["Cor", "n", "%"], &["Homem", "678", "74,5"], &["Mulher", "846", "69,5"]], &xs, 124.0, 13.0));
+    let rules = [84.0, 112.0, 128.0, 155.0].map(|y| hline(42.0, 420.0, y)).to_vec();
+    let raw = page(runs, rules);
+    assert_eq!(tables(&raw), [[["Cor", "n", "%"], ["Homem", "678", "74,5"], ["Mulher", "846", "69,5"]]]);
+    assert!(blocks(&raw).iter().any(|b| matches!(b, Block::Paragraph { spans, .. } if text(spans).contains("Prevalência"))));
+}
+
+#[test]
+fn merged_header_cells_are_seen_in_the_vertical_rules() {
+    // Left aligned over three columns: nothing is centered.
+    let xs = [105.0, 205.0, 245.0, 285.0, 325.0, 365.0, 405.0];
+    let mut runs = cells(&[&["Criterion", "Humans", "", "", "Model"]], &xs, 200.0, 12.0);
+    runs.extend(cells(
+        &[&["", "M", "SD", "a", "M", "SD", "a"], &["Topic", "3.58", "1.30", "0.95", "4.24", "1.16", "0.94"]],
+        &xs,
+        216.0,
+        16.0,
+    ));
+    let mut rules = [189.0, 221.0, 237.0].map(|y| hline(100.0, 440.0, y)).to_vec();
+    rules.push(hline(200.0, 440.0, 205.0));
+    rules.extend([100.0, 200.0, 320.0, 440.0].map(|x| vline(x, 189.0, 237.0)));
+    rules.extend([240.0, 280.0, 360.0, 400.0].map(|x| vline(x, 205.0, 237.0)));
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Criterion", "Humans M", "Humans SD", "Humans a", "Model M", "Model SD", "Model a"],
+            ["Topic", "3.58", "1.30", "0.95", "4.24", "1.16", "0.94"],
+        ]]
+    );
+}
+
+#[test]
+fn a_wide_label_does_not_take_the_first_row_into_the_header() {
+    let xs = [105.0, 205.0, 245.0, 285.0, 325.0];
+    let rows: &[&[&str]] = &[
+        &["Characteristic", "Human writers", "", "Model answers", ""],
+        &["Diversity", "95.72", "23.50", "75.68", "12.89"],
+        &["Depth", "5.72", "0.80", "6.18", "0.76"],
+    ];
+    let runs = cells(rows, &xs, 200.0, 16.0);
+    let mut rules = [189.0, 205.0, 221.0, 237.0].map(|y| hline(100.0, 360.0, y)).to_vec();
+    rules.extend([100.0, 200.0, 280.0, 360.0].map(|x| vline(x, 189.0, 237.0)));
+    rules.extend([240.0, 320.0].map(|x| vline(x, 205.0, 237.0)));
+    assert_eq!(tables(&page(runs, rules)), [rows]);
+}
+
+#[test]
+fn repeated_labels_show_the_groups_of_a_header() {
+    let xs = [100.0, 220.0, 250.0, 280.0, 340.0, 370.0, 400.0];
+    // Neither label is centered over its three columns.
+    let mut runs = vec![run("MUC", 256.0, 200.0, 10.0), run("CEAF", 374.0, 200.0, 10.0)];
+    runs.extend(cells(
+        &[&["", "P", "R", "F1", "P", "R", "F1"], &["BERT", "81.4", "79.5", "80.4", "72.2", "69.5", "70.8"], &["Ours", "84.9", "82.5", "83.7", "76.7", "74.2", "75.4"]],
+        &xs,
+        212.0,
+        12.0,
+    ));
+    let rules = [188.0, 216.0, 240.0].map(|y| hline(95.0, 430.0, y)).to_vec();
+    assert_eq!(tables(&page(runs, rules))[0][0], ["", "MUC P", "MUC R", "MUC F1", "CEAF P", "CEAF R", "CEAF F1"]);
+}
+
+#[test]
+fn labels_that_look_like_a_caption_stay_in_the_header() {
+    let xs = [105.0, 225.0, 325.0];
+    let mut runs = cells(&[&["", "Figure 1a", "Figure 1b"], &["Test", "x", "x"], &["Shapiro", "0.371", "0.879"]], &xs, 200.0, 16.0);
+    runs.push(run("Table 1: Normality tests.", 100.0, 180.0, 10.0));
+    let rules = grid(&[100.0, 220.0, 320.0, 420.0], &[189.0, 221.0, 237.0]);
+    assert_eq!(tables(&page(runs, rules)), [[["Test", "Figure 1a x", "Figure 1b x"], ["Shapiro", "0.371", "0.879"]]]);
+}
+
+#[test]
+fn a_box_with_a_list_is_one_row() {
+    let xs = [105.0, 235.0];
+    let mut runs = cells(&[&["TEMAS", "CÓDIGOS"]], &xs, 200.0, 12.0);
+    runs.extend(cells(&[&["Medo", "A vacina é experimental"], &["", "Reações adversas"], &["", "Falta de estudos"]], &xs, 217.0, 12.0));
+    runs.extend(cells(&[&["Saúde", "Relatos positivos"], &["", "Confiança"]], &xs, 256.0, 12.0));
+    let rules = grid(&[100.0, 230.0, 460.0], &[189.0, 205.0, 246.0, 274.0]);
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["TEMAS", "CÓDIGOS"],
+            ["Medo", "A vacina é experimental Reações adversas Falta de estudos"],
+            ["Saúde", "Relatos positivos Confiança"],
+        ]]
+    );
+}
+
+#[test]
+fn algorithms_and_forms_are_not_tables() {
+    let steps = ["repeat", "sample x from the data", "sample t from a range", "take a step on the loss", "until converged"];
+    let mut algorithm = vec![run("Algorithm 1 Training", 110.0, 200.0, 10.0)];
+    for (i, step) in steps.iter().enumerate() {
+        let y = 216.0 + i as f32 * 12.0;
+        algorithm.push(run(&format!("{}:", i + 1), 112.0, y, 10.0));
+        algorithm.push(run(step, 130.0 + (i % 3) as f32 * 8.0, y, 10.0));
+        algorithm.push(run("O(n)", 270.0, y, 10.0));
+    }
+    let rules = [189.0, 204.0, 270.0].map(|y| hline(108.0, 304.0, y)).to_vec();
+    assert!(tables(&page(algorithm, rules)).is_empty());
+
+    let form: &[&[&str]] = &[
+        &["Full Name: ______________", "Date of Birth: __________"],
+        &["Email: __________________", "Phone: __________________"],
+        &["Signature: ______________", "Date: ___________________"],
+    ];
+    let runs = cells(form, &[60.0, 310.0], 200.0, 25.0);
+    let rules = grid(&[50.0, 300.0, 550.0], &[185.0, 210.0, 235.0, 260.0]);
+    assert!(tables(&page(runs, rules)).is_empty());
+}
+
+#[test]
+fn an_uneven_last_rule_still_closes_the_table() {
+    let xs = [85.0, 250.0, 400.0];
+    let rows: &[&[&str]] = &[&["Faixa de rendimento", "Total", "Média"], &["Até 1", "1.807", "52"], &["De 1 a 2", "9.162", "676"], &["Mais", "63.430", "1.250"]];
+    let mut runs = cells(&rows[..1], &xs, 200.0, 13.0);
+    // The numbers end together, away from both edges of their labels.
+    for (r, row) in rows[1..].iter().enumerate() {
+        let y = 213.0 + r as f32 * 13.0;
+        runs.push(run(row[0], 100.0, y, 10.0));
+        for (c, end) in [(1, 300.0), (2, 460.0)] {
+            runs.push(run(row[c], end - width(row[c], 10.0), y, 10.0));
+        }
+    }
+    let rules = vec![hline(81.0, 514.0, 189.0), hline(81.0, 514.0, 204.0), hline(80.0, 506.0, 244.0)];
+    assert_eq!(tables(&page(runs, rules)), [rows]);
+}
+
+#[test]
+fn a_real_hyphen_survives_at_the_end_of_a_line() {
+    let xs = [105.0, 225.0];
+    let mut runs = prose(80.0, 3);
+    runs.push(run("O cenário e a tabela base foram comparados com o ano anterior aqui", 72.0, 120.0, 10.0));
+    runs.extend(cells(&[&["Faixa", "Valor"]], &xs, 200.0, 12.0));
+    runs.extend(cells(&[&["Novo cenário-", "12"], &["base com desen-", ""], &["volvimento", ""]], &xs, 217.0, 12.0));
+    runs.extend(cells(&[&["Outro", "15"]], &xs, 258.0, 12.0));
+    let rules = grid(&[100.0, 220.0, 300.0], &[189.0, 205.0, 246.0, 263.0]);
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[["Faixa", "Valor"], ["Novo cenário-base com desenvolvimento", "12"], ["Outro", "15"]]]
+    );
+}
+
+#[test]
+fn bold_goes_across_the_point_of_a_number() {
+    let mut runs = cells(&[&["Model", "Accuracy"], &["A", "76.14"], &["B", ""]], &[100.0, 200.0], 200.0, 14.0);
+    let bold = |text: &str, x: f32| TextRun { bold: true, ..run(text, x, 228.0, 10.0) };
+    runs.push(bold("88", 200.0));
+    runs.push(TextRun { font: "CMMI10".into(), ..run(".", 210.0, 228.0, 10.0) });
+    runs.push(bold("55", 215.0));
+    let rules = [188.0, 204.0, 233.0].map(|y| hline(95.0, 260.0, y)).to_vec();
+    let found = blocks(&page(runs, rules));
+    let table = found.iter().find_map(|b| match b {
+        Block::Table { rows, .. } => Some(rows),
+        _ => None,
+    });
+    let cell = &table.expect("table")[1][1];
+    assert_eq!((cell.len(), cell[0].text.as_str(), cell[0].bold), (1, "88.55", true));
+}
+
+#[test]
+fn a_long_full_grid_takes_linear_time() {
+    let rows = 1500;
+    let xs = [100.0, 200.0, 300.0];
+    let mut runs = Vec::new();
+    let mut ys = vec![10.0];
+    for r in 0..rows {
+        let y = 20.0 + r as f32 * 12.0;
+        runs.extend(xs.iter().map(|x| run(&format!("{r}"), x + 5.0, y, 8.0)));
+        ys.push(y + 4.0);
+    }
+    let mut raw = page(runs, grid(&[100.0, 200.0, 300.0, 400.0], &ys));
+    raw.pages[0].height = rows as f32 * 12.0 + 60.0;
+    let start = std::time::Instant::now();
+    assert_eq!(tables(&raw)[0].len(), rows);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}

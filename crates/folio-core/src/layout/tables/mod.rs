@@ -19,6 +19,7 @@
 mod grid;
 mod regions;
 mod unruled;
+mod vocabulary;
 mod words;
 
 use crate::model::{Block, Lang, Page, Rect, TextRun};
@@ -26,7 +27,9 @@ use crate::model::{Block, Lang, Page, Rect, TextRun};
 use super::columns::{layout_page, PageLayout};
 use grid::Grid;
 pub(crate) use regions::starts_table_caption;
-use words::{build_lines, split_words, Word};
+use regions::PageWords;
+pub use vocabulary::Vocabulary;
+use words::{build_lines, join_stacked, split_words, Word};
 
 /// Pages with more words than this are not worth the time (nor real tables).
 const MAX_WORDS: usize = 20_000;
@@ -46,30 +49,34 @@ pub fn extract_ruled(
     runs: Vec<TextRun>,
     figures: &[Rect],
     lang: Lang,
+    vocabulary: &Vocabulary,
 ) -> (Vec<FoundTable>, Vec<TextRun>) {
     let rules = regions::usable_rules(&page.rules, figures);
     if rules.horizontal.is_empty() || runs.is_empty() {
         return (Vec::new(), runs);
     }
-    let words = split_words(&runs);
+    let mut words = split_words(&runs);
+    let part_of = join_stacked(&mut words);
     if words.is_empty() || words.len() > MAX_WORDS {
         return (Vec::new(), runs);
     }
 
+    let page_words = PageWords::new(&words);
+    let rules = regions::without_underlines(rules, &page_words);
     let mut used = vec![false; words.len()];
     let mut tables = Vec::new();
-    for region in regions::find(&words, &rules) {
-        let members: Vec<usize> = (0..words.len())
-            .filter(|&w| !used[w] && regions::contains(&region.bbox, &words[w]))
-            .collect();
+    for region in regions::find(&page_words, &rules) {
+        let mut members = page_words.inside(&region.bbox);
+        members.retain(|&w| !used[w]);
+        members.sort_unstable();
         if members.is_empty() {
             continue;
         }
         let vertical = rules.vertical_in(&region.bbox);
         let readable: Vec<usize> =
-            members.iter().copied().filter(|&w| !is_drawing(&words[w].run.text)).collect();
+            members.iter().copied().filter(|&w| part_of[w].is_none() && !is_drawing(&words[w].run.text)).collect();
         let lines = build_lines(&words, &readable, &vertical);
-        let grid = Grid::new(&words, region.bbox, lines, rules.horizontal_in(&region.bbox), vertical);
+        let mut grid = Grid::new(&words, region.bbox, lines, rules.horizontal_in(&region.bbox), vertical);
         if !grid.is_convincing() || (region.weak && !is_data(&grid)) {
             continue;
         }
@@ -78,10 +85,15 @@ pub fn extract_ruled(
         }
         let bbox = members.iter().fold(region.bbox, |b, &w| b.union(&words[w].run.bbox));
         let cells = grid.cells();
-        tables.push(FoundTable { page: page.number, bbox, block: grid.into_block(cells, lang) });
+        tables.push(FoundTable { page: page.number, bbox, block: grid.into_block(cells, lang, vocabulary) });
     }
     if tables.is_empty() {
         return (tables, runs);
+    }
+    for w in 0..words.len() {
+        if let Some(whole) = part_of[w] {
+            used[w] = used[whole];
+        }
     }
     let rest = remaining_runs(runs, &words, &used);
     (tables, rest)
@@ -95,10 +107,11 @@ pub fn layout_without_unruled(
     page: &Page,
     runs: Vec<TextRun>,
     lang: Lang,
+    vocabulary: &Vocabulary,
 ) -> (Vec<FoundTable>, PageLayout) {
     let layout = |runs: &[TextRun]| layout_page(page.number, page.width, page.height, runs);
     let everything = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
-    let (mut tables, runs) = extract_unruled(page.number, runs, &[everything], lang);
+    let (mut tables, runs) = extract_unruled(page.number, runs, &[everything], lang, vocabulary);
 
     let first = layout(&runs);
     if first.gutters.is_empty() {
@@ -109,7 +122,7 @@ pub fn layout_without_unruled(
         .iter()
         .map(|s| Rect::new(s.bounds.x0, s.y0, s.bounds.x1, s.y1))
         .collect();
-    let (more, rest) = extract_unruled(page.number, runs, &columns, lang);
+    let (more, rest) = extract_unruled(page.number, runs, &columns, lang, vocabulary);
     if more.is_empty() {
         return (tables, first);
     }
@@ -122,8 +135,10 @@ fn extract_unruled(
     runs: Vec<TextRun>,
     areas: &[Rect],
     lang: Lang,
+    vocabulary: &Vocabulary,
 ) -> (Vec<FoundTable>, Vec<TextRun>) {
-    let words = split_words(&runs);
+    let mut words = split_words(&runs);
+    let part_of = join_stacked(&mut words);
     if words.is_empty() || words.len() > MAX_WORDS {
         return (Vec::new(), runs);
     }
@@ -131,19 +146,24 @@ fn extract_unruled(
     let mut tables = Vec::new();
     for area in areas {
         let members: Vec<usize> = (0..words.len())
-            .filter(|&w| !used[w] && regions::contains(area, &words[w]))
+            .filter(|&w| !used[w] && part_of[w].is_none() && regions::contains(area, &words[w]))
             .collect();
         for (bbox, lines) in unruled::find(&words, build_lines(&words, &members, &[])) {
             for &w in lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.words) {
                 used[w] = true;
             }
-            let grid = Grid::new(&words, bbox, lines, Vec::new(), Vec::new());
+            let mut grid = Grid::new(&words, bbox, lines, Vec::new(), Vec::new());
             let cells = grid.cells();
-            tables.push(FoundTable { page, bbox, block: grid.into_block(cells, lang) });
+            tables.push(FoundTable { page, bbox, block: grid.into_block(cells, lang, vocabulary) });
         }
     }
     if tables.is_empty() {
         return (tables, runs);
+    }
+    for w in 0..words.len() {
+        if let Some(whole) = part_of[w] {
+            used[w] = used[whole];
+        }
     }
     let rest = remaining_runs(runs, &words, &used);
     (tables, rest)

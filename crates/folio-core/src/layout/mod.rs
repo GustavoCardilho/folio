@@ -58,12 +58,13 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
 
     // 2. Take ruled tables out of the text, before anything can mistake their
     //    rows for running headers, columns or headings.
+    let vocabulary = tables::Vocabulary::new(raw.pages.iter().flat_map(|p| &p.runs));
     let mut found_tables: Vec<tables::FoundTable> = Vec::new();
     let mut runs_no_tables = Vec::with_capacity(runs_no_figs.len());
     for (page, runs) in raw.pages.iter().zip(runs_no_figs) {
         let boxes: Vec<_> =
             figures.iter().filter(|f| f.page == page.number).map(|f| f.bbox).collect();
-        let (found, rest) = tables::extract_ruled(page, runs, &boxes, doc_lang);
+        let (found, rest) = tables::extract_ruled(page, runs, &boxes, doc_lang, &vocabulary);
         found_tables.extend(found);
         runs_no_tables.push(rest);
     }
@@ -77,7 +78,7 @@ pub fn analyze(raw: &RawDocument, figures: &[Figure], opts: &LayoutOptions) -> D
     //    Tables without rules leave the page here.
     let mut page_layouts: Vec<columns::PageLayout> = Vec::with_capacity(raw.pages.len());
     for (page, runs) in raw.pages.iter().zip(cleaned_runs) {
-        let (found, layout) = tables::layout_without_unruled(page, runs, doc_lang);
+        let (found, layout) = tables::layout_without_unruled(page, runs, doc_lang, &vocabulary);
         found_tables.extend(found);
         page_layouts.push(layout);
     }

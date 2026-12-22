@@ -4,7 +4,8 @@ use crate::model::{Align, Block, Lang, Rect, Span};
 
 use super::super::blocks::merge_lines_to_spans;
 use super::super::lines::{normalize_spans, push_merged_span, Line};
-use super::words::{is_number, rule_between, Segment, TableLine, Word};
+use super::vocabulary::Vocabulary;
+use super::words::{is_number, is_phrase, rule_between, Segment, TableLine, Word};
 
 /// Slack when comparing a rule with the table's width (points).
 const RULE_SLACK: f32 = 4.0;
@@ -48,6 +49,27 @@ pub struct Grid<'a> {
     pub horizontal: Vec<Rect>,
     pub vertical: Vec<Rect>,
     columns: Vec<Column>,
+    /// Heights of the rules across the whole table, top to bottom.
+    full: Vec<f32>,
+}
+
+impl Cells {
+    fn remove_column(&mut self, c: usize) {
+        self.header.remove(c);
+        for row in &mut self.rows {
+            row.remove(c);
+        }
+    }
+}
+
+/// What the rules across the table separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowStyle {
+    /// Every row.
+    Ruled,
+    /// Groups of rows.
+    Grouped,
+    Unknown,
 }
 
 /// The finished grid before it is turned into a block.
@@ -64,10 +86,13 @@ impl<'a> Grid<'a> {
         horizontal: Vec<Rect>,
         vertical: Vec<Rect>,
     ) -> Self {
-        let columns = find_columns(&lines);
         let mut grid =
-            Self { words, bbox, lines, horizontal, vertical, columns };
-        if let Some(framed) = grid.framed_columns() {
+            Self { words, bbox, lines, horizontal, vertical, columns: Vec::new(), full: Vec::new() };
+        grid.full = grid.full_rules();
+        let bands = grid.bands();
+        let header = if bands.len() > 1 { bands[0].len() } else { 0 };
+        grid.columns = find_columns(&grid.lines, header);
+        if let Some(framed) = grid.framed_columns(header) {
             grid.columns = framed;
         }
         split_joined_cells(&mut grid.lines, &grid.columns, words);
@@ -78,21 +103,26 @@ impl<'a> Grid<'a> {
     ///
     /// Each part is studied on its own. Spaces inside it only are gutters if the
     /// header has labels on both sides: a framed cell can hold several numbers.
-    fn framed_columns(&self) -> Option<Vec<Column>> {
-        let mut xs: Vec<(f32, f32)> =
-            self.vertical.iter().map(|r| ((r.x0 + r.x1) * 0.5, r.height())).collect();
-        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut frames: Vec<(f32, f32)> = Vec::new();
-        for (x, height) in xs {
-            match frames.last_mut() {
-                Some((last, total)) if x - *last <= 2.0 => *total += height,
-                _ => frames.push((x, height)),
+    fn framed_columns(&self, header_lines: usize) -> Option<Vec<Column>> {
+        let mut sorted: Vec<&Rect> = self.vertical.iter().collect();
+        sorted.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut lines: Vec<(f32, Vec<&Rect>)> = Vec::new();
+        for r in sorted {
+            let x = (r.x0 + r.x1) * 0.5;
+            match lines.last_mut() {
+                Some((last, pieces)) if x - *last <= 2.0 => pieces.push(r),
+                _ => lines.push((x, vec![r])),
             }
         }
         let bbox = self.bbox;
-        frames.retain(|(x, height)| {
-            *height >= bbox.height() * 0.6 && *x > bbox.x0 + 3.0 && *x < bbox.x1 - 3.0
-        });
+        let frames: Vec<f32> = lines
+            .into_iter()
+            .filter(|(x, pieces)| {
+                let covered = covered_height(pieces.iter().copied(), bbox.y0, bbox.y1);
+                covered >= bbox.height() * 0.6 && *x > bbox.x0 + 3.0 && *x < bbox.x1 - 3.0
+            })
+            .map(|(x, _)| x)
+            .collect();
         if frames.len() < 2 {
             return None;
         }
@@ -101,8 +131,8 @@ impl<'a> Grid<'a> {
         let header: Vec<usize> = self.bands().into_iter().take(2).flatten().take(4).collect();
         let mut columns = Vec::new();
         for f in 0..=frames.len() {
-            let x0 = if f == 0 { bbox.x0 - 5.0 } else { frames[f - 1].0 };
-            let x1 = frames.get(f).map_or(bbox.x1 + 5.0, |(x, _)| *x);
+            let x0 = if f == 0 { bbox.x0 - 5.0 } else { frames[f - 1] };
+            let x1 = frames.get(f).map_or(bbox.x1 + 5.0, |x| *x);
             let part: Vec<TableLine> = self
                 .lines
                 .iter()
@@ -114,7 +144,7 @@ impl<'a> Grid<'a> {
                 .collect();
             let labels = header.iter().map(|&l| part[l].segments.len()).max().unwrap_or(0);
             if labels >= 2 {
-                columns.extend(find_columns(&part));
+                columns.extend(find_columns(&part, header_lines));
                 continue;
             }
             let segments = part.iter().flat_map(|l| &l.segments);
@@ -133,6 +163,10 @@ impl<'a> Grid<'a> {
         if self.columns.len() < 2 || self.lines.len() < 2 {
             return false;
         }
+        // Two lines without a rule between them are no table yet.
+        if self.lines.len() == 2 && self.bands().len() < 2 {
+            return false;
+        }
         let split_lines = self.lines.iter().filter(|l| l.segments.len() >= 2).count();
         if split_lines < 2 || split_lines * 3 < self.lines.len() {
             return false;
@@ -145,7 +179,7 @@ impl<'a> Grid<'a> {
             members.filter(|w| keep(&self.words[**w])).map(chars).sum::<usize>()
         };
         let total = count(&|_| true).max(1);
-        let framed = !ruled_columns && self.full_rules().len() <= 2;
+        let framed = !ruled_columns && self.full.len() <= 2;
         let monospace = count(&|w| w.run.monospace);
         if (!ruled_columns && monospace * 5 >= total * 4) || (framed && monospace * 2 >= total) {
             return false;
@@ -159,8 +193,7 @@ impl<'a> Grid<'a> {
         if self.lines.iter().filter(crossing).count() * 4 > self.lines.len() {
             return false;
         }
-        // Text set sideways has no lines to speak of.
-        if count(&|w| w.run.bbox.height() > w.run.size * 2.0) * 4 >= total {
+        if self.is_sideways() || self.is_form() || self.is_list() {
             return false;
         }
 
@@ -178,7 +211,68 @@ impl<'a> Grid<'a> {
                 prose_columns += 1;
             }
         }
-        prose_columns < 2 || (ruled_columns && self.full_rules().len() >= 3)
+        prose_columns < 2 || (ruled_columns && self.full.len() >= 3)
+    }
+
+    /// Text set sideways has no lines. Labels of groups of rows, in the first
+    /// columns, are fine; a page or a table printed sideways is not.
+    fn is_sideways(&self) -> bool {
+        let chars = |keep: &dyn Fn(&Word, usize) -> bool| {
+            let segments = self.lines.iter().flat_map(|l| &l.segments);
+            segments
+                .flat_map(|s| s.words.iter().map(move |&w| (s, w)))
+                .map(|(s, w)| (&self.words[w], overlapped(&self.columns, s).first().copied().unwrap_or(0)))
+                .filter(|(word, column)| keep(word, *column))
+                .map(|(word, _)| word.run.text.chars().count())
+                .sum::<usize>()
+        };
+        let tall = |w: &Word| w.run.bbox.height() > w.run.size * 2.0;
+        let all = chars(&|_, _| true);
+        chars(&|w, _| tall(w)) * 4 >= all || chars(&|w, c| tall(w) && c > 1) > 0
+    }
+
+    /// A form to fill in: blanks to write on, or mostly empty boxes with a few
+    /// instructions.
+    fn is_form(&self) -> bool {
+        let segments = || self.lines.iter().flat_map(|l| &l.segments);
+        let blank = |s: &&Segment| {
+            let text = s.text(self.words);
+            text.contains("____") || text.contains("[ ]") || text.contains(['☐', '□', '❏', '❑'])
+        };
+        let blanks = segments().filter(blank).count();
+        if blanks >= 2 && blanks * 4 >= segments().count() {
+            return true;
+        }
+        let cells: usize = self.lines.iter().map(|l| self.place(l).len()).sum();
+        let sentences = segments().filter(|s| is_phrase(&s.text(self.words))).count();
+        let sparse = cells * 10 < self.lines.len() * self.columns.len() * 3;
+        self.columns.len() >= 4 && sparse && sentences * 5 >= self.lines.len()
+    }
+
+    /// Numbered items (references, steps of an algorithm) whose numbers look
+    /// like a column of their own.
+    fn is_list(&self) -> bool {
+        let mut numbered = 0;
+        let mut started = 0;
+        for line in &self.lines {
+            // Where a line has a single text there is no number apart from it.
+            let [first, _, ..] = &line.segments[..] else { continue };
+            if overlapped(&self.columns, first).first() == Some(&0) {
+                started += 1;
+                numbered += usize::from(is_item_number(&first.text(self.words)));
+            }
+        }
+        // A column of ranks (`1.`, `2.`) has a label, or values beside it.
+        let labelled = self.lines.first().is_some_and(|l| {
+            l.segments.len() >= 2 && !is_item_number(&l.segments[0].text(self.words))
+        });
+        let has_values =
+            self.numeric_share() >= 0.3 || (self.columns.len() >= 3 && self.is_regular());
+        numbered >= 3
+            && numbered * 10 >= started * 8
+            && !labelled
+            && !has_values
+            && !self.columns_are_ruled(self.bbox.y0, self.bbox.y1)
     }
 
     pub fn column_count(&self) -> usize {
@@ -246,26 +340,20 @@ impl<'a> Grid<'a> {
     /// Whether vertical rules between `y0` and `y1` separate every two columns.
     fn columns_are_ruled(&self, y0: f32, y1: f32) -> bool {
         self.columns.windows(2).all(|pair| {
-            let covered: f32 = self
-                .vertical
-                .iter()
-                .filter(|r| {
-                    let x = (r.x0 + r.x1) * 0.5;
-                    x >= pair[0].x1 - 2.0 && x <= pair[1].x0 + 2.0
-                })
-                .map(|r| (r.y1.min(y1) - r.y0.max(y0)).max(0.0))
-                .sum();
-            covered >= (y1 - y0) * 0.6
+            let between = self.vertical.iter().filter(|r| {
+                let x = (r.x0 + r.x1) * 0.5;
+                x >= pair[0].x1 - 2.0 && x <= pair[1].x0 + 2.0
+            });
+            covered_height(between, y0, y1) >= (y1 - y0) * 0.6
         })
     }
 
     /// Line indices between consecutive full-width rules.
     fn bands(&self) -> Vec<Vec<usize>> {
-        let rules = self.full_rules();
         let mut bands: Vec<Vec<usize>> = Vec::new();
         let mut current = usize::MAX;
         for (i, line) in self.lines.iter().enumerate() {
-            let band = rules.iter().filter(|y| **y < line.y).count();
+            let band = self.full.partition_point(|y| *y < line.y);
             if band != current || bands.is_empty() {
                 bands.push(Vec::new());
                 current = band;
@@ -289,7 +377,7 @@ impl<'a> Grid<'a> {
                     _ => {
                         // In a gutter: over the two columns around it.
                         let right = self.columns.iter().take_while(|c| c.x1 <= segment.center()).count();
-                        let max = self.columns.len() - 1;
+                        let max = self.columns.len().saturating_sub(1);
                         (right.saturating_sub(1).min(max), right.min(max))
                     }
                 };
@@ -324,9 +412,27 @@ impl<'a> Grid<'a> {
         (first, last, x0, x1)
     }
 
+    /// The columns of a cell that vertical rules show to be merged: they stop
+    /// at it, but separate its columns somewhere else.
+    fn merged_span(&self, all: &[Placed], i: usize, y: f32) -> Option<(usize, usize)> {
+        let (first, last, _, _) = self.section(&all[i], y);
+        let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
+        let separated = |c: usize| {
+            let (a, b) = (self.columns[c].x1, self.columns[c + 1].x0);
+            self.vertical.iter().any(|r| {
+                let x = (r.x0 + r.x1) * 0.5;
+                x >= a - 1.0 && x <= b + 1.0 && r.height() >= self.lines[0].size
+            })
+        };
+        (alone && last > first && (first..last).all(separated)).then_some((first, last))
+    }
+
     /// The column a body cell belongs to: the first of those it spans.
     fn body_column(&self, line: &TableLine, all: &[Placed], i: usize) -> usize {
         let placed = &all[i];
+        if let Some((first, _)) = self.merged_span(all, i, line.y) {
+            return first;
+        }
         let (first, last, x0, x1) = self.section(placed, line.y);
         let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
         if alone && last > first {
@@ -348,25 +454,73 @@ impl<'a> Grid<'a> {
 
     // --- Rows --------------------------------------------------------------
 
-    pub fn cells(&self) -> Cells {
+    pub fn cells(&mut self) -> Cells {
         let bands = self.bands();
         let (header_lines, body) = self.split_header(&bands);
         let header = self.header_row(&header_lines);
-        let rows = body.iter().flat_map(|band| self.band_rows(band)).collect();
-        Cells { header, rows }
+        let style = if self.bands_hold_rows(&bands) {
+            RowStyle::Grouped
+        } else if bands.len() >= 4 || body.iter().any(|band| !self.cuts(band).is_empty()) {
+            RowStyle::Ruled
+        } else {
+            RowStyle::Unknown
+        };
+        let rows = body.iter().flat_map(|band| self.band_rows(band, style)).collect();
+        let mut cells = Cells { header, rows };
+        // A label at the left of its column and numbers at the right may have
+        // nothing in common: one column has only the label, the next the rest.
+        let mut c = 0;
+        while c + 1 < self.columns.len() {
+            let filled = |c: usize| cells.rows.iter().any(|row| !row[c].is_empty());
+            let label = |c: usize| !cells.header[c].is_empty();
+            let halves = label(c) != label(c + 1)
+                && filled(c) != filled(c + 1)
+                && label(c) != filled(c);
+            let gap = (self.columns[c].x1, self.columns[c + 1].x0);
+            let ruled = self.vertical.iter().any(|r| {
+                let x = (r.x0 + r.x1) * 0.5;
+                gap.0 - 1.0 <= x && x <= gap.1 + 1.0
+            });
+            if halves && !ruled {
+                let label = cells.header[c + 1].clone();
+                cells.header[c].extend(label);
+                for row in &mut cells.rows {
+                    let value = row[c + 1].clone();
+                    row[c].extend(value);
+                }
+                self.columns[c].x1 = self.columns[c + 1].x1;
+                cells.remove_column(c + 1);
+                self.columns.remove(c + 1);
+            }
+            c += 1;
+        }
+        // A column with nothing of its own is part of the one a label spans.
+        for c in (1..self.columns.len()).rev() {
+            let empty = cells.rows.iter().all(|row| row[c].is_empty());
+            let shared = cells.header[c].iter().any(|words| cells.header[c - 1].contains(words));
+            if empty && shared {
+                let own = std::mem::take(&mut cells.header[c]);
+                for words in own {
+                    if !cells.header[c - 1].contains(&words) {
+                        cells.header[c - 1].push(words);
+                    }
+                }
+                cells.remove_column(c);
+                self.columns.remove(c);
+            }
+        }
+        cells
     }
 
     fn split_header(&self, bands: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
         let Some(first) = bands.first() else { return (Vec::new(), Vec::new()) };
-        let numeric_rows = first
-            .iter()
-            .filter(|&&l| {
-                let segments = &self.lines[l].segments;
-                let numbers =
-                    segments.iter().filter(|s| is_number(&s.text(self.words).replace(' ', ""))).count();
-                segments.len() * 2 > self.columns.len() && numbers * 2 >= segments.len()
-            })
-            .count();
+        let is_data = |l: usize| {
+            let segments = &self.lines[l].segments;
+            let numbers =
+                segments.iter().filter(|s| is_number(&s.text(self.words).replace(' ', ""))).count();
+            segments.len() * 2 > self.columns.len() && numbers * 2 >= segments.len()
+        };
+        let numeric_rows = first.iter().filter(|&&l| is_data(l)).count();
         if bands.len() < 2 || numeric_rows >= 4 {
             // No rule under the header: it is the first line, or first row
             // when its cells wrap.
@@ -382,9 +536,18 @@ impl<'a> Grid<'a> {
             return (first[..end].to_vec(), body);
         }
 
+        // The labels of the columns under a wide one may be below a rule. Take
+        // the next bands only if they do complete the header.
         let mut header = first.clone();
         let mut next = 1;
-        while next + 1 < bands.len() && bands[next].len() <= 2 && self.has_open_span(&header) {
+        while self.has_open_span(&header) {
+            let short = next <= 2
+                && next + 1 < bands.len()
+                && bands[next].len() <= 2
+                && !bands[next].iter().all(|&l| is_data(l));
+            if !short {
+                return (first.clone(), bands[1..].to_vec());
+            }
             header.extend(&bands[next]);
             next += 1;
         }
@@ -431,7 +594,7 @@ impl<'a> Grid<'a> {
             (0..placed.len()).any(|p| {
                 let own = (placed[p].first, placed[p].last);
                 let (first, last) = self.ruled_span(line, &placed, p).unwrap_or(own);
-                last > first && !(first..=last).any(labelled)
+                last > first && (first..=last).filter(|&c| labelled(c)).count() < 2
             })
         })
     }
@@ -450,7 +613,10 @@ impl<'a> Grid<'a> {
             for p in 0..placed.len() {
                 let (first, last) = self.header_span(line, &placed, p, &below, &labelled);
                 let targets: Vec<usize> = (first..=last).filter(|&c| labelled(c)).collect();
-                if first == last || targets.is_empty() {
+                // A sentence is not a label: it is written once.
+                let text = placed[p].segment.text(self.words);
+                let sentence = is_phrase(&text) && text.split_whitespace().count() >= 12;
+                if first == last || targets.is_empty() || sentence {
                     row[first].push(placed[p].segment.words.clone());
                 } else {
                     for c in targets {
@@ -474,6 +640,13 @@ impl<'a> Grid<'a> {
         let center = p.segment.center();
 
         if let Some(span) = self.ruled_span(line, placed, i) {
+            return span;
+        }
+        if let Some(span) = self.merged_span(placed, i, line.y) {
+            return span;
+        }
+
+        if let Some(span) = self.repeated_span(placed, i, below) {
             return span;
         }
 
@@ -530,6 +703,43 @@ impl<'a> Grid<'a> {
         best
     }
 
+    /// The group of columns under a header cell when the labels below repeat, as
+    /// in `P R F1 P R F1`: each repetition is a group, wherever the cell is over it.
+    fn repeated_span(&self, placed: &[Placed], i: usize, below: &[Vec<Placed>]) -> Option<(usize, usize)> {
+        let labels: Vec<(usize, String)> = below
+            .first()?
+            .iter()
+            .filter(|p| p.first == p.last)
+            .map(|p| (p.first, p.segment.text(self.words)))
+            .collect();
+        for period in 2..=labels.len() / 2 {
+            for start in 0..=labels.len() - 2 * period {
+                let same = |k: usize| labels[k].1 == labels[k - period].1;
+                let repeated = (start + period..labels.len()).take_while(|&k| same(k)).count();
+                let groups = 1 + repeated / period;
+                let distinct = (start + 1..start + period).all(|k| labels[k].1 != labels[start].1);
+                if groups < 2 || !distinct {
+                    continue;
+                }
+                let bounds = |g: usize| {
+                    let first = start + g * period;
+                    (labels[first].0, labels[first + period - 1].0)
+                };
+                let over = |p: &Placed, (first, last): (usize, usize)| {
+                    let x = p.segment.center();
+                    self.columns[first].x0 <= x && x <= self.columns[last].x1
+                };
+                // Exactly one label over each group, or it is something else.
+                let one_each = (0..groups)
+                    .all(|g| placed.iter().filter(|p| over(p, bounds(g))).count() == 1);
+                if one_each {
+                    return (0..groups).map(bounds).find(|&b| over(&placed[i], b));
+                }
+            }
+        }
+        None
+    }
+
     /// The columns under a header cell with a rule of its own drawn below it.
     fn ruled_span(&self, line: &TableLine, placed: &[Placed], i: usize) -> Option<(usize, usize)> {
         let center = placed[i].segment.center();
@@ -551,19 +761,24 @@ impl<'a> Grid<'a> {
         Some((*covered.first()?, *covered.last()?))
     }
 
-    /// Rows of the lines between two full-width rules.
-    fn band_rows(&self, band: &[usize]) -> Vec<Row> {
+    /// Rules under some columns only, between the lines of `band`: the other
+    /// columns span several rows.
+    fn cuts(&self, band: &[usize]) -> Vec<&Rect> {
         let (Some(&top), Some(&bottom)) = (band.first(), band.last()) else { return Vec::new() };
         let (y0, y1) = (self.lines[top].y, self.lines[bottom].y);
-
-        // Rules under some columns only: the others span several rows.
         let mut cuts: Vec<&Rect> = self
             .horizontal
             .iter()
             .filter(|r| !self.is_full(r) && r.y0 > y0 && r.y1 < y1)
-            .filter(|r| self.columns.iter().filter(|c| covers(r, c)).count() >= 1)
+            .filter(|r| self.columns.iter().any(|c| covers(r, c)))
             .collect();
         cuts.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        cuts
+    }
+
+    /// Rows of the lines between two full-width rules.
+    fn band_rows(&self, band: &[usize], style: RowStyle) -> Vec<Row> {
+        let cuts = self.cuts(band);
         let mut parts: Vec<Vec<PlacedLine>> = vec![Vec::new(); cuts.len() + 1];
         for &l in band {
             let line = &self.lines[l];
@@ -581,10 +796,10 @@ impl<'a> Grid<'a> {
                 }
             }
         }
-        parts.iter().flat_map(|part| self.part_rows(part)).collect()
+        parts.iter().flat_map(|part| self.part_rows(part, style)).collect()
     }
 
-    fn part_rows(&self, lines: &[PlacedLine]) -> Vec<Row> {
+    fn part_rows(&self, lines: &[PlacedLine], style: RowStyle) -> Vec<Row> {
         if lines.is_empty() {
             return Vec::new();
         }
@@ -597,12 +812,24 @@ impl<'a> Grid<'a> {
         let labels = lines.iter().filter(|(_, cells)| cells.iter().any(|(c, _)| *c == 0)).count();
         let has = |line: &PlacedLine, c: usize| line.1.iter().any(|(column, _)| *column == c);
         let covers_all = |line: &PlacedLine| (0..self.columns.len()).all(|c| has(line, c));
-        let complete =
-            lines.iter().filter(|line| (1..self.columns.len()).all(|c| has(line, c)));
+        // With two columns every line would be complete, so ask for a number: the
+        // lines of a text in a frame are items or paragraphs of one cell.
+        let is_value = |line: &PlacedLine| {
+            self.columns.len() > 2
+                || line.1.iter().any(|(c, s)| *c == 1 && is_number(&s.text(self.words)))
+        };
+        let complete = lines
+            .iter()
+            .filter(|line| (1..self.columns.len()).all(|c| has(line, c)) && is_value(line));
+        let complete = complete.count();
+        // The label may have several short lines (`m = 4`, `n = 8`).
+        let one_label = labels <= 1
+            || self.column_wraps(lines, 0)
+            || (style == RowStyle::Ruled && complete <= 1);
         let whole = self.columns_are_ruled(y0 - 2.0, y1 + 2.0)
-            && (complete.count() <= 1 || self.columns_wrap(lines))
-            && !(self.bands_hold_rows() && covers_all(&lines[0]))
-            && (labels <= 1 || self.column_wraps(lines, 0));
+            && (complete <= 1 || self.columns_wrap(lines))
+            && !(style == RowStyle::Grouped && covers_all(&lines[0]))
+            && one_label;
         if whole {
             let mut inside: Vec<Vec<&Segment>> = vec![Vec::new(); self.columns.len()];
             for (column, segment) in lines.iter().flat_map(|(_, cells)| cells) {
@@ -669,8 +896,8 @@ impl<'a> Grid<'a> {
 
     /// Whether some band has several full rows, so that rules only separate
     /// groups of rows, even though every column has a frame.
-    fn bands_hold_rows(&self) -> bool {
-        self.bands().iter().skip(1).any(|band| {
+    fn bands_hold_rows(&self, bands: &[Vec<usize>]) -> bool {
+        bands.iter().skip(1).any(|band| {
             let full: Vec<Vec<Placed>> = band
                 .iter()
                 .map(|&l| self.place(&self.lines[l]))
@@ -740,7 +967,7 @@ impl<'a> Grid<'a> {
 
     // --- Output ------------------------------------------------------------
 
-    fn cell_spans(&self, cell: &Cell, lang: Lang) -> Vec<Span> {
+    fn cell_spans(&self, cell: &Cell, lang: Lang, vocabulary: &Vocabulary) -> Vec<Span> {
         let lines: Vec<Line> = cell
             .iter()
             .filter_map(|words| {
@@ -762,15 +989,40 @@ impl<'a> Grid<'a> {
                         }
                     }
                 }
-                Line::from_runs(0, runs.into_iter().map(|(_, run)| run).collect())
+                let mut runs: Vec<_> = runs.into_iter().map(|(_, run)| run).collect();
+                // The point of a bold number is often set in a math font that
+                // has no bold: `88.55` is one bold number, not three pieces.
+                for i in 1..runs.len().saturating_sub(1) {
+                    let symbol = !runs[i].text.chars().any(char::is_alphanumeric);
+                    runs[i].bold |= symbol && runs[i - 1].bold && runs[i + 1].bold;
+                }
+                Line::from_runs(0, runs)
             })
             .collect();
-        merge_lines_to_spans(&lines, lang)
+        // Join the lines, but where the hyphen at the end of one is known to
+        // be part of the word nothing may touch it.
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for i in 1..=lines.len() {
+            let genuine = i < lines.len() && {
+                let first = lines[i - 1].text.trim_end().strip_suffix('-');
+                let first = first.and_then(|t| t.split_whitespace().last());
+                let second = lines[i].text.split_whitespace().next();
+                first.zip(second).is_some_and(|(a, b)| vocabulary.keeps_hyphen(a, b) == Some(true))
+            };
+            if genuine || i == lines.len() {
+                for span in merge_lines_to_spans(&lines[start..i], lang) {
+                    push_merged_span(&mut spans, span);
+                }
+                start = i;
+            }
+        }
+        normalize_spans(spans)
     }
 
-    pub fn into_block(self, cells: Cells, lang: Lang) -> Block {
+    pub fn into_block(self, cells: Cells, lang: Lang, vocabulary: &Vocabulary) -> Block {
         let mut header: Vec<Vec<Span>> =
-            cells.header.iter().map(|c| self.cell_spans(c, lang)).collect();
+            cells.header.iter().map(|c| self.cell_spans(c, lang, vocabulary)).collect();
         let visible = |s: &&Span| !s.text.trim().is_empty();
         // The header row is already emphasized by every reader.
         if header.iter().flatten().filter(visible).all(|s| s.bold) {
@@ -785,7 +1037,7 @@ impl<'a> Grid<'a> {
         let rows = cells
             .rows
             .iter()
-            .map(|row| row.iter().map(|c| self.cell_spans(c, lang)).collect())
+            .map(|row| row.iter().map(|c| self.cell_spans(c, lang, vocabulary)).collect())
             .collect();
         let aligns = (0..self.columns.len()).map(|c| self.alignment(c)).collect();
         Block::Table { header, rows, aligns }
@@ -845,15 +1097,33 @@ fn side_by_side(segments: Vec<&Segment>) -> Cell {
     cell
 }
 
-/// At least five words, most of them made of letters.
-fn is_phrase(text: &str) -> bool {
-    let words = text.split_whitespace().count();
-    let letters = |w: &&str| w.chars().filter(|c| c.is_alphabetic()).count() >= 2;
-    words >= 5 && text.split_whitespace().filter(letters).count() * 2 > words
+/// `1.`, `12:`, `(3)` or `[4]`, alone or in front of a text.
+fn is_item_number(text: &str) -> bool {
+    let Some(first) = text.split_whitespace().next() else { return false };
+    let bare = first.trim_start_matches(['(', '[']);
+    let digits = bare.trim_end_matches(['.', ':', ')', ']']);
+    digits.len() < bare.len() && digits.len() <= 3 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
+/// Whether `rule` is drawn for `column`: over its middle and most of its width.
 fn covers(rule: &Rect, column: &Column) -> bool {
-    rule.x0 - 2.0 <= column.center() && column.center() <= rule.x1 + 2.0
+    let shared = rule.x1.min(column.x1) - rule.x0.max(column.x0);
+    rule.x0 - 2.0 <= column.center()
+        && column.center() <= rule.x1 + 2.0
+        && shared >= column.width() * 0.5
+}
+
+/// Height between `y0` and `y1` covered by `rules`, counting overlaps once.
+fn covered_height<'r>(rules: impl Iterator<Item = &'r Rect>, y0: f32, y1: f32) -> f32 {
+    let mut pieces: Vec<(f32, f32)> =
+        rules.map(|r| (r.y0.max(y0), r.y1.min(y1))).filter(|(a, b)| a < b).collect();
+    pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut covered, mut reach) = (0.0, y0);
+    for (a, b) in pieces {
+        covered += (b - a.max(reach)).max(0.0);
+        reach = reach.max(b);
+    }
+    covered
 }
 
 fn overlapped(columns: &[Column], segment: &Segment) -> Vec<usize> {
@@ -866,9 +1136,18 @@ fn overlapped(columns: &[Column], segment: &Segment) -> Vec<usize> {
 
 /// Columns are learned from the lines with most cells, then widened by the
 /// others. A cell over two known columns spans them and teaches nothing.
-fn find_columns(lines: &[TableLine]) -> Vec<Column> {
+///
+/// The first `header` lines are above the first rule across the table.
+fn find_columns(lines: &[TableLine], header: usize) -> Vec<Column> {
     let mut order: Vec<usize> = (0..lines.len()).collect();
+    // Among equals the rows first: a label over two columns that is seen before
+    // them would pass for a wide cell of one of them.
     order.sort_by_key(|&i| std::cmp::Reverse(lines[i].segments.len()));
+    if let Some((_, rest)) = order.split_first_mut() {
+        // In the header, from the bottom up.
+        let place = |i: usize| if i < header { lines.len() - i } else { i };
+        rest.sort_by_key(|&i| (std::cmp::Reverse(lines[i].segments.len()), i < header, place(i)));
+    }
 
     let mut columns: Vec<Column> = Vec::new();
     let mut loose: Vec<(usize, Segment)> = Vec::new();
@@ -947,7 +1226,13 @@ fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word
         let mut segments = Vec::with_capacity(line.segments.len());
         for segment in std::mem::take(&mut line.segments) {
             match split_at_gutters(&segment, columns, words, line.size) {
-                Some(pieces) if pieces.iter().all(|(c, piece)| lines_up(piece, &known[*c])) => {
+                Some(pieces) if {
+                    // The space between words of one text is about 0.25 em.
+                    let strict =
+                        pieces.windows(2).any(|w| w[1].1.x0 - w[0].1.x1 <= line.size * 0.3);
+                    pieces.iter().all(|(c, piece)| lines_up(piece, &known[*c], strict))
+                } =>
+                {
                     segments.extend(pieces.into_iter().map(|(_, piece)| piece));
                 }
                 _ => segments.push(segment),
@@ -991,11 +1276,15 @@ fn split_at_gutters(
 
 /// Whether `piece` shares its left edge, right edge or middle with a good part
 /// of the cells of its column.
-fn lines_up(piece: &Segment, cells: &[(f32, f32)]) -> bool {
+///
+/// With `strict` most of the cells have to agree: a label over two columns
+/// ("Homem branco" over `n` and `%`) lines up with a few of them by chance.
+fn lines_up(piece: &Segment, cells: &[(f32, f32)], strict: bool) -> bool {
+    let tolerance = if strict { 1.0 } else { 2.0 };
     let agree = |edge: &dyn Fn(f32, f32) -> f32| {
         let own = edge(piece.x0, piece.x1);
-        cells.iter().filter(|(x0, x1)| (edge(*x0, *x1) - own).abs() <= 2.0).count()
+        cells.iter().filter(|(x0, x1)| (edge(*x0, *x1) - own).abs() <= tolerance).count()
     };
     let best = agree(&|a, _| a).max(agree(&|_, b| b)).max(agree(&|a, b| (a + b) * 0.5));
-    best > 0 && best * 4 >= cells.len()
+    best > 0 && if strict { best * 2 > cells.len() } else { best * 4 >= cells.len() }
 }
