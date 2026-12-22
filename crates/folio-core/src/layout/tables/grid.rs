@@ -660,6 +660,11 @@ impl<'a> Grid<'a> {
             return (first[..end].to_vec(), body);
         }
 
+        let has_data = bands[2..].iter().flatten().take(2).any(|&l| is_data(l));
+        if has_data && self.is_above_labels(first, &bands[1]) {
+            return ([&first[..], &bands[1][..]].concat(), bands[2..].to_vec());
+        }
+
         // The labels of the columns under a wide one may be below a rule. Take
         // the next bands only if they do complete the header.
         let mut header = first.clone();
@@ -676,6 +681,53 @@ impl<'a> Grid<'a> {
             next += 1;
         }
         (header, bands[next..].to_vec())
+    }
+
+    /// Whether `top` is a line of group names with a rule under all of it, and
+    /// `labels` are the names of the columns in those groups.
+    fn is_above_labels(&self, top: &[usize], labels: &[usize]) -> bool {
+        let [top] = top else { return false };
+        let placed: Vec<Placed> = labels.iter().flat_map(|&l| self.place(&self.lines[l])).collect();
+        labels.len() <= 5
+            && !placed.iter().any(|p| {
+                let text = p.segment.text(self.words).replace(' ', "");
+                is_number(&text) && !is_year(&text)
+            })
+            && (0..self.columns.len()).all(|c| placed.iter().any(|p| p.first == c && p.last == c))
+            && self.centered_groups(&self.lines[*top]).is_some()
+    }
+
+    /// The columns under each text of `line`, when each is centered over its
+    /// own and together they take all the columns.
+    fn centered_groups(&self, line: &TableLine) -> Option<Vec<(usize, usize)>> {
+        let count = self.columns.len();
+        if line.segments.is_empty() || line.segments.len() >= count {
+            return None;
+        }
+        // A cell goes from the middle of a gutter to the middle of the next.
+        let edge = |c: usize| match c {
+            0 => self.bbox.x0,
+            c if c == count => self.bbox.x1,
+            c => (self.columns[c - 1].x1 + self.columns[c].x0) * 0.5,
+        };
+        let mut groups = Vec::new();
+        let mut first = 0;
+        for (i, segment) in line.segments.iter().enumerate() {
+            let left = line.segments.len() - i - 1;
+            let off = |last: usize| {
+                let text = (self.columns[first].x0 + self.columns[last].x1) * 0.5;
+                let cell = (edge(first) + edge(last + 1)) * 0.5;
+                (text - segment.center()).abs().min((cell - segment.center()).abs())
+            };
+            let ends = if left == 0 { count - 1..count } else { first..count - left };
+            let last = ends.min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+            if off(last) > CENTER_TOLERANCE * 2.0 {
+                return None;
+            }
+            groups.push((first, last));
+            first = last + 1;
+        }
+        Some(groups)
     }
 
     /// Whether the cells are `1 2 3 4` or `2019 2020 2021`, the names of rounds
@@ -740,6 +792,12 @@ impl<'a> Grid<'a> {
     /// repeated in front of the label of each.
     fn header_row(&self, header: &[usize]) -> Row {
         let mut row: Row = vec![Vec::new(); self.columns.len()];
+        let groups = match header {
+            [top, labels @ ..] if self.full.iter().any(|y| self.lines[*top].y < *y && labels.iter().all(|&l| *y < self.lines[l].y)) => {
+                self.is_above_labels(&[*top], labels).then(|| self.centered_groups(&self.lines[*top])).flatten()
+            }
+            _ => None,
+        };
         for (i, &l) in header.iter().enumerate() {
             let line = &self.lines[l];
             let placed = self.place(line);
@@ -759,7 +817,10 @@ impl<'a> Grid<'a> {
                     }
                     continue;
                 }
-                let (first, last) = self.header_span(line, &placed, p, &below, &labelled);
+                let (first, last) = match &groups {
+                    Some(groups) if i == 0 => groups[p],
+                    _ => self.header_span(line, &placed, p, &below, &labelled),
+                };
                 // The next line of a wrapped title is as wide, and no label.
                 let own_label = |c: usize| {
                     let narrower = |o: &Placed| o.last - o.first < last - first;
@@ -1482,6 +1543,11 @@ fn push_line(cell: &mut Cell, words: &[usize], all: &[Word]) {
         Some(line) => line.extend(words),
         None => cell.push(words.to_vec()),
     }
+}
+
+/// `2024`, the name of a column more often than a value.
+fn is_year(text: &str) -> bool {
+    text.len() == 4 && text.parse::<u32>().is_ok_and(|year| (1900..2100).contains(&year))
 }
 
 /// `1.`, `1-`, `12:`, `(3)` or `[4]`, alone or in front of a text.

@@ -1170,3 +1170,38 @@ fn sections_leaders_and_signatures_of_forms_are_not_tables() {
     let dots: &[&[&str]] = &[&[".", ".", ".", "."], &[".", ".", ".", "."], &[".", ".", ".", "."]];
     assert!(found(dots, &[424.0, 436.0, 448.0, 460.0], &[418.0, 475.0]).is_empty());
 }
+
+/// A line of group names, a rule under all of it, and the names of the columns.
+fn stacked_header(groups: &[(&str, f32)]) -> RawDocument {
+    let mut runs: Vec<TextRun> = groups.iter().map(|(t, x)| centered(t, *x, 112.0)).collect();
+    for (label, x) in [("Risk", 100.0), ("Item", 180.0), ("2023", 260.0), ("2024", 340.0), ("Total", 420.0)] {
+        runs.push(centered(label, x, 132.0));
+    }
+    for (i, name) in ["Loss", "Trust", "Fear"].iter().enumerate() {
+        let y = 152.0 + 14.0 * i as f32;
+        runs.push(centered(name, 100.0, y));
+        for (c, x) in [180.0, 260.0, 340.0, 420.0].iter().enumerate() {
+            runs.push(centered(&format!("{}.{}", i + 4, c + 1), *x, y));
+        }
+    }
+    let rules = [100.0, 118.0, 138.0, 186.0].map(|y| hline(80.0, 440.0, y)).to_vec();
+    page(runs, rules)
+}
+
+#[test]
+fn group_names_above_a_full_rule_join_the_labels_below() {
+    let raw = stacked_header(&[("IMA", 140.0), ("Effect", 340.0)]);
+    let found = tables(&raw);
+    assert_eq!(found[0][0], ["IMA Risk", "IMA Item", "Effect 2023", "Effect 2024", "Effect Total"]);
+    assert_eq!(found[0].len(), 4);
+
+    let found = tables(&stacked_header(&[("Weeks 1 to 26", 260.0)]));
+    assert_eq!(found[0][0][0], "Weeks 1 to 26 Risk");
+    assert_eq!(found[0][0][4], "Weeks 1 to 26 Total");
+}
+
+#[test]
+fn names_off_the_center_of_the_columns_are_not_groups() {
+    let found = tables(&stacked_header(&[("IMA", 100.0), ("Effect", 260.0)]));
+    assert_ne!(found[0][0][0], "IMA Risk");
+}
