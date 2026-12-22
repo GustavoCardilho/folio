@@ -80,9 +80,9 @@ export function DropZone() {
               type="button"
               variant="outline"
               className="bg-background"
-              onClick={() => {
+              onClick={(event) => {
                 playSound("click");
-                void chooseFiles();
+                void chooseFiles(event.currentTarget);
               }}
             >
               <FileText />
@@ -94,9 +94,9 @@ export function DropZone() {
               type="button"
               variant="outline"
               className="bg-background"
-              onClick={() => {
+              onClick={(event) => {
                 playSound("click");
-                void chooseFolders();
+                void chooseFolders(event.currentTarget);
               }}
             >
               <FolderOpen />

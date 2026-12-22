@@ -5,6 +5,7 @@ import { spring, useTempoTransition } from "@animate-ui/react/utils/motion";
 
 import { defaultDestination } from "@/api";
 import { FolderOpen } from "@/components/animate-ui/icons/folder-open";
+import { SavedBadge, useSavedConfirmation } from "@/components/SavedBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,14 +25,19 @@ export function DestinationRow() {
   const { config } = useConfig();
   const { saveFolder, pickDestination } = useConverter();
   const [draft, setDraft] = useState(config.folder);
+  const { saved, markSaved } = useSavedConfirmation();
 
   // Follow saves made elsewhere (the empty state, "Alterar").
   useEffect(() => setDraft(config.folder), [config.folder]);
 
-  const commit = () => {
+  const commit = async () => {
     const next = draft.trim() || DEFAULT_FOLDER;
     setDraft(next);
-    void saveFolder(next);
+    if (await saveFolder(next)) markSaved();
+  };
+
+  const handlePick = async () => {
+    if (await pickDestination()) markSaved();
   };
 
   return (
@@ -51,7 +57,7 @@ export function DestinationRow() {
           value={draft}
           placeholder={DEFAULT_FOLDER}
           onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
+          onBlur={() => void commit()}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
             if (event.key === "Escape") {
@@ -65,8 +71,9 @@ export function DestinationRow() {
           className="min-w-0 rounded-sm bg-transparent px-0.5 font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         />
       </div>
+      <SavedBadge visible={saved} />
       <AnimateIcon animateOnHover asChild>
-        <Button variant="ghost" size="sm" onClick={() => void pickDestination()}>
+        <Button variant="ghost" size="sm" onClick={() => void handlePick()}>
           <FolderOpen />
           {copy.changeDestination}
         </Button>
