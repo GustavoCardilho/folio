@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod config;
 pub mod converter;
 pub mod merger;
@@ -12,6 +13,7 @@ use folio_cli::ConvertOptions;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::agent::{AgentInfo, AgentManager, AgentSendRequest, AGENT_EVENT};
 use crate::config::AppConfig;
 use crate::converter::{
     default_worker_count, ConversionProgressEvent, ConversionQueue, ConvertBatchRequest,
@@ -23,6 +25,7 @@ use crate::notes::{NoteDocument, NoteError, NoteSummary};
 struct AppState {
     queue: ConversionQueue,
     merger: Merger,
+    agent: AgentManager,
 }
 
 #[tauri::command]
@@ -197,6 +200,36 @@ async fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
     .await?
 }
 
+#[tauri::command]
+async fn agent_list(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Vec<AgentInfo>, String> {
+    Ok(state.agent.list(refresh.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+fn agent_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut request: AgentSendRequest,
+) -> Result<u64, String> {
+    if request.context.destination.is_none() {
+        request.context.destination = destination()
+            .ok()
+            .flatten()
+            .map(|dir| dir.to_string_lossy().into_owned());
+    }
+    state.agent.send(request, move |event| {
+        let _ = app.emit(AGENT_EVENT, event);
+    })
+}
+
+#[tauri::command]
+fn agent_stop(state: State<'_, AppState>, chat_id: String) -> bool {
+    state.agent.stop(&chat_id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -208,6 +241,7 @@ pub fn run() {
             app.manage(AppState {
                 queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit),
                 merger: Merger::default(),
+                agent: AgentManager::new(),
             });
             Ok(())
         })
@@ -230,8 +264,16 @@ pub fn run() {
             merge_pdfs,
             cancel_merge,
             open_pdf,
-            reveal_file
+            reveal_file,
+            agent_list,
+            agent_send,
+            agent_stop
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Folio desktop app");
+        .build(tauri::generate_context!())
+        .expect("error while running Folio desktop app")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().agent.stop_all();
+            }
+        });
 }
