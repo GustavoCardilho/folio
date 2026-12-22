@@ -31,6 +31,9 @@ use crate::agent::workspace::PreparedWorkspace;
 
 const ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const ACP_PROMPT_ID: u64 = 6;
+/// How long the pipes of an agent that ended are still read. What it started
+/// may hold them open for as long as it runs.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -623,6 +626,7 @@ where
 
     if let Some(stdout) = stdout {
         let mut lines = BufReader::new(stdout).lines();
+        let mut ended: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
                 biased;
@@ -630,6 +634,11 @@ where
                     guard.terminate_graceful().await;
                     break;
                 }
+                _ = child.wait(), if ended.is_none() => {
+                    ended = Some(tokio::time::Instant::now());
+                }
+                _ = tokio::time::sleep_until(ended.unwrap_or_else(tokio::time::Instant::now) + PIPE_GRACE),
+                    if ended.is_some() => break,
                 next = lines.next_line() => {
                     match next {
                         Ok(Some(line)) => {
@@ -649,7 +658,7 @@ where
 
     let status = child.wait().await.ok();
     guard.disarm();
-    let stderr_text = stderr_task.await.unwrap_or_default();
+    let stderr_text = stderr_text(stderr_task).await;
 
     let text = parser.final_text().to_string();
     let session_id = parser.session_id().map(ToOwned::to_owned);
@@ -815,7 +824,7 @@ where
             guard.terminate_graceful().await;
             let _ = child.wait().await;
             guard.disarm();
-            let stderr_text = stderr_task.await.unwrap_or_default();
+            let stderr_text = stderr_text(stderr_task).await;
             let full_detail = if !stderr_text.trim().is_empty() && detail.contains("EOF") {
                 stderr_text.trim().to_string()
             } else {
@@ -899,7 +908,7 @@ where
     guard.terminate_graceful().await;
     let _ = child.wait().await;
     guard.disarm();
-    let stderr_text = stderr_task.await.unwrap_or_default();
+    let stderr_text = stderr_text(stderr_task).await;
 
     let final_sid = parser.session_id().map(ToOwned::to_owned).or(session_id);
     let final_text = parser.final_text().to_string();
@@ -937,6 +946,10 @@ where
         denied: false,
         unsupported,
     }
+}
+
+async fn stderr_text(task: tokio::task::JoinHandle<String>) -> String {
+    tokio::time::timeout(PIPE_GRACE, task).await.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 enum AcpHandshakeError {
@@ -1617,6 +1630,35 @@ wait
             .parse()
             .unwrap();
         assert!(is_gone(grandchild_pid).await);
+    }
+
+    /// Agents start commands in sessions of their own, which keep the pipes open.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_ends_even_if_something_it_started_keeps_the_pipes() {
+        let dir = tempdir().unwrap();
+        let ws = workspace::prepare(&dir.path().join("ws"), "# Skill", None).unwrap();
+        let answers = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"s","result":"ok"}'"#;
+        for (name, body, cancelled) in [
+            ("answers", format!("cat > /dev/null\nsetsid sleep 30 &\n{answers}\n"), false),
+            ("stopped", "cat > /dev/null\nsetsid sleep 30 &\nsleep 30\n".to_string(), true),
+        ] {
+            let agent = dir.path().join(name);
+            write_exec_script(&agent, &format!("#!/bin/sh\n{body}"));
+            let cancel = TurnCancel::new();
+            if cancelled {
+                let cancel = Arc::clone(&cancel);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    cancel.cancel();
+                });
+            }
+            let request = request(AgentId::Claude);
+            let emit = |_: AgentEvent| {};
+            let turn = run_turn(&agent, &request, 1, &ws, None, AgentOrigin::Automation, cancel, &emit);
+            let outcome = tokio::time::timeout(Duration::from_secs(10), turn).await;
+            assert_eq!(outcome.expect(name).cancelled, cancelled, "{name}");
+        }
     }
 
     fn request(agent: AgentId) -> AgentSendRequest {
