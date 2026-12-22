@@ -23,6 +23,8 @@ FORCE=0
 PURGE=0
 TMP_DIR=""
 STAGE_DIR=""
+DESKTOP_TMP=""
+FORCE_RESTORE_VER=""
 HTTP_CLIENT=""
 UV_BIN=""
 
@@ -76,6 +78,12 @@ die() {
 }
 
 cleanup() {
+    if [ -n "${FORCE_RESTORE_VER:-}" ] && [ -n "${VERSIONS_DIR:-}" ] && [ -d "${VERSIONS_DIR}/${FORCE_RESTORE_VER}" ]; then
+        switch_current_symlink "versions/${FORCE_RESTORE_VER}" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${DESKTOP_TMP:-}" ] && [ -e "$DESKTOP_TMP" ]; then
+        rm -f "$DESKTOP_TMP"
+    fi
     if [ -n "${STAGE_DIR:-}" ] && [ -d "$STAGE_DIR" ]; then
         rm -rf "$STAGE_DIR"
     fi
@@ -175,68 +183,95 @@ init_paths() {
     LEGACY_DESKTOP_FILE="$APPS_DIR/folio.desktop"
 }
 
-resolve_path_best_effort() {
-    _p="$1"
-    if command -v readlink >/dev/null 2>&1; then
-        _r=$(readlink -f "$_p" 2>/dev/null || true)
-        if [ -n "$_r" ]; then
-            printf '%s\n' "$_r"
-            return 0
-        fi
-    fi
-    _d=$(dirname "$_p")
-    _b=$(basename "$_p")
-    if [ -d "$_d" ]; then
-        _rd=$(CDPATH='' cd -P -- "$_d" 2>/dev/null && pwd -P || true)
-        if [ -n "$_rd" ]; then
-            printf '%s/%s\n' "${_rd%/}" "$_b"
-            return 0
-        fi
-    fi
-    printf '%s\n' "$_p"
-}
-
-path_is_under_install_root() {
+# Returns 0 only if $1 is an absolute path equal to <root>/$2 (raw or canonical <root>).
+# Relative paths are never treated as ours.
+path_equals_our_target() {
     _candidate="$1"
-    [ -n "$_candidate" ] || return 1
-    _root_raw=$(normalize_dir_path "$INSTALL_ROOT")
+    _rel_suffix="$2"
+    [ -n "$_candidate" ] && [ -n "$_rel_suffix" ] || return 1
     case "$_candidate" in
-        "${_root_raw}/"*) return 0 ;;
+        /*) ;;
+        *) return 1 ;;
     esac
+
+    _root_raw=$(normalize_dir_path "$INSTALL_ROOT")
+    if [ "$_candidate" = "${_root_raw}/${_rel_suffix}" ]; then
+        return 0
+    fi
+
+    _root_real=""
     if [ -d "$_root_raw" ]; then
         _root_real=$(CDPATH='' cd -P -- "$_root_raw" 2>/dev/null && pwd -P || true)
         if [ -n "$_root_real" ]; then
             _root_real=$(normalize_dir_path "$_root_real")
-            case "$_candidate" in
-                "${_root_real}/"*) return 0 ;;
-            esac
-            _cand_real=$(resolve_path_best_effort "$_candidate")
-            case "$_cand_real" in
-                "${_root_real}/"*) return 0 ;;
-            esac
+            if [ "$_candidate" = "${_root_real}/${_rel_suffix}" ]; then
+                return 0
+            fi
         fi
     fi
+
+    case "$_candidate" in
+        *"/${_rel_suffix}")
+            _cand_root="${_candidate%/"${_rel_suffix}"}"
+            [ -n "$_cand_root" ] || _cand_root="/"
+            if [ -n "$_root_real" ] && [ -d "$_cand_root" ]; then
+                _cand_root_real=$(CDPATH='' cd -P -- "$_cand_root" 2>/dev/null && pwd -P || true)
+                if [ -n "$_cand_root_real" ]; then
+                    _cand_root_real=$(normalize_dir_path "$_cand_root_real")
+                    if [ "$_cand_root_real" = "$_root_real" ]; then
+                        return 0
+                    fi
+                fi
+            fi
+            ;;
+    esac
+
     return 1
 }
 
-# Returns 0 only if $1 is a symlink whose target points into $INSTALL_ROOT.
-is_our_symlink() {
+# Returns 0 only if $1 is a symlink pointing to <root>/current/bin/folio.
+is_our_cli_symlink() {
     _link="$1"
     [ -L "$_link" ] || return 1
     _target=$(readlink "$_link" 2>/dev/null || true)
-    [ -n "$_target" ] || return 1
-    case "$_target" in
-        /*) _full="$_target" ;;
-        *)  _full="$(dirname "$_link")/$_target" ;;
-    esac
-    path_is_under_install_root "$_full"
+    path_equals_our_target "$_target" "current/bin/folio"
+}
+
+# Returns 0 only if $1 is a symlink pointing to <root>/current/bin/folio-app.
+is_our_app_symlink() {
+    _link="$1"
+    [ -L "$_link" ] || return 1
+    _target=$(readlink "$_link" 2>/dev/null || true)
+    path_equals_our_target "$_target" "current/bin/folio-app"
 }
 
 # Extract the Exec= value from [Desktop Entry] (line 1: first token, line 2: raw value).
 desktop_entry_exec_values() {
     _desktop="$1"
-    [ -f "$_desktop" ] || return 1
+    [ -f "$_desktop" ] && [ ! -L "$_desktop" ] || return 1
     awk '
+    function unescape_desktop_string(s,    i, ch, out, esc) {
+        out = ""
+        esc = 0
+        for (i = 1; i <= length(s); i++) {
+            ch = substr(s, i, 1)
+            if (esc) {
+                if (ch == "s") out = out " "
+                else if (ch == "t") out = out "\t"
+                else if (ch == "n") out = out "\n"
+                else if (ch == "r") out = out "\r"
+                else if (ch == "\\") out = out "\\"
+                else out = out "\\" ch
+                esc = 0
+            } else if (ch == "\\") {
+                esc = 1
+            } else {
+                out = out ch
+            }
+        }
+        if (esc) out = out "\\"
+        return out
+    }
     BEGIN { in_entry = 0 }
     {
         line = $0
@@ -254,6 +289,7 @@ desktop_entry_exec_values() {
         raw = line
         sub(/^[[:space:]]*Exec[[:space:]]*=[[:space:]]*/, "", raw)
         sub(/[[:space:]]+$/, "", raw)
+        raw = unescape_desktop_string(raw)
         tok = raw
         if (substr(tok, 1, 1) == "\"") {
             tok = substr(tok, 2)
@@ -284,23 +320,71 @@ desktop_entry_exec_values() {
     ' "$_desktop"
 }
 
-# Returns 0 only if $1 is a .desktop file whose Exec= points into $INSTALL_ROOT.
+# Returns 0 only if $1 is a regular .desktop file whose Exec= is <root>/current/bin/folio-app.
 is_our_desktop_entry() {
     _desktop="$1"
-    [ -f "$_desktop" ] || return 1
+    [ -f "$_desktop" ] && [ ! -L "$_desktop" ] || return 1
     _exec_vals=$(desktop_entry_exec_values "$_desktop" || true)
     [ -n "$_exec_vals" ] || return 1
     _exec_first=$(printf '%s\n' "$_exec_vals" | sed -n '1p')
     _exec_raw=$(printf '%s\n' "$_exec_vals" | sed -n '2p')
-    if path_is_under_install_root "$_exec_first" || path_is_under_install_root "$_exec_raw"; then
+    if path_equals_our_target "$_exec_first" "current/bin/folio-app" \
+        || path_equals_our_target "$_exec_raw" "current/bin/folio-app"; then
         return 0
     fi
     return 1
 }
 
+# Returns 0 only if $1 is a Folio-owned entry inside $VERSIONS_DIR.
+is_our_version_entry() {
+    _entry="$1"
+    [ -d "$_entry" ] && [ ! -L "$_entry" ] || return 1
+    _base=$(basename "$_entry")
+    case "$_base" in
+        .staging-*|.old-*)
+            return 0
+            ;;
+    esac
+    if validate_version "$_base" && [ -f "$_entry/VERSION" ] && [ -f "$_entry/bin/folio" ]; then
+        return 0
+    fi
+    return 1
+}
+
+has_our_version_entries() {
+    [ -d "$VERSIONS_DIR" ] || return 1
+    for _entry in "$VERSIONS_DIR"/* "$VERSIONS_DIR"/.*; do
+        [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+        _base=$(basename "$_entry")
+        case "$_base" in
+            .|..) continue ;;
+        esac
+        if is_our_version_entry "$_entry"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+remove_dir_if_empty() {
+    _dir="$1"
+    _label="$2"
+    if [ -L "$_dir" ]; then
+        note "Kept $_label $_dir (is a symlink)."
+        return 0
+    fi
+    if [ -d "$_dir" ]; then
+        if rmdir "$_dir" 2>/dev/null; then
+            ok "Removed empty $_label $_dir"
+        else
+            note "Kept $_label $_dir (contains other files)."
+        fi
+    fi
+}
+
 # Remove legacy folio symlink and folio.desktop only when provably ours.
 cleanup_legacy_entries() {
-    if is_our_symlink "$LEGACY_CLI_LINK"; then
+    if is_our_cli_symlink "$LEGACY_CLI_LINK"; then
         rm -f "$LEGACY_CLI_LINK"
         ok "Removed legacy symlink $LEGACY_CLI_LINK (replaced by $CLI_LINK)"
     fi
@@ -811,6 +895,30 @@ switch_current_symlink() {
     fi
 }
 
+# Quote and escape an Exec executable path per the XDG Desktop Entry Spec.
+format_desktop_exec() {
+    FOLIO_EXEC_BIN="$1" awk 'BEGIN {
+        s = ENVIRON["FOLIO_EXEC_BIN"]
+        if (s ~ /[[:space:]"'\''\\><~|&;$*?#()`]/) {
+            out = "\""
+            for (i = 1; i <= length(s); i++) {
+                ch = substr(s, i, 1)
+                if (ch == "\\") {
+                    out = out "\\\\\\\\"
+                } else if (ch == "\"" || ch == "$" || ch == "`") {
+                    out = out "\\\\" ch
+                } else {
+                    out = out ch
+                }
+            }
+            out = out "\""
+            print out
+        } else {
+            print s
+        }
+    }'
+}
+
 # Substitute @BIN@ and @ICON@ literally (no regex or backslash escape pitfalls)
 render_desktop_entry() {
     _src="$1"
@@ -840,11 +948,87 @@ render_desktop_entry() {
     ' "$_src" > "$_dst"
 }
 
+check_cli_destination() {
+    if [ -e "$CLI_LINK" ] || [ -L "$CLI_LINK" ]; then
+        if ! is_our_cli_symlink "$CLI_LINK"; then
+            die "Refusing to overwrite foreign $CLI_LINK (it does not point to $CURRENT_LINK/bin/folio)." \
+                "Move or remove $CLI_LINK, or choose another FOLIO_PREFIX, and re-run."
+        fi
+    fi
+}
+
+cleanup_stale_desktop_temps() {
+    [ -d "$APPS_DIR" ] || return 0
+    for _tmp_d in "$APPS_DIR"/.folio-pdf.desktop.tmp.*; do
+        [ -e "$_tmp_d" ] || [ -L "$_tmp_d" ] || continue
+        rm -f "$_tmp_d"
+    done
+}
+
+# Repeatable setup/repair for symlinks, desktop launcher, and legacy cleanup.
+sync_links_and_launcher() {
+    check_cli_destination
+
+    mkdir -p "$BIN_DIR"
+
+    # Symlinks on PATH (never create a `folio` symlink on Linux; use `folio-pdf`)
+    ln -sfn "$CURRENT_LINK/bin/folio" "$CLI_LINK"
+    ok "Linked $CLI_LINK -> $CURRENT_LINK/bin/folio"
+
+    if [ -f "$CURRENT_LINK/bin/folio-app" ]; then
+        if { [ -e "$APP_LINK" ] || [ -L "$APP_LINK" ]; } && ! is_our_app_symlink "$APP_LINK"; then
+            warn "Skipping $APP_LINK (existing entry does not belong to this Folio installation)."
+        else
+            ln -sfn "$CURRENT_LINK/bin/folio-app" "$APP_LINK"
+            ok "Linked $APP_LINK -> $CURRENT_LINK/bin/folio-app"
+        fi
+    else
+        warn "folio-app binary was not found in the archive; skipping folio-app symlink."
+    fi
+
+    # Desktop entry (accepts share/folio-pdf.desktop and legacy share/folio.desktop)
+    _desktop_tpl=""
+    if [ -f "$CURRENT_LINK/share/folio-pdf.desktop" ]; then
+        _desktop_tpl="$CURRENT_LINK/share/folio-pdf.desktop"
+    elif [ -f "$CURRENT_LINK/share/folio.desktop" ]; then
+        _desktop_tpl="$CURRENT_LINK/share/folio.desktop"
+    fi
+
+    if [ -n "$_desktop_tpl" ]; then
+        if { [ -e "$DESKTOP_FILE" ] || [ -L "$DESKTOP_FILE" ]; } && ! is_our_desktop_entry "$DESKTOP_FILE"; then
+            warn "Skipping $DESKTOP_FILE (existing entry does not belong to this Folio installation)."
+        else
+            mkdir -p "$APPS_DIR"
+            cleanup_stale_desktop_temps
+            _tmp_desktop="$APPS_DIR/.folio-pdf.desktop.tmp.$$"
+            DESKTOP_TMP="$_tmp_desktop"
+            render_desktop_entry \
+                "$_desktop_tpl" \
+                "$_tmp_desktop" \
+                "$(format_desktop_exec "$CURRENT_LINK/bin/folio-app")" \
+                "$CURRENT_LINK/share/folio.png"
+            mv -f "$_tmp_desktop" "$DESKTOP_FILE"
+            DESKTOP_TMP=""
+            ok "Installed desktop entry at $DESKTOP_FILE"
+            if [ -z "${FOLIO_PREFIX:-}" ] && command -v update-desktop-database >/dev/null 2>&1; then
+                update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+            fi
+        fi
+    else
+        warn "Desktop entry template not found in archive; skipping desktop entry."
+    fi
+
+    cleanup_legacy_entries
+}
+
 # Place extracted version into <root>/versions/<V>, switch current symlink,
-# install symlinks & desktop entry, then prune older versions.
+# install symlinks & desktop entry, then prune older Folio-owned versions.
 install_extracted_release() {
     _src_dir="$1"
     _ver="$2"
+
+    # Refuse before touching anything if a foreign folio-pdf occupies the destination
+    check_cli_destination
 
     mkdir -p "$VERSIONS_DIR" "$BIN_DIR"
 
@@ -862,57 +1046,24 @@ install_extracted_release() {
     fi
 
     if [ -e "$_final_dir" ]; then
-        # Same version reinstall (--force): keep previous version until new one is live
+        # Same version reinstall (--force): keep a working copy live throughout the swap.
+        # Clear STAGE_DIR before current points to it so cleanup() cannot delete the live target.
+        STAGE_DIR=""
         switch_current_symlink "versions/$(basename "$_stage_dir")"
         mv "$_final_dir" "$_old_same_dir"
+        FORCE_RESTORE_VER="${_ver}"
+        mv "$_stage_dir" "$_final_dir"
+        switch_current_symlink "versions/${_ver}"
+        FORCE_RESTORE_VER=""
+    else
         mv "$_stage_dir" "$_final_dir"
         STAGE_DIR=""
         switch_current_symlink "versions/${_ver}"
-    else
-        mv "$_stage_dir" "$_final_dir"
-        STAGE_DIR=""
-        switch_current_symlink "versions/${_ver}"
     fi
 
-    # Symlinks on PATH (never create a `folio` symlink on Linux; use `folio-pdf`)
-    ln -sfn "$CURRENT_LINK/bin/folio" "$CLI_LINK"
-    ok "Linked $CLI_LINK -> $CURRENT_LINK/bin/folio"
+    sync_links_and_launcher
 
-    if [ -f "$CURRENT_LINK/bin/folio-app" ]; then
-        ln -sfn "$CURRENT_LINK/bin/folio-app" "$APP_LINK"
-        ok "Linked $APP_LINK -> $CURRENT_LINK/bin/folio-app"
-    else
-        warn "folio-app binary was not found in the archive; skipping folio-app symlink."
-    fi
-
-    # Desktop entry (accepts share/folio-pdf.desktop and legacy share/folio.desktop)
-    _desktop_tpl=""
-    if [ -f "$CURRENT_LINK/share/folio-pdf.desktop" ]; then
-        _desktop_tpl="$CURRENT_LINK/share/folio-pdf.desktop"
-    elif [ -f "$CURRENT_LINK/share/folio.desktop" ]; then
-        _desktop_tpl="$CURRENT_LINK/share/folio.desktop"
-    fi
-
-    if [ -n "$_desktop_tpl" ]; then
-        mkdir -p "$APPS_DIR"
-        _tmp_desktop="$APPS_DIR/.folio-pdf.desktop.tmp.$$"
-        render_desktop_entry \
-            "$_desktop_tpl" \
-            "$_tmp_desktop" \
-            "$CURRENT_LINK/bin/folio-app" \
-            "$CURRENT_LINK/share/folio.png"
-        mv -f "$_tmp_desktop" "$DESKTOP_FILE"
-        ok "Installed desktop entry at $DESKTOP_FILE"
-        if [ -z "${FOLIO_PREFIX:-}" ] && command -v update-desktop-database >/dev/null 2>&1; then
-            update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
-        fi
-    else
-        warn "Desktop entry template not found in archive; skipping desktop entry."
-    fi
-
-    cleanup_legacy_entries
-
-    # Clean up older versions and staging leftovers after success
+    # Clean up only Folio-owned older versions and staging/old leftovers after success
     for _entry in "$VERSIONS_DIR"/* "$VERSIONS_DIR"/.*; do
         [ -e "$_entry" ] || [ -L "$_entry" ] || continue
         _base=$(basename "$_entry")
@@ -921,7 +1072,9 @@ install_extracted_release() {
                 continue
                 ;;
         esac
-        rm -rf "$_entry"
+        if is_our_version_entry "$_entry"; then
+            rm -rf "$_entry"
+        fi
     done
 }
 
@@ -1316,6 +1469,7 @@ cmd_install() {
         _target_ver="$EXTRACTED_VERSION"
 
         if [ -n "$_existing" ] && [ "$_existing" = "$_target_ver" ] && [ "$FORCE" -eq 0 ]; then
+            sync_links_and_launcher
             info "Folio ${_target_ver} is already installed at $CURRENT_LINK."
             note "Pass --force to reinstall."
             return 0
@@ -1332,6 +1486,7 @@ cmd_install() {
         fi
 
         if [ -n "$_existing" ] && [ "$_existing" = "$_target_ver" ] && [ "$FORCE" -eq 0 ]; then
+            sync_links_and_launcher
             info "Folio ${_target_ver} is already installed at $CURRENT_LINK."
             note "Pass --force to reinstall."
             return 0
@@ -1374,9 +1529,11 @@ cmd_update() {
 
     _cmp=$(semver_compare "$_existing" "$_latest")
     if [ "$_cmp" -eq 0 ]; then
+        sync_links_and_launcher
         ok "Folio ${_existing} is already up to date."
         return 0
     elif [ "$_cmp" -eq 1 ]; then
+        sync_links_and_launcher
         ok "Folio ${_existing} is already up to date (newer than ${_latest})."
         return 0
     fi
@@ -1396,9 +1553,9 @@ cmd_update() {
 
 cmd_uninstall() {
     _found=0
-    if [ -e "$CURRENT_LINK" ] || [ -L "$CURRENT_LINK" ] || [ -d "$VERSIONS_DIR" ] \
-        || is_our_symlink "$CLI_LINK" || is_our_symlink "$APP_LINK" \
-        || is_our_symlink "$LEGACY_CLI_LINK" \
+    if [ -L "$CURRENT_LINK" ] || has_our_version_entries \
+        || is_our_cli_symlink "$CLI_LINK" || is_our_app_symlink "$APP_LINK" \
+        || is_our_cli_symlink "$LEGACY_CLI_LINK" \
         || is_our_desktop_entry "$DESKTOP_FILE" \
         || is_our_desktop_entry "$LEGACY_DESKTOP_FILE"; then
         _found=1
@@ -1422,16 +1579,21 @@ cmd_uninstall() {
 
     info "Uninstalling Folio..."
 
-    for _link in "$CLI_LINK" "$APP_LINK"; do
-        if is_our_symlink "$_link"; then
-            rm -f "$_link"
-            ok "Removed symlink $_link"
-        elif [ -e "$_link" ] || [ -L "$_link" ]; then
-            warn "Skipping $_link (does not point into $INSTALL_ROOT)."
-        fi
-    done
+    if is_our_cli_symlink "$CLI_LINK"; then
+        rm -f "$CLI_LINK"
+        ok "Removed symlink $CLI_LINK"
+    elif [ -e "$CLI_LINK" ] || [ -L "$CLI_LINK" ]; then
+        warn "Skipping $CLI_LINK (does not point to $CURRENT_LINK/bin/folio)."
+    fi
 
-    if is_our_symlink "$LEGACY_CLI_LINK"; then
+    if is_our_app_symlink "$APP_LINK"; then
+        rm -f "$APP_LINK"
+        ok "Removed symlink $APP_LINK"
+    elif [ -e "$APP_LINK" ] || [ -L "$APP_LINK" ]; then
+        warn "Skipping $APP_LINK (does not point to $CURRENT_LINK/bin/folio-app)."
+    fi
+
+    if is_our_cli_symlink "$LEGACY_CLI_LINK"; then
         rm -f "$LEGACY_CLI_LINK"
         ok "Removed legacy symlink $LEGACY_CLI_LINK"
     fi
@@ -1442,7 +1604,7 @@ cmd_uninstall() {
         ok "Removed desktop entry $DESKTOP_FILE"
         _updated_desktop_db=1
     elif [ -e "$DESKTOP_FILE" ] || [ -L "$DESKTOP_FILE" ]; then
-        warn "Skipping $DESKTOP_FILE (Exec does not point into $INSTALL_ROOT)."
+        warn "Skipping $DESKTOP_FILE (Exec does not point to $CURRENT_LINK/bin/folio-app)."
     fi
 
     if is_our_desktop_entry "$LEGACY_DESKTOP_FILE"; then
@@ -1450,6 +1612,8 @@ cmd_uninstall() {
         ok "Removed legacy desktop entry $LEGACY_DESKTOP_FILE"
         _updated_desktop_db=1
     fi
+
+    cleanup_stale_desktop_temps
 
     if [ "$_updated_desktop_db" -eq 1 ] && [ -z "${FOLIO_PREFIX:-}" ] && command -v update-desktop-database >/dev/null 2>&1 && [ -d "$APPS_DIR" ]; then
         update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
@@ -1473,15 +1637,24 @@ cmd_uninstall() {
     done
 
     if [ -d "$VERSIONS_DIR" ]; then
-        rm -rf "$VERSIONS_DIR"
-        ok "Removed $VERSIONS_DIR"
+        for _entry in "$VERSIONS_DIR"/* "$VERSIONS_DIR"/.*; do
+            [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+            _base=$(basename "$_entry")
+            case "$_base" in
+                .|..) continue ;;
+            esac
+            if is_our_version_entry "$_entry"; then
+                rm -rf "$_entry"
+            fi
+        done
+        remove_dir_if_empty "$VERSIONS_DIR" "versions directory"
     fi
 
     if [ -n "${FOLIO_PREFIX:-}" ]; then
-        if [ -d "$BIN_DIR" ]; then
+        if [ -d "$BIN_DIR" ] && [ ! -L "$BIN_DIR" ]; then
             rmdir "$BIN_DIR" 2>/dev/null || true
         fi
-        if [ -d "$APPS_DIR" ]; then
+        if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then
             _has_desktop=0
             for _dentry in "$APPS_DIR"/*.desktop; do
                 if [ -e "$_dentry" ] || [ -L "$_dentry" ]; then
@@ -1496,12 +1669,8 @@ cmd_uninstall() {
         fi
     fi
 
-    if [ -d "$INSTALL_ROOT" ]; then
-        if rmdir "$INSTALL_ROOT" 2>/dev/null; then
-            ok "Removed $INSTALL_ROOT"
-        else
-            note "Kept $INSTALL_ROOT (contains other files)."
-        fi
+    if [ -d "$INSTALL_ROOT" ] || [ -L "$INSTALL_ROOT" ]; then
+        remove_dir_if_empty "$INSTALL_ROOT" "install directory"
     fi
 
     if [ "$PURGE" -eq 1 ]; then
@@ -1515,12 +1684,8 @@ cmd_uninstall() {
         else
             note "Config file $CONFIG_FILE did not exist."
         fi
-        if [ -d "$CONFIG_DIR" ]; then
-            if rmdir "$CONFIG_DIR" 2>/dev/null; then
-                ok "Removed empty config directory $CONFIG_DIR"
-            else
-                note "Kept config directory $CONFIG_DIR (contains other files)."
-            fi
+        if [ -d "$CONFIG_DIR" ] || [ -L "$CONFIG_DIR" ]; then
+            remove_dir_if_empty "$CONFIG_DIR" "config directory"
         fi
     elif [ -f "$CONFIG_FILE" ]; then
         note "Kept config at $CONFIG_FILE (pass --purge to remove it)."
@@ -1543,13 +1708,14 @@ cmd_doctor() {
         _missing_required=1
     fi
 
-    if is_our_symlink "$CLI_LINK" && [ -x "$CLI_LINK" ]; then
+    if is_our_cli_symlink "$CLI_LINK" && [ -x "$CLI_LINK" ]; then
         ok "CLI symlink: $CLI_LINK"
     elif [ -e "$CLI_LINK" ] || [ -L "$CLI_LINK" ]; then
         err "CLI symlink: $CLI_LINK does not point to this Folio installation"
         _missing_required=1
     else
         err "CLI symlink: missing ($CLI_LINK)"
+        note "Fix: re-run install.sh install (or install.sh update) to create $CLI_LINK"
         _missing_required=1
     fi
 
@@ -1610,16 +1776,7 @@ cmd_doctor() {
 
     _path_cmd=$(command -v folio-pdf 2>/dev/null || true)
     if [ -n "$_path_cmd" ]; then
-        _path_cmd_is_ours=0
-        if is_our_symlink "$_path_cmd" || path_is_under_install_root "$_path_cmd"; then
-            _path_cmd_is_ours=1
-        else
-            _path_cmd_real=$(resolve_path_best_effort "$_path_cmd")
-            if path_is_under_install_root "$_path_cmd_real"; then
-                _path_cmd_is_ours=1
-            fi
-        fi
-        if [ "$_path_cmd_is_ours" -eq 1 ]; then
+        if is_our_cli_symlink "$_path_cmd" || path_equals_our_target "$_path_cmd" "current/bin/folio"; then
             ok "Command on PATH: folio-pdf -> $_path_cmd"
         else
             warn "PATH: folio-pdf resolves to $_path_cmd, which is not this Folio installation ($CLI_LINK)"

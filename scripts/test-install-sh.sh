@@ -530,6 +530,289 @@ EOF
     assert_eq "$("$_bin_home/.local/bin/folio")" "foreign-folio-binary" "foreign folio binary output after uninstall --purge"
     pass "foreign folio regular binary survives install, update and uninstall --purge"
 
+    # Test 19 (Finding 1): foreign folio-pdf (file, symlink, directory) refuses install with nothing modified
+    for _kind in file symlink dir; do
+        _f1_home="$WORK_DIR/home-f1-cli-${_kind}"
+        _f1_cfg="$_f1_home/.config"
+        _f1_dat="$_f1_home/.local/share"
+        mkdir -p "$_f1_home/.local/bin" "$_f1_dat/applications"
+        case "$_kind" in
+            file)
+                printf '#!/bin/sh\necho foreign-cli\n' > "$_f1_home/.local/bin/folio-pdf"
+                chmod +x "$_f1_home/.local/bin/folio-pdf"
+                ;;
+            symlink)
+                ln -sfn "/bin/true" "$_f1_home/.local/bin/folio-pdf"
+                ;;
+            dir)
+                mkdir -p "$_f1_home/.local/bin/folio-pdf"
+                printf 'keep\n' > "$_f1_home/.local/bin/folio-pdf/keep.txt"
+                ;;
+        esac
+        _rc=0
+        _out=$(HOME="$_f1_home" XDG_CONFIG_HOME="$_f1_cfg" XDG_DATA_HOME="$_f1_dat" \
+            FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+            FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes 2>&1) || _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            fail "install should refuse foreign folio-pdf ($_kind)"
+        fi
+        assert_contains "$_out" "Refusing to overwrite foreign" "refusal message for foreign folio-pdf ($_kind)"
+        [ ! -e "$_f1_dat/folio/current" ] && [ ! -L "$_f1_dat/folio/current" ] || fail "current must not be created on refusal ($_kind)"
+        [ ! -e "$_f1_dat/folio/versions" ] || fail "versions must not be created on refusal ($_kind)"
+        [ ! -e "$_f1_home/.local/bin/folio-app" ] || fail "folio-app must not be created on refusal ($_kind)"
+        [ ! -e "$_f1_dat/applications/folio-pdf.desktop" ] || fail "folio-pdf.desktop must not be created on refusal ($_kind)"
+        case "$_kind" in
+            file)    assert_eq "$("$_f1_home/.local/bin/folio-pdf")" "foreign-cli" "foreign folio-pdf file untouched" ;;
+            symlink) assert_eq "$(readlink "$_f1_home/.local/bin/folio-pdf")" "/bin/true" "foreign folio-pdf symlink untouched" ;;
+            dir)     [ -f "$_f1_home/.local/bin/folio-pdf/keep.txt" ] && [ ! -e "$_f1_home/.local/bin/folio-pdf/folio" ] || fail "foreign folio-pdf dir untouched" ;;
+        esac
+    done
+    pass "foreign folio-pdf (file, symlink, dir) refuses install without modifying anything"
+
+    # Test 20 (Finding 1): foreign folio-app and folio-pdf.desktop (file, symlink, dir) are skipped with warning
+    for _kind in file symlink dir; do
+        _f1a_home="$WORK_DIR/home-f1-app-${_kind}"
+        _f1a_cfg="$_f1a_home/.config"
+        _f1a_dat="$_f1a_home/.local/share"
+        mkdir -p "$_f1a_home/.local/bin" "$_f1a_dat/applications"
+        case "$_kind" in
+            file)
+                printf '#!/bin/sh\necho foreign-app\n' > "$_f1a_home/.local/bin/folio-app"
+                chmod +x "$_f1a_home/.local/bin/folio-app"
+                printf '[Desktop Entry]\nName=Other\nExec=/opt/other %%f\n' > "$_f1a_dat/applications/folio-pdf.desktop"
+                ;;
+            symlink)
+                ln -sfn "/bin/true" "$_f1a_home/.local/bin/folio-app"
+                ln -sfn "/dev/null" "$_f1a_dat/applications/folio-pdf.desktop"
+                ;;
+            dir)
+                mkdir -p "$_f1a_home/.local/bin/folio-app" "$_f1a_dat/applications/folio-pdf.desktop"
+                printf 'keep\n' > "$_f1a_home/.local/bin/folio-app/keep.txt"
+                printf 'keep\n' > "$_f1a_dat/applications/folio-pdf.desktop/keep.txt"
+                ;;
+        esac
+        _out=$(HOME="$_f1a_home" XDG_CONFIG_HOME="$_f1a_cfg" XDG_DATA_HOME="$_f1a_dat" \
+            FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+            FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes 2>&1)
+        assert_contains "$_out" "Skipping $_f1a_home/.local/bin/folio-app" "foreign folio-app warned and skipped ($_kind)"
+        assert_contains "$_out" "Skipping $_f1a_dat/applications/folio-pdf.desktop" "foreign folio-pdf.desktop warned and skipped ($_kind)"
+        [ -L "$_f1a_home/.local/bin/folio-pdf" ] || fail "folio-pdf should still be installed ($_kind)"
+        HOME="$_f1a_home" XDG_CONFIG_HOME="$_f1a_cfg" XDG_DATA_HOME="$_f1a_dat" \
+            FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+        case "$_kind" in
+            file)
+                assert_eq "$("$_f1a_home/.local/bin/folio-app")" "foreign-app" "foreign folio-app file survives install+uninstall"
+                assert_contains "$(cat "$_f1a_dat/applications/folio-pdf.desktop")" "Exec=/opt/other" "foreign desktop file survives install+uninstall"
+                ;;
+            symlink)
+                assert_eq "$(readlink "$_f1a_home/.local/bin/folio-app")" "/bin/true" "foreign folio-app symlink survives"
+                assert_eq "$(readlink "$_f1a_dat/applications/folio-pdf.desktop")" "/dev/null" "foreign desktop symlink survives"
+                ;;
+            dir)
+                [ -f "$_f1a_home/.local/bin/folio-app/keep.txt" ] && [ ! -e "$_f1a_home/.local/bin/folio-app/folio-app" ] || fail "foreign folio-app dir untouched"
+                [ -f "$_f1a_dat/applications/folio-pdf.desktop/keep.txt" ] || fail "foreign desktop dir untouched"
+                ;;
+        esac
+    done
+    pass "foreign folio-app and folio-pdf.desktop (file, symlink, dir) are skipped on install and preserved on uninstall"
+
+    # Test 21 (Finding 2): strict ownership rejects relative Exec= and non-Folio targets under shared root
+    _f2_home="$WORK_DIR/home-f2-strict"
+    _f2_cfg="$_f2_home/.config"
+    _f2_dat="$_f2_home/.local/share"
+    mkdir -p "$_f2_home/.local/bin" "$_f2_dat/applications" "$_f2_dat/folio/bin"
+    printf '#!/bin/sh\necho other-in-shared-root\n' > "$_f2_dat/folio/bin/folio"
+    chmod +x "$_f2_dat/folio/bin/folio"
+    ln -sfn "$_f2_dat/folio/bin/folio" "$_f2_home/.local/bin/folio"
+    cat > "$_f2_dat/applications/folio.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Folio
+Exec=folio %U
+EOF
+    HOME="$_f2_home" XDG_CONFIG_HOME="$_f2_cfg" XDG_DATA_HOME="$_f2_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    # Run update from inside $INSTALL_ROOT and uninstall from inside $INSTALL_ROOT/current/bin!
+    (cd "$_f2_dat/folio" && HOME="$_f2_home" XDG_CONFIG_HOME="$_f2_cfg" XDG_DATA_HOME="$_f2_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" update --yes >/dev/null 2>&1)
+    assert_eq "$(readlink "$_f2_home/.local/bin/folio")" "$_f2_dat/folio/bin/folio" "foreign link under shared root survives update"
+    [ -f "$_f2_dat/applications/folio.desktop" ] || fail "relative Exec=folio desktop entry must survive update from inside install root"
+    (cd "$_f2_dat/folio/current/bin" && HOME="$_f2_home" XDG_CONFIG_HOME="$_f2_cfg" XDG_DATA_HOME="$_f2_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1)
+    assert_eq "$(readlink "$_f2_home/.local/bin/folio")" "$_f2_dat/folio/bin/folio" "foreign link under shared root survives uninstall"
+    [ -f "$_f2_dat/applications/folio.desktop" ] || fail "relative Exec=folio desktop entry must survive uninstall from current/bin"
+    pass "strict ownership preserves relative Exec=folio and foreign targets under shared root"
+
+    # Test 22 (Finding 3): same-version install and update migrate 0.3.0 layout and repair interrupted updates
+    _f3_home="$WORK_DIR/home-f3-samever"
+    _f3_cfg="$_f3_home/.config"
+    _f3_dat="$_f3_home/.local/share"
+    mkdir -p "$_f3_home/.local/bin" "$_f3_dat/applications"
+    HOME="$_f3_home" XDG_CONFIG_HOME="$_f3_cfg" XDG_DATA_HOME="$_f3_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    # Simulate old layout (0.3.0): legacy folio + folio.desktop, no folio-pdf or folio-pdf.desktop
+    rm -f "$_f3_home/.local/bin/folio-pdf" "$_f3_dat/applications/folio-pdf.desktop"
+    ln -sfn "$_f3_dat/folio/current/bin/folio" "$_f3_home/.local/bin/folio"
+    cat > "$_f3_dat/applications/folio.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Folio
+Exec=$_f3_dat/folio/current/bin/folio-app
+Icon=$_f3_dat/folio/current/share/folio.png
+EOF
+    # Doctor should print a Fix hint when CLI symlink is missing
+    _rc=0
+    _out=$(HOME="$_f3_home" XDG_CONFIG_HOME="$_f3_cfg" XDG_DATA_HOME="$_f3_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" doctor 2>&1) || _rc=$?
+    [ "$_rc" -ne 0 ] || fail "doctor should fail when folio-pdf symlink is missing"
+    assert_contains "$_out" "Fix: re-run install.sh install" "doctor prints fix hint for missing CLI symlink"
+
+    # Same-version `install` migrates old layout without needing --force
+    HOME="$_f3_home" XDG_CONFIG_HOME="$_f3_cfg" XDG_DATA_HOME="$_f3_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    [ -L "$_f3_home/.local/bin/folio-pdf" ] || fail "same-version install should create folio-pdf"
+    [ -f "$_f3_dat/applications/folio-pdf.desktop" ] || fail "same-version install should create folio-pdf.desktop"
+    [ ! -L "$_f3_home/.local/bin/folio" ] || fail "same-version install should remove legacy folio symlink"
+    [ ! -e "$_f3_dat/applications/folio.desktop" ] || fail "same-version install should remove legacy folio.desktop"
+
+    # Simulate interrupted update (current already switched, links/launcher missing, legacy still present)
+    rm -f "$_f3_home/.local/bin/folio-pdf" "$_f3_dat/applications/folio-pdf.desktop"
+    ln -sfn "$_f3_dat/folio/current/bin/folio" "$_f3_home/.local/bin/folio"
+    HOME="$_f3_home" XDG_CONFIG_HOME="$_f3_cfg" XDG_DATA_HOME="$_f3_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" update --yes >/dev/null 2>&1
+    [ -L "$_f3_home/.local/bin/folio-pdf" ] || fail "same-version update should repair folio-pdf"
+    [ -f "$_f3_dat/applications/folio-pdf.desktop" ] || fail "same-version update should repair folio-pdf.desktop"
+    [ ! -L "$_f3_home/.local/bin/folio" ] || fail "same-version update should remove legacy folio symlink"
+    pass "same-version install and update migrate old layout and repair interrupted updates"
+
+    # Test 23 (Finding 5): foreign files inside <root>/versions survive install, update, and uninstall
+    _f5_home="$WORK_DIR/home-f5-versions"
+    _f5_cfg="$_f5_home/.config"
+    _f5_dat="$_f5_home/.local/share"
+    mkdir -p "$_f5_dat/folio/versions/mine"
+    printf 'foreign-ver-file\n' > "$_f5_dat/folio/versions/mine/f"
+    printf 'foreign-note\n' > "$_f5_dat/folio/versions/note.txt"
+    # Uninstall with ONLY foreign files in versions/ must not treat it as an installation
+    _out=$(HOME="$_f5_home" XDG_CONFIG_HOME="$_f5_cfg" XDG_DATA_HOME="$_f5_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes 2>&1)
+    assert_contains "$_out" "does not appear to be installed" "bare foreign versions/ is not a Folio install"
+    [ -f "$_f5_dat/folio/versions/mine/f" ] && [ -f "$_f5_dat/folio/versions/note.txt" ] || fail "foreign versions/ files survived uninstall before install"
+    # Fresh install + update + uninstall must all preserve foreign files in versions/
+    HOME="$_f5_home" XDG_CONFIG_HOME="$_f5_cfg" XDG_DATA_HOME="$_f5_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    [ -f "$_f5_dat/folio/versions/mine/f" ] && [ -f "$_f5_dat/folio/versions/note.txt" ] || fail "foreign versions/ files must survive install"
+    HOME="$_f5_home" XDG_CONFIG_HOME="$_f5_cfg" XDG_DATA_HOME="$_f5_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" update --yes >/dev/null 2>&1
+    [ -f "$_f5_dat/folio/versions/mine/f" ] && [ -f "$_f5_dat/folio/versions/note.txt" ] || fail "foreign versions/ files must survive update"
+    [ ! -e "$_f5_dat/folio/versions/0.2.0" ] || fail "old Folio version 0.2.0 should still be pruned"
+    HOME="$_f5_home" XDG_CONFIG_HOME="$_f5_cfg" XDG_DATA_HOME="$_f5_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+    [ -f "$_f5_dat/folio/versions/mine/f" ] && [ -f "$_f5_dat/folio/versions/note.txt" ] || fail "foreign versions/ files must survive uninstall"
+    [ ! -e "$_f5_dat/folio/versions/0.10.0" ] || fail "our version 0.10.0 should be removed on uninstall"
+    pass "foreign files inside <root>/versions survive install, update and uninstall"
+
+    # Test 24 (Finding 7): stale .folio-pdf.desktop.tmp.* files are cleaned up
+    _f7_home="$WORK_DIR/home-f7-tmp"
+    _f7_cfg="$_f7_home/.config"
+    _f7_dat="$_f7_home/.local/share"
+    mkdir -p "$_f7_dat/applications"
+    printf 'stale\n' > "$_f7_dat/applications/.folio-pdf.desktop.tmp.99999"
+    HOME="$_f7_home" XDG_CONFIG_HOME="$_f7_cfg" XDG_DATA_HOME="$_f7_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    [ ! -e "$_f7_dat/applications/.folio-pdf.desktop.tmp.99999" ] || fail "stale desktop temp file should be cleaned on install"
+    printf 'stale2\n' > "$_f7_dat/applications/.folio-pdf.desktop.tmp.88888"
+    HOME="$_f7_home" XDG_CONFIG_HOME="$_f7_cfg" XDG_DATA_HOME="$_f7_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+    [ ! -e "$_f7_dat/applications/.folio-pdf.desktop.tmp.88888" ] || fail "stale desktop temp file should be cleaned on uninstall"
+    pass "stale .folio-pdf.desktop.tmp.* files are cleaned up on install and uninstall"
+
+    # Test 25 (Finding 8): symlinked empty install/config directories report "(is a symlink)"
+    _f8_home="$WORK_DIR/home-f8-symlink"
+    _f8_cfg="$_f8_home/.config"
+    _f8_dat="$_f8_home/.local/share"
+    _f8_real_root="$WORK_DIR/f8-real-root"
+    _f8_real_cfg="$WORK_DIR/f8-real-cfg"
+    mkdir -p "$_f8_cfg" "$_f8_dat" "$_f8_real_root" "$_f8_real_cfg"
+    ln -sfn "$_f8_real_root" "$_f8_dat/folio"
+    ln -sfn "$_f8_real_cfg" "$_f8_cfg/folio"
+    printf 'vault = "%s"\n' "$VAULT_DIR" > "$_f8_cfg/folio/config.toml"
+    HOME="$_f8_home" XDG_CONFIG_HOME="$_f8_cfg" XDG_DATA_HOME="$_f8_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    _out=$(HOME="$_f8_home" XDG_CONFIG_HOME="$_f8_cfg" XDG_DATA_HOME="$_f8_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --purge --yes 2>&1)
+    [ -L "$_f8_dat/folio" ] || fail "symlinked install root should be kept"
+    [ -L "$_f8_cfg/folio" ] || fail "symlinked config dir should be kept"
+    assert_contains "$_out" "Kept install directory $_f8_dat/folio (is a symlink)." "install dir symlink message"
+    assert_contains "$_out" "Kept config directory $_f8_cfg/folio (is a symlink)." "config dir symlink message"
+    assert_not_contains "$_out" "contains other files" "symlinked empty folders should not say contains other files"
+    pass "symlinked empty install/config dirs are kept with accurate symlink message"
+
+    # Test 26 (Finding 9): desktop entry Exec= is properly quoted when path contains a space
+    _f9_home="$WORK_DIR/my home"
+    _f9_cfg="$_f9_home/.config"
+    _f9_dat="$_f9_home/.local/share"
+    mkdir -p "$_f9_home"
+    HOME="$_f9_home" XDG_CONFIG_HOME="$_f9_cfg" XDG_DATA_HOME="$_f9_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V2" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    _space_desktop=$(cat "$_f9_dat/applications/folio-pdf.desktop")
+    assert_contains "$_space_desktop" "Exec=\"$_f9_dat/folio/current/bin/folio-app\"" "Exec= with space must be quoted"
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$_f9_dat/applications/folio-pdf.desktop" || fail "desktop-file-validate rejected spaced Exec="
+    fi
+    if command -v gio >/dev/null 2>&1; then
+        gio launch "$_f9_dat/applications/folio-pdf.desktop" >/dev/null 2>&1 || fail "gio launch failed on spaced Exec="
+    fi
+    HOME="$_f9_home" XDG_CONFIG_HOME="$_f9_cfg" XDG_DATA_HOME="$_f9_dat" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" uninstall --yes >/dev/null 2>&1
+    [ ! -e "$_f9_dat/applications/folio-pdf.desktop" ] || fail "spaced quoted folio-pdf.desktop should be recognized and removed on uninstall"
+    pass "desktop entry quotes Exec= with spaces, validates cleanly, and uninstalls cleanly"
+
+    # Test 27 (Finding 10): SIGTERM mid --force reinstall keeps Folio working
+    _f10_home="$WORK_DIR/home-f10-term"
+    _f10_cfg="$_f10_home/.config"
+    _f10_dat="$_f10_home/.local/share"
+    _trap_bin="$WORK_DIR/trap-bin"
+    _real_mv=$(command -v mv)
+    mkdir -p "$_f10_home" "$_trap_bin"
+    HOME="$_f10_home" XDG_CONFIG_HOME="$_f10_cfg" XDG_DATA_HOME="$_f10_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" --yes >/dev/null 2>&1
+    cat > "$_trap_bin/mv" <<EOF
+#!/bin/sh
+case "\${1:-}|\${2:-}" in
+    */versions/0.2.0|*/versions/.old-0.2.0-*)
+        kill -TERM "\$PPID"
+        exit 143
+        ;;
+esac
+exec "$_real_mv" "\$@"
+EOF
+    chmod +x "$_trap_bin/mv"
+    _rc=0
+    HOME="$_f10_home" XDG_CONFIG_HOME="$_f10_cfg" XDG_DATA_HOME="$_f10_dat" \
+        PATH="$_trap_bin:$PATH" FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" install --force --yes >/dev/null 2>&1 || _rc=$?
+    [ "$_rc" -ne 0 ] || fail "interrupted --force reinstall should exit non-zero"
+    assert_eq "$("$_f10_home/.local/bin/folio-pdf" --version)" "folio 0.2.0" "folio-pdf must still work after interrupted --force reinstall"
+    # Re-running install --force cleans up leftover staging dir
+    HOME="$_f10_home" XDG_CONFIG_HOME="$_f10_cfg" XDG_DATA_HOME="$_f10_dat" \
+        FOLIO_ARCHIVE="$ARCHIVE_V1" FOLIO_SHA256SUMS="$SUMS_FILE" \
+        FOLIO_SKIP_DEPS=1 sh "$INSTALLER" install --force --yes >/dev/null 2>&1
+    assert_eq "$(readlink "$_f10_dat/folio/current")" "versions/0.2.0" "current restored to versions/0.2.0"
+    _f10_count=$(find "$_f10_dat/folio/versions" -mindepth 1 -maxdepth 1 | wc -l | tr -d '[:space:]')
+    assert_eq "$_f10_count" "1" "leftover staging dir pruned after re-running --force"
+    pass "interrupted --force reinstall leaves Folio working and recovers cleanly"
+
     printf '\nAll %d tests passed.\n' "$TESTS_RUN"
 }
 
