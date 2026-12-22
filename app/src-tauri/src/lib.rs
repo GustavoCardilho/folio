@@ -1,5 +1,6 @@
 pub mod config;
 pub mod converter;
+pub mod merger;
 pub mod notes;
 pub mod obsidian;
 
@@ -16,10 +17,12 @@ use crate::converter::{
     default_worker_count, ConversionProgressEvent, ConversionQueue, ConvertBatchRequest,
     DEFAULT_FLUSH_INTERVAL, PROGRESS_EVENT,
 };
+use crate::merger::{MergeError, MergeReport, Merger, PdfSummary, MERGE_PROGRESS_EVENT};
 use crate::notes::{NoteDocument, NoteError, NoteSummary};
 
 struct AppState {
     queue: ConversionQueue,
+    merger: Merger,
 }
 
 #[tauri::command]
@@ -141,6 +144,56 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|err| format!("failed to open the link: {err}"))
 }
 
+#[tauri::command]
+async fn inspect_pdfs(paths: Vec<String>) -> Result<Vec<PdfSummary>, String> {
+    off_thread(move || merger::inspect(paths)).await
+}
+
+#[tauri::command]
+async fn merge_pdfs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    inputs: Vec<String>,
+    output: String,
+) -> Result<MergeReport, MergeError> {
+    // Reserved before leaving this thread, so that a cancel right after counts.
+    let job = state.merger.start()?;
+    off_thread(move || {
+        job.run(inputs, output, |progress| {
+            let _ = app.emit(MERGE_PROGRESS_EVENT, progress);
+        })
+    })
+    .await
+    .map_err(MergeError::internal)?
+}
+
+#[tauri::command]
+fn cancel_merge(state: State<'_, AppState>) {
+    state.merger.cancel();
+}
+
+#[tauri::command]
+async fn open_pdf(app: AppHandle, path: String) -> Result<(), String> {
+    off_thread(move || {
+        let path = merger::existing_pdf(&path)?;
+        app.opener()
+            .open_path(path, None::<&str>)
+            .map_err(|err| format!("failed to open the PDF: {err}"))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
+    off_thread(move || {
+        let path = merger::existing_pdf(&path)?;
+        app.opener()
+            .reveal_item_in_dir(path)
+            .map_err(|err| format!("failed to show the file: {err}"))
+    })
+    .await?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -151,6 +204,7 @@ pub fn run() {
             });
             app.manage(AppState {
                 queue: ConversionQueue::new(default_worker_count(), DEFAULT_FLUSH_INTERVAL, emit),
+                merger: Merger::default(),
             });
             Ok(())
         })
@@ -168,7 +222,12 @@ pub fn run() {
             read_note,
             read_note_image,
             resolve_note_link,
-            open_external
+            open_external,
+            inspect_pdfs,
+            merge_pdfs,
+            cancel_merge,
+            open_pdf,
+            reveal_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio desktop app");
