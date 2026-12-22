@@ -3667,6 +3667,416 @@ def build_en_centered_math() -> tuple[pymupdf.Document, dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
+# 6 and 7. Tables: booktabs, no rules, inside a column, full grid
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Column:
+    """A text column that grows downwards; `y` is the next baseline."""
+
+    page: pymupdf.Page
+    x0: float
+    y: float
+    width: float
+
+    def text(
+        self,
+        runs: str | Sequence[Run],
+        *,
+        font: str = "tiro",
+        size: float = 10.0,
+        leading: float = 13.2,
+        align: str = "justify",
+        after: float = 7.0,
+    ) -> None:
+        if isinstance(runs, str):
+            runs = [Run(runs, font=font, size=size)]
+        self.y = draw_paragraph(
+            self.page,
+            runs,
+            x0=self.x0,
+            y=self.y,
+            width=self.width,
+            leading=leading,
+            align=align,
+            space_font=font,
+            space_size=size,
+            after=after,
+        )
+
+    def heading(self, text: str) -> None:
+        self.y += 3.0
+        self.text(text, font="tibo", size=13.0, leading=16.0, align="left", after=4.0)
+
+    def caption(self, text: str, after: float = 8.0) -> None:
+        self.text(text, font="tiit", size=9.0, leading=11.5, align="left", after=after)
+
+
+def _draw_cell(
+    page: pymupdf.Page, runs: str | Sequence[Run], x0: float, x1: float, y: float, align: str, size: float = 9.0
+) -> None:
+    """Draw one line of a table cell between `x0` and `x1`."""
+    if isinstance(runs, str):
+        runs = [Run(runs, size=size)]
+    draw_word_line(page, _tokenize_runs(runs), x0=x0, y=y, width=x1 - x0, align=align, space_size=size)
+
+
+def _rule(page: pymupdf.Page, x0: float, x1: float, y: float, width: float = 0.5) -> None:
+    page.draw_line((x0, y), (x1, y), color=BLACK, width=width)
+
+
+def _bold(text: str, size: float = 9.0) -> list[Run]:
+    return [Run(text, font="tibo", size=size)]
+
+
+def _power(factor: str, exponent: str, font: str = "tiro") -> list[Run]:
+    return [Run(f"{factor} \u00d7 10", font=font, size=9.0), sup(exponent, font=font, size=6.5)]
+
+
+def _draw_booktabs_table(page: pymupdf.Page, x0: float, y0: float) -> float:
+    """Horizontal rules only, a header over pairs of columns, and empty cells."""
+    xs = [x0, x0 + 150, x0 + 200, x0 + 250, x0 + 325, x0 + 400]
+    right = xs[-1]
+    step = 13.0
+    _rule(page, x0, right, y0, 0.9)
+    _draw_cell(page, "BLEU", xs[1], xs[3], y0 + 11, "center")
+    _draw_cell(page, "Training cost (FLOPs)", xs[3], xs[5], y0 + 11, "center")
+    _rule(page, xs[1] + 6, xs[3] - 6, y0 + 15, 0.4)
+    _rule(page, xs[3] + 6, xs[5] - 6, y0 + 15, 0.4)
+    _draw_cell(page, "System", xs[0] + 6, xs[1], y0 + 26, "left")
+    for i, label in enumerate(("EN-DE", "EN-FR", "EN-DE", "EN-FR"), start=1):
+        _draw_cell(page, label, xs[i], xs[i + 1], y0 + 26, "center")
+    _rule(page, x0, right, y0 + 31)
+
+    rows: list[list[str | list[Run]]] = [
+        ["ByteWave [1]", "23.8", "", "", ""],
+        ["Deep Memory [2]", "", "39.2", "", _power("1.0", "20")],
+        ["Recurrent + RL [3]", "24.6", "39.9", _power("2.3", "19"), _power("1.4", "20")],
+        ["Deep Memory Ensemble [2]", "", "40.4", "", _power("8.0", "20")],
+        ["Folio (base)", "27.3", "38.1", _power("3.3", "18", "tibo"), _power("4.1", "18", "tibo")],
+        ["Folio (large)", _bold("28.4"), _bold("41.8"), _power("2.3", "19"), ""],
+    ]
+    y = y0 + 31
+    for r, row in enumerate(rows):
+        if r in (3, 4):
+            y += 4
+            _rule(page, x0, right, y)
+        y += step
+        _draw_cell(page, row[0], xs[0] + 6, xs[1], y - 2, "left")
+        for c in range(1, 5):
+            if row[c]:
+                _draw_cell(page, row[c], xs[c], xs[c + 1], y - 2, "center")
+    y += 4
+    _rule(page, x0, right, y, 0.9)
+    return y
+
+
+def build_en_tables() -> tuple[pymupdf.Document, dict[str, str]]:
+    doc = pymupdf.open()
+    margin = 72.0
+    body_w = LETTER_W - 2 * margin
+    header = ("Moreau and Tanaka", "Reading Tables Without Guesswork")
+
+    # --- Page 1 ---
+    p1 = doc.new_page(width=LETTER_W, height=LETTER_H)
+    draw_running_chrome(p1, 1, *header, margin_x=margin, show_header=False)
+    col = _Column(p1, margin, 76.0, body_w)
+    col.text("Reading Tables Without Guesswork", font="tibo", size=17.0, leading=21.0, align="center", after=5.0)
+    col.text("Claire Moreau, Kenji Tanaka", size=10.5, align="center", after=2.0)
+    col.text("Document Analysis Group, Lakeside University, 2025", font="tiit", size=9.0, align="center", after=14.0)
+    inner = _Column(p1, margin + 20, col.y, body_w - 40)
+    inner.text("Abstract", font="tibo", size=11.0, align="left", after=2.0)
+    inner.text(
+        "Tables in scientific articles rarely draw every line of their grid. We study how much of the "
+        "structure can be recovered from the few rules that are drawn and from the white space shared "
+        "by all rows, and report results on two typical layouts.",
+        size=9.5,
+        leading=12.5,
+        after=4.0,
+    )
+    inner.text(
+        [
+            Run("Keywords: ", font="tibo", size=9.0),
+            Run("table recognition, document layout, translation", font="tiit", size=9.0),
+        ],
+        size=9.0,
+        align="left",
+        after=14.0,
+    )
+    col.y = inner.y
+    col.heading("1. Introduction")
+    col.text(
+        "Readers follow the columns of a table without effort, even when only three horizontal lines are "
+        "printed. Programs that read the same page often lose the empty cells, and every value after them "
+        "moves to the wrong column."
+    )
+    col.heading("2. Translation Quality")
+    col.text(
+        "Table 1 compares translation systems by quality and training cost. Several articles report a "
+        "single language pair, so many cells are empty. The header groups the columns in pairs."
+    )
+    col.y += 4.0
+    col.caption("Table 1: Translation quality and training cost. Empty cells were not reported.")
+    col.y = _draw_booktabs_table(p1, margin + 34, col.y) + 24.0
+    col.text(
+        "The large model improves the best published result on both pairs. The base model needs an order of "
+        "magnitude fewer operations than any recurrent system."
+    )
+    assert col.y < LETTER_H - 60.0, f"en-tables p1 overflow: {col.y}"
+
+    # --- Page 2 ---
+    p2 = doc.new_page(width=LETTER_W, height=LETTER_H)
+    draw_running_chrome(p2, 2, *header, margin_x=margin, show_header=True)
+    col = _Column(p2, margin, 72.0, body_w)
+    col.heading("3. Size of the Model")
+    col.text(
+        "Table 2 shows the effect of the number of layers. It is printed without a single line, and only the "
+        "alignment of the numbers tells the columns apart."
+    )
+    col.y += 4.0
+    col.caption("Table 2: Accuracy, memory, and time per page for models of different sizes.", after=10.0)
+    x = [margin + 60, margin + 150, margin + 230, margin + 310, margin + 390]
+    rows = [
+        ("Layers", "Accuracy", "Memory (MB)", "Time (ms)"),
+        ("2", "81.4", "96", "3.1"),
+        ("4", "86.0", "188", "5.8"),
+        ("8", "88.7", "371", "11.2"),
+        ("16", "88.9", "740", "22.5"),
+    ]
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            _draw_cell(p2, value, x[c], x[c + 1] - 14, col.y, "right")
+        col.y += 13.5
+    col.y += 12.0
+    col.text("Accuracy stops growing after eight layers, while memory and time keep doubling.")
+    col.heading("4. Conclusion")
+    col.text(
+        "Rules and white space together are enough to rebuild both layouts. Neither table needs vertical "
+        "lines, and no value has to be guessed."
+    )
+    col.heading("References")
+    draw_references(
+        p2,
+        [
+            ("[1]", [Run("N. Kalb and L. Espeholt. Translation in linear time. 2016.", size=9.0)]),
+            ("[2]", [Run("J. Zhou and Y. Cao. Deep recurrent models with fast connections. 2016.", size=9.0)]),
+            ("[3]", [Run("Y. Wu and M. Schuster. Bridging human and machine translation. 2016.", size=9.0)]),
+        ],
+        x0=margin,
+        y=col.y,
+        width=body_w,
+    )
+
+    metadata = {
+        "title": "Reading Tables Without Guesswork",
+        "author": "Claire Moreau; Kenji Tanaka",
+        "subject": "Table recognition",
+        "keywords": "table recognition, document layout, translation",
+        "creator": "Folio Fixture Generator",
+        "producer": "Folio Fixture Generator",
+        "creationDate": "D:20250610090000Z",
+        "modDate": "D:20250610090000Z",
+    }
+    return doc, metadata
+
+
+def _draw_grid_table(
+    page: pymupdf.Page, x0: float, y0: float, widths: Sequence[float], rows: Sequence[Sequence[str]]
+) -> float:
+    """Every border drawn, shaded header, and cells that wrap (as from a word processor)."""
+    xs = [x0]
+    for w in widths:
+        xs.append(xs[-1] + w)
+    leading, pad = 11.5, 5.0
+    y = y0
+    for r, row in enumerate(rows):
+        font = "tibo" if r == 0 else "tiro"
+        wrapped = [
+            wrap_runs([Run(cell, font=font, size=9.0)], widths[c] - 2 * pad, space_font=font, space_size=9.0)
+            for c, cell in enumerate(row)
+        ]
+        height = max(len(lines) for lines in wrapped) * leading + 7.0
+        for c, lines in enumerate(wrapped):
+            box = pymupdf.Rect(xs[c], y, xs[c + 1], y + height)
+            page.draw_rect(box, color=BLACK, fill=LIGHT_GRAY if r == 0 else None, width=0.5)
+            for i, line in enumerate(lines):
+                draw_word_line(
+                    page,
+                    line,
+                    x0=xs[c] + pad,
+                    y=y + 11.5 + i * leading,
+                    width=widths[c] - 2 * pad,
+                    align="left",
+                    space_font=font,
+                    space_size=9.0,
+                )
+        y += height
+    return y
+
+
+def build_pt_tables_two_column() -> tuple[pymupdf.Document, None]:
+    doc = pymupdf.open()
+    margin = 52.0
+    gutter = 23.0
+    full_w = A4_W - 2 * margin
+    col_w = (full_w - gutter) / 2.0
+    right_x = margin + col_w + gutter
+    header = ("Almeida e Duarte", "Práticas de Revisão de Código em Equipes Pequenas")
+
+    # --- Page 1: a table with horizontal rules inside the left column ---
+    p1 = doc.new_page(width=A4_W, height=A4_H)
+    draw_running_chrome(p1, 1, *header, margin_x=margin, show_header=False)
+    top = _Column(p1, margin, 74.0, full_w)
+    top.text(
+        "Práticas de Revisão de Código em Equipes Pequenas",
+        font="tibo", size=17.0, leading=21.0, align="center", after=5.0,
+    )
+    top.text("Beatriz Almeida, Rafael Duarte", size=10.5, align="center", after=2.0)
+    top.text(
+        "Departamento de Computação, Universidade Federal do Vale, 2025",
+        font="tiit", size=9.0, align="center", after=12.0,
+    )
+    inner = _Column(p1, margin + 22, top.y, full_w - 44)
+    inner.text("Resumo", font="tibo", size=11.0, align="center", after=2.0)
+    inner.text(
+        "A revisão de código é comum em empresas grandes, mas pouco se sabe sobre equipes com menos de dez "
+        "pessoas. Este trabalho acompanhou três equipes durante seis meses e descreve como elas revisam, "
+        "quanto tempo gastam e quais defeitos encontram.",
+        size=9.5, leading=12.5, after=4.0,
+    )
+    inner.text(
+        [
+            Run("Palavras-chave: ", font="tibo", size=9.0),
+            Run("revisão de código; engenharia de software; equipes pequenas.", font="tiit", size=9.0),
+        ],
+        size=9.0, align="left", after=20.0,
+    )
+
+    left = _Column(p1, margin, inner.y, col_w)
+    left.heading("1. Introdução")
+    left.text(
+        "Revisar o código de colegas ajuda a encontrar defeitos e a espalhar o conhecimento sobre o sistema. "
+        "Em equipes pequenas, porém, cada revisão ocupa uma parte maior do tempo disponível."
+    )
+    left.text(
+        "A Tabela 1 resume as três equipes acompanhadas. Todas usam o mesmo serviço de hospedagem e registram "
+        "as revisões na própria ferramenta."
+    )
+    left.y += 6.0
+    xs = [margin + 14, margin + 86, margin + 146, margin + 214]
+    _rule(p1, xs[0], xs[3], left.y, 0.9)
+    for c, label in enumerate(("Equipe", "Pessoas", "Revisões")):
+        _draw_cell(p1, label, xs[c] + (5 if c == 0 else 0), xs[c + 1], left.y + 11, "left" if c == 0 else "center")
+    _rule(p1, xs[0], xs[3], left.y + 16)
+    left.y += 16.0
+    for row in (("Azul", "4", "212"), ("Verde", "7", "538"), ("Laranja", "9", "")):
+        left.y += 13.0
+        for c, value in enumerate(row):
+            if value:
+                _draw_cell(p1, value, xs[c] + (5 if c == 0 else 0), xs[c + 1], left.y - 2, "left" if c == 0 else "center")
+    left.y += 4.0
+    _rule(p1, xs[0], xs[3], left.y, 0.9)
+    left.y += 14.0
+    left.caption("Tabela 1: Equipes acompanhadas. A equipe Laranja não registrou o total.", after=12.0)
+    left.text(
+        "As entrevistas foram gravadas com autorização e transcritas pelos autores. Nenhum nome de pessoa ou "
+        "de empresa aparece nos dados publicados."
+    )
+
+    right = _Column(p1, right_x, inner.y, col_w)
+    right.heading("2. Método")
+    right.text(
+        "O estudo combinou a leitura dos registros com entrevistas curtas. Primeiro foram reunidas todas as "
+        "revisões abertas no período, com o autor, o revisor e a duração de cada uma."
+    )
+    right.text(
+        "Depois, duas pessoas classificaram os comentários de forma independente. As divergências foram "
+        "resolvidas em reuniões semanais, até que as duas classificações fossem iguais."
+    )
+    right.text(
+        "Por fim, cada equipe recebeu um relatório com os próprios números e comentou os resultados. Esses "
+        "comentários ajudaram a explicar as diferenças entre as equipes."
+    )
+    right.text(
+        "O período de seis meses incluiu ao menos duas entregas de cada equipe, o que permitiu comparar "
+        "semanas tranquilas com semanas de maior pressão."
+    )
+
+    # --- Page 2: a full grid across both columns ---
+    p2 = doc.new_page(width=A4_W, height=A4_H)
+    draw_running_chrome(p2, 2, *header, margin_x=margin, show_header=True)
+    top = _Column(p2, margin, 72.0, full_w)
+    top.caption("Tabela 2: Etapas da revisão observadas nas equipes.", after=0.0)
+    end = _draw_grid_table(
+        p2,
+        margin,
+        top.y - 3.0,
+        (86.0, 236.0, 64.0, full_w - 386.0),
+        [
+            ("Etapa", "Descrição", "Duração", "Responsável"),
+            (
+                "Preparação",
+                "O autor divide a alteração em partes pequenas, escreve um resumo do objetivo e confere se os "
+                "testes automáticos passaram.",
+                "15 min",
+                "Autor",
+            ),
+            (
+                "Leitura",
+                "O revisor lê a alteração inteira antes de comentar e anota as dúvidas que não consegue "
+                "resolver sozinho.",
+                "40 min",
+                "Revisor convidado",
+            ),
+            ("Discussão", "Autor e revisor conversam sobre os comentários.", "", "Autor e revisor"),
+            (
+                "Integração",
+                "A alteração é incorporada ao sistema depois de aprovada.",
+                "5 min",
+                "Autor",
+            ),
+        ],
+    )
+    left = _Column(p2, margin, end + 26.0, col_w)
+    left.heading("3. Resultados")
+    left.text(
+        "A Tabela 2 descreve as etapas comuns às três equipes. A leitura ocupa a maior parte do tempo, e a "
+        "discussão varia tanto que nenhuma equipe conseguiu estimar a sua duração."
+    )
+    left.text(
+        "Alterações com menos de cem linhas foram revisadas no mesmo dia em quase todos os casos. As maiores "
+        "esperaram, em média, três dias por um revisor."
+    )
+    left.heading("4. Conclusão")
+    left.text(
+        "Equipes pequenas revisam com frequência e sem processos pesados. Dividir as alterações foi a prática "
+        "que mais reduziu o tempo de espera."
+    )
+    right = _Column(p2, right_x, end + 26.0, col_w)
+    right.text(
+        "Os defeitos mais citados foram casos extremos sem tratamento e nomes pouco claros. Problemas de "
+        "desempenho quase não apareceram nos comentários."
+    )
+    right.text(
+        "As pessoas entrevistadas valorizam mais o aprendizado do que os defeitos encontrados, sobretudo as "
+        "que entraram na equipe há menos de um ano."
+    )
+    right.heading("Referências")
+    draw_references(
+        p2,
+        [
+            ("[1]", [Run("A. Bacchelli e C. Bird. Expectativas e resultados da revisão de código. 2013.", size=9.0)]),
+            ("[2]", [Run("P. Rigby e M. Storey. Revisão aberta em projetos de software livre. 2011.", size=9.0)]),
+        ],
+        x0=right_x,
+        y=right.y,
+        width=col_w,
+    )
+    return doc, None
+
+
+# ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
 
@@ -3677,6 +4087,8 @@ GENERATORS = [
     ("en-figures.pdf", build_en_figures),
     ("pt-figures-two-column.pdf", build_pt_figures_two_column),
     ("en-centered-math.pdf", build_en_centered_math),
+    ("en-tables.pdf", build_en_tables),
+    ("pt-tables-two-column.pdf", build_pt_tables_two_column),
 ]
 
 
