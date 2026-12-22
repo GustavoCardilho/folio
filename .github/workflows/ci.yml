@@ -178,3 +178,27 @@ jobs:
           if echo "$out" | grep -E '^install\.sh: [0-9]+:|syntax error|parameter not set'; then
             echo "install.sh hit a shell error" >&2; exit 1
           fi
+
+  # Compiles the setup program around a fake archive (no Rust build) and runs it.
+  setup:
+    name: Windows setup program
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Folio-Setup.exe from a fake archive
+        shell: powershell
+        run: |
+          $version = (Get-Content -Raw .\VERSION).Trim()
+          .\scripts\new-fake-archive.ps1 -Version $version -OutDir dist
+          .\scripts\build-setup.ps1 -Archive "dist\folio-$version-x86_64-pc-windows-msvc.zip" -OutDir dist
+
+      # From PowerShell 7 on purpose: its PSModulePath must not reach install.ps1.
+      - name: Install, update and uninstall with it
+        shell: pwsh
+        env:
+          FOLIO_SKIP_DEPS: "1"
+        run: |
+          $version = (Get-Content -Raw .\VERSION).Trim()
+          .\scripts\test-setup.ps1 -Setup dist\Folio-Setup.exe -Version $version -SkipConversion
