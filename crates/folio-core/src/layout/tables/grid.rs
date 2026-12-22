@@ -110,7 +110,7 @@ impl<'a> Grid<'a> {
         if let Some(framed) = grid.framed_columns(header) {
             grid.columns = framed;
         }
-        split_joined_cells(&mut grid.lines, &grid.columns, words);
+        split_joined_cells(&mut grid.lines, &grid.columns, words, &grid.vertical);
         grid.group_titles = grid.has_group_titles();
         grid.row_pitch = grid.find_row_pitch();
         grid.straddled = (0..grid.lines.len()).any(|l| grid.is_straddled(l));
@@ -699,7 +699,18 @@ impl<'a> Grid<'a> {
                 header[i + 1..].iter().map(|&b| self.place(&self.lines[b])).collect();
             let labelled =
                 |c: usize| below.iter().flatten().any(|p| p.first <= c && c <= p.last);
+            // The name of a group may also be under its labels. A label alone,
+            // centered beside both lines, may come between them.
+            let above = header[..i].iter().rev().map(|&a| self.place(&self.lines[a]));
+            let above: Vec<Vec<Placed>> =
+                above.filter(|a| below.is_empty() && a.len() > 1).take(1).collect();
             for p in 0..placed.len() {
+                if let Some((first, last)) = self.repeated_span(&placed, p, &above) {
+                    for cell in &mut row[first..=last] {
+                        cell.push(placed[p].segment.words.clone());
+                    }
+                    continue;
+                }
                 let (first, last) = self.header_span(line, &placed, p, &below, &labelled);
                 // The next line of a wrapped title is as wide, and no label.
                 let own_label = |c: usize| {
@@ -956,6 +967,7 @@ impl<'a> Grid<'a> {
                 continue;
             }
             let continues = label.is_empty()
+                && !self.is_label_around(*l)
                 && previous.is_some_and(|p| self.continues(p, *l) || self.completes_row(p, *l));
             if !continues || rows.is_empty() {
                 rows.push(empty());
@@ -1088,10 +1100,28 @@ impl<'a> Grid<'a> {
             && error.baseline - value.baseline <= value.size.max(row.size) * 3.0
     }
 
-    /// Whether `line` is of the same row as `previous` in a table that sets the
-    /// error of a value under it, inside the cell: some row has to show that by
-    /// being centered. In others the errors are rows of their own.
+    /// Whether the lines from `top` are one row whose label has two lines, with
+    /// the values centered beside them: as near to one line as to the other,
+    /// and nearer than two lines of text are.
+    fn is_label_around(&self, top: usize) -> bool {
+        let Some([upper, row, lower]) = self.lines.get(top..top + 3) else { return false };
+        let is_label = |line: &TableLine| matches!(self.place(line)[..], [ref p] if p.last == 0);
+        let (before, after) = (row.baseline - upper.baseline, lower.baseline - row.baseline);
+        is_label(upper)
+            && is_label(lower)
+            && self.place(row).iter().all(|p| p.first > 0)
+            && (before - after).abs() <= row.size * 0.15
+            && before.max(after) <= row.size * 0.8
+    }
+
+    /// Whether `line` is of the same row as `previous` though it is no wrapped
+    /// cell: the middle or end of [`Self::is_label_around`], or an error in a
+    /// table that sets the error of a value under it, inside the cell. Some row
+    /// has to show that by being centered; in others the errors are rows.
     fn completes_row(&self, previous: usize, line: usize) -> bool {
+        if self.is_label_around(previous) || (previous > 0 && self.is_label_around(previous - 1)) {
+            return true;
+        }
         if !self.straddled {
             return false;
         }
@@ -1507,8 +1537,9 @@ fn find_columns(lines: &[TableLine], header: usize) -> Vec<Column> {
 
 /// Cut segments that hold the cells of several columns because these are only
 /// a word space apart in this line. A text that spans the columns also has
-/// spaces near their gutters, so every piece must line up with its column.
-fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word]) {
+/// spaces near their gutters, so every piece must line up with its column. And
+/// where the line between two columns stops, their cells are merged.
+fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word], vertical: &[Rect]) {
     let mut known: Vec<Vec<(f32, f32)>> = vec![Vec::new(); columns.len()];
     for segment in lines.iter().flat_map(|l| &l.segments) {
         if let [c] = overlapped(columns, segment)[..] {
@@ -1521,8 +1552,22 @@ fn split_joined_cells(lines: &mut [TableLine], columns: &[Column], words: &[Word
         if covered * 2 < columns.len() {
             continue;
         }
+        let merged = |segment: &Segment| {
+            overlapped(columns, segment).windows(2).any(|pair| {
+                let (a, b) = (columns[pair[0]].x1, columns[pair[1]].x0);
+                let between = |r: &&Rect| {
+                    let x = (r.x0 + r.x1) * 0.5;
+                    x >= a - 1.0 && x <= b + 1.0 && r.height() >= line.size
+                };
+                vertical.iter().any(|r| between(&r)) && !rule_between(vertical, a, b, line.y)
+            })
+        };
         let mut segments = Vec::with_capacity(line.segments.len());
         for segment in std::mem::take(&mut line.segments) {
+            if merged(&segment) {
+                segments.push(segment);
+                continue;
+            }
             match split_at_gutters(&segment, columns, words, line.size) {
                 Some(pieces) if {
                     // The space between words of one text is about 0.25 em.

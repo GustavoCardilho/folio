@@ -1080,3 +1080,59 @@ fn labels_at_the_left_of_their_groups_share_one_rule() {
     let found = tables(&page(runs, rules));
     assert_eq!(found[0][0], ["Setor", "2023 I", "2023 II", "2023 III", "2024 I"]);
 }
+
+#[test]
+fn values_between_the_two_lines_of_their_label_are_one_row() {
+    let xs = [104.0, 260.0, 340.0];
+    let mut runs = cells(&[&["Construct", "Alpha", "AVE"], &["Marketing", "0.774", "0.822"]], &xs, 200.0, 16.0);
+    runs.push(run("Investment in digital", 104.0, 229.0, 10.0));
+    runs.extend([run("0.612", 260.0, 235.0, 10.0), run("0.672", 340.0, 235.0, 10.0)]);
+    runs.push(run("technology", 104.0, 241.0, 10.0));
+    runs.extend(cells(&[&["Performance", "0.775", "0.599"]], &xs, 254.0, 16.0));
+    let rules = [188.0, 205.0, 260.0].map(|y| hline(100.0, 380.0, y)).to_vec();
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Construct", "Alpha", "AVE"],
+            ["Marketing", "0.774", "0.822"],
+            ["Investment in digital technology", "0.612", "0.672"],
+            ["Performance", "0.775", "0.599"],
+        ]]
+    );
+}
+
+#[test]
+fn the_name_of_a_group_can_be_under_its_labels() {
+    let xs = [104.0, 200.0, 250.0, 300.0, 350.0];
+    let mut runs = cells(&[&["", "Mean", "Dev", "Mean", "Dev"]], &xs, 200.0, 14.0);
+    runs.push(run("Region", 104.0, 207.0, 10.0));
+    runs.extend([run("All", 225.0, 214.0, 10.0), run("Against life", 305.0, 214.0, 10.0)]);
+    runs.extend(cells(&[&["North", "1.2", "0.7", "0.1", "1.0"], &["South", "1.3", "0.6", "0.2", "1.1"]], &xs, 232.0, 14.0));
+    let mut rules = [188.0, 219.0, 252.0].map(|y| hline(100.0, 380.0, y)).to_vec();
+    rules.push(hline(195.0, 380.0, 204.0));
+    assert_eq!(
+        tables(&page(runs, rules))[0][0],
+        ["Region", "Mean All", "Dev All", "Mean Against life", "Dev Against life"]
+    );
+}
+
+#[test]
+fn a_merged_label_is_not_cut_at_the_gutter_below_it() {
+    // "Contra a" ends where the first column does, "propriedade" starts with
+    // the second: only the line between them, which stops, tells.
+    let mut runs = vec![run("Contra a propriedade", 200.0, 214.0, 10.0)];
+    let split = 200.0 + width("Contra a", 10.0);
+    let xs = [104.0, split + 2.5];
+    for (r, row) in [["Variável", "Desvio"], ["Norte", "0,123456789"], ["Sul", "0,223456789"], ["Leste", "0,323456789"]].iter().enumerate() {
+        let y = if r == 0 { 200.0 } else { 216.0 + r as f32 * 14.0 };
+        runs.push(run(row[0], xs[0], y, 10.0));
+        runs.push(flush_right(if r == 0 { "Média" } else { "230,4" }, split, y));
+        runs.push(run(row[1], xs[1], y, 10.0));
+    }
+    let mut rules = [188.0, 219.0, 264.0].map(|y| hline(100.0, 300.0, y)).to_vec();
+    rules.push(hline(180.0, 300.0, 204.0));
+    rules.extend([vline(180.0, 188.0, 264.0), vline(split + 1.2, 188.0, 204.0), vline(split + 1.2, 219.0, 264.0)]);
+    let found = tables(&page(runs, rules));
+    assert_eq!(found[0][1], ["Norte", "230,4", "0,123456789"]);
+    assert!(found[0][0][1].contains("Contra a propriedade"), "{:?}", found[0][0]);
+}
