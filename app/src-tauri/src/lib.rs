@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod config;
 pub mod converter;
+pub mod flows;
 pub mod live;
 pub mod merger;
 pub mod notes;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use folio_cli::inputs::Expansion;
-use folio_cli::live::LiveWriter;
+use folio_cli::live::{LivePayload, LiveWriter};
 use folio_cli::ConvertOptions;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -39,7 +40,7 @@ struct AppState {
     pdf_tools: PdfTools,
     pdf_views: PdfViewStore,
     live: Option<live::LiveWatcher>,
-    agent: AgentManager,
+    agent: Arc<AgentManager>,
 }
 
 #[tauri::command]
@@ -471,9 +472,19 @@ pub fn run() {
             let emit = Arc::new(move |events: Vec<ConversionProgressEvent>| {
                 let _ = emit_app.emit(PROGRESS_EVENT, events);
             });
+            let agent = Arc::new(AgentManager::new());
+            let flow_engine = flows::commands::engine(app.handle(), Arc::clone(&agent));
             let live_app = app.handle().clone();
-            let live = match live::LiveWatcher::start(live::DEFAULT_POLL_INTERVAL, move |events| {
-                let _ = live_app.emit(live::LIVE_EVENTS_EVENT, events);
+            let live_flows = flow_engine.clone();
+            let live = match live::LiveWatcher::start(live::DEFAULT_POLL_INTERVAL, move |mut events| {
+                if let Some(engine) = &live_flows {
+                    engine.on_live(&events);
+                }
+                // The pages hear about flows from the engine, as `flow-event`.
+                events.retain(|e| !matches!(e.payload, LivePayload::Flows { .. } | LivePayload::Run { .. }));
+                if !events.is_empty() {
+                    let _ = live_app.emit(live::LIVE_EVENTS_EVENT, events);
+                }
             }) {
                 Ok(watcher) => Some(watcher),
                 Err(err) => {
@@ -488,8 +499,12 @@ pub fn run() {
                 pdf_tools: PdfTools::default(),
                 pdf_views: PdfViewStore::default(),
                 live,
-                agent: AgentManager::new(),
+                agent,
             });
+            if let Some(engine) = &flow_engine {
+                engine.start();
+            }
+            app.manage(flows::commands::Flows(flow_engine));
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
@@ -532,7 +547,23 @@ pub fn run() {
             reveal_file,
             agent_list,
             agent_send,
-            agent_stop
+            agent_stop,
+            flows::commands::flow_catalogue,
+            flows::commands::flow_templates,
+            flows::commands::flow_validate,
+            flows::commands::flow_list,
+            flows::commands::flow_get,
+            flows::commands::flow_save,
+            flows::commands::flow_remove,
+            flows::commands::flow_enable,
+            flows::commands::flow_run,
+            flows::commands::flow_test,
+            flows::commands::flow_open_test_folder,
+            flows::commands::flow_cancel,
+            flows::commands::flow_answer,
+            flows::commands::flow_waiting,
+            flows::commands::flow_runs,
+            flows::commands::flow_set_default_agent
         ])
         .build(tauri::generate_context!())
         .expect("error while building Folio desktop app")
@@ -540,6 +571,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app_handle.state::<AppState>();
                 state.pdf_views.close_all();
+                // First: a killed agent must not look like a step that failed.
+                if let Some(engine) = &app_handle.state::<flows::commands::Flows>().0 {
+                    engine.shutdown();
+                }
                 state.agent.stop_all();
                 if let Some(watcher) = &state.live {
                     watcher.stop();
