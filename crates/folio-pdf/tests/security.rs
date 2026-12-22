@@ -78,6 +78,7 @@ fn protect_and_unlock_roundtrip_with_aes256_and_external_verification() {
     assert_eq!(report.output, locked);
     assert_eq!(report.pages, 1);
     assert_eq!(report.bytes, fs::metadata(&locked).unwrap().len());
+    assert!(!report.signed_input);
     assert_no_tmp_files(case.dir.path());
 
     // Verify in MuPDF: requires password, rejects wrong password, opens with password
@@ -128,6 +129,7 @@ fn protect_and_unlock_roundtrip_with_aes256_and_external_verification() {
     let unlock_report = unlock(&locked, Some(password), &unlocked, false, &never).unwrap();
     assert_eq!(unlock_report.pages, 1);
     assert_eq!(unlock_report.bytes, fs::metadata(&unlocked).unwrap().len());
+    assert!(!unlock_report.signed_input);
     assert_eq!(inspect(&unlocked).pages, Some(1));
     assert_eq!(inspect(&unlocked).problem, None);
     let plain_doc = PdfDocument::open(unlocked.to_str().unwrap()).unwrap();
@@ -170,18 +172,83 @@ fn reprotects_already_protected_pdf_and_unlocks_owner_restricted_pdf() {
     assert_eq!(inspect_with(&locked2, Some(first_pw)).problem, Some(PdfProblem::WrongPassword));
     assert_eq!(inspect_with(&locked2, Some(second_pw)).pages, Some(1));
 
-    // Owner-restricted PDF (empty user password): unlock with None removes /Encrypt
+    // Owner-restricted PDF (empty user password):
+    // - unlock with None returns ToolError::Restricted
+    // - unlock with Some("") or wrong password returns ToolError::WrongPassword
+    // - unlock with the owner password succeeds and removes /Encrypt
     let restricted = case.path("restricted.pdf");
     let mut opts = PdfWriteOptions::default();
-    opts.set_encryption(Encryption::Aes256).set_owner_password("owner").set_user_password("");
+    opts.set_encryption(Encryption::Aes256).set_owner_password("owner-secret").set_user_password("");
     PdfDocument::open(plain.to_str().unwrap())
         .unwrap()
         .save_with_options(restricted.to_str().unwrap(), opts)
         .unwrap();
     let cleared = case.path("cleared.pdf");
-    unlock(&restricted, None, &cleared, false, &never).unwrap();
+    let err = unlock(&restricted, None, &cleared, false, &never).unwrap_err();
+    assert!(matches!(err, ToolError::Restricted(ref p) if p == &restricted), "got {err:?}");
+    assert!(!cleared.exists());
+
+    let err = unlock(&restricted, Some(""), &cleared, false, &never).unwrap_err();
+    assert!(matches!(err, ToolError::WrongPassword(ref p) if p == &restricted), "got {err:?}");
+    assert!(!cleared.exists());
+
+    let wrong_owner = "not-the-owner-999";
+    let err = unlock(&restricted, Some(wrong_owner), &cleared, false, &never).unwrap_err();
+    assert!(matches!(err, ToolError::WrongPassword(ref p) if p == &restricted), "got {err:?}");
+    assert!(!err.to_string().contains(wrong_owner));
+    assert!(!cleared.exists());
+
+    let report = unlock(&restricted, Some("owner-secret"), &cleared, false, &never).unwrap();
+    assert!(!report.signed_input);
     let doc = PdfDocument::open(cleared.to_str().unwrap()).unwrap();
     assert!(doc.trailer().unwrap().get_dict("Encrypt").unwrap().is_none());
+    assert_no_tmp_files(case.dir.path());
+}
+
+#[test]
+fn protect_and_unlock_report_signed_input() {
+    let case = Case::new();
+    let signed = case.path("signed.pdf");
+    let stream = "BT /F1 12 Tf 72 700 Td (Signed) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /SigFlags 3 >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> >> /Annots [6 0 R] >>"
+            .to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /FT /Sig /T (sig) /V 7 0 R /Type /Annot /Subtype /Widget /Rect [0 0 9 9] >>".to_string(),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >>".to_string(),
+    ];
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(data.len());
+        data.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = data.len();
+    data.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        data.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    data.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    fs::write(&signed, data).unwrap();
+
+    let never = AtomicBool::new(false);
+    let locked = case.path("signed-locked.pdf");
+    let protect_report = protect(&signed, None, "senha-1234", &locked, false, &never).unwrap();
+    assert!(protect_report.signed_input);
+
+    let unlocked = case.path("signed-unlocked.pdf");
+    let unlock_report = unlock(&locked, Some("senha-1234"), &unlocked, false, &never).unwrap();
+    assert!(unlock_report.signed_input);
     assert_no_tmp_files(case.dir.path());
 }
 

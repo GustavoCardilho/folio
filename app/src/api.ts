@@ -15,9 +15,24 @@ import type {
   MergeReport,
   PdfSummary,
 } from "./tools/merge-pdf/types.ts";
+import type {
+  PageSearchHits,
+  PdfViewInfo,
+  PlannedPart,
+  ProtectPdfRequest,
+  SecurityReport,
+  SinglePdfSummary,
+  SplitPdfRequest,
+  SplitPlanRequest,
+  SplitProgress,
+  SplitReport,
+  TextLine,
+  UnlockPdfRequest,
+} from "./tools/pdf-tool/types.ts";
 
 const PROGRESS_EVENT = "conversion-progress";
 const MERGE_PROGRESS_EVENT = "merge-progress";
+const SPLIT_PROGRESS_EVENT = "split-progress";
 
 export async function getConfig(): Promise<AppConfig> {
   return invoke<AppConfig>("get_config");
@@ -88,6 +103,84 @@ export async function cancelMerge(): Promise<void> {
   return invoke<void>("cancel_merge");
 }
 
+/** Inspect one PDF with an optional password. Never logs or persists passwords. */
+export async function inspectPdf(
+  path: string,
+  password: string | null = null,
+): Promise<SinglePdfSummary> {
+  return invoke<SinglePdfSummary>("inspect_pdf", { path, password });
+}
+
+/** Preview the exact output files of a split plan without writing to disk. */
+export async function planSplitPdf(request: SplitPlanRequest): Promise<PlannedPart[]> {
+  return invoke<PlannedPart[]>("plan_split_pdf", { request });
+}
+
+/** Split one PDF into parts. Rejects with a `PdfToolError`. */
+export async function splitPdf(request: SplitPdfRequest): Promise<SplitReport> {
+  return invoke<SplitReport>("split_pdf", { request });
+}
+
+/** Encrypt one PDF with AES-256. Rejects with a `PdfToolError`. */
+export async function protectPdf(request: ProtectPdfRequest): Promise<SecurityReport> {
+  return invoke<SecurityReport>("protect_pdf", { request });
+}
+
+/** Save an unencrypted copy of one PDF. Rejects with a `PdfToolError`. */
+export async function unlockPdf(request: UnlockPdfRequest): Promise<SecurityReport> {
+  return invoke<SecurityReport>("unlock_pdf", { request });
+}
+
+export async function cancelPdfTool(): Promise<void> {
+  return invoke<void>("cancel_pdf_tool");
+}
+
+export async function onSplitProgress(
+  handler: (progress: SplitProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<SplitProgress>(SPLIT_PROGRESS_EVENT, (ev) => {
+    handler(ev.payload);
+  });
+}
+
+/** Open a PDF for viewing in the backend and receive an opaque document handle. */
+export async function pdfViewOpen(
+  path: string,
+  password: string | null = null,
+): Promise<PdfViewInfo> {
+  return invoke<PdfViewInfo>("pdf_view_open", { path, password });
+}
+
+/** Close an open PDF viewer handle, releasing its backend document and auth state. */
+export async function pdfViewClose(id: string): Promise<boolean> {
+  return invoke<boolean>("pdf_view_close", { id });
+}
+
+/** Render a 1-based page to raw PNG bytes over binary IPC (never base64). */
+export async function pdfViewRender(
+  id: string,
+  page: number,
+  scale: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = await invoke<ArrayBuffer | number[]>("pdf_view_render", { id, page, scale });
+  return new Uint8Array(bytes);
+}
+
+/** Extract reading-order text lines and CropBox-relative boxes for one page. */
+export async function pdfViewText(id: string, page: number): Promise<TextLine[]> {
+  return invoke<TextLine[]>("pdf_view_text", { id, page });
+}
+
+/** Search text across every page of an open PDF handle. */
+export async function pdfViewSearch(id: string, query: string): Promise<PageSearchHits[]> {
+  return invoke<PageSearchHits[]>("pdf_view_search", { id, query });
+}
+
+/** Check whether the PDF backing `id` changed or vanished on disk. */
+export async function pdfViewCheckChanged(id: string): Promise<boolean> {
+  return invoke<boolean>("pdf_view_check_changed", { id });
+}
+
 /** Open a PDF in the system's default viewer. */
 export async function openPdf(path: string): Promise<void> {
   return invoke<void>("open_pdf", { path });
@@ -98,9 +191,12 @@ export async function revealFile(path: string): Promise<void> {
   return invoke<void>("reveal_file", { path });
 }
 
-export async function pickSavePdfPath(defaultPath?: string): Promise<string | null> {
+export async function pickSavePdfPath(
+  defaultPath?: string,
+  title = "Salvar PDF mesclado",
+): Promise<string | null> {
   const selected = await save({
-    title: "Salvar PDF mesclado",
+    title,
     defaultPath,
     filters: [
       {
@@ -108,6 +204,34 @@ export async function pickSavePdfPath(defaultPath?: string): Promise<string | nu
         extensions: ["pdf"],
       },
     ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSinglePdfFile(title = "Escolher um PDF"): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [
+      {
+        name: strings.dialogs.pdfFilterName,
+        extensions: ["pdf"],
+      },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickOutputFolder(
+  defaultPath?: string | null,
+  title = "Escolher pasta de destino",
+): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title,
+    defaultPath: defaultPath ?? undefined,
   });
   return typeof selected === "string" ? selected : null;
 }

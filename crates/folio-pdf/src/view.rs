@@ -318,6 +318,38 @@ impl PdfView {
         i32::try_from(page - 1)
             .map_err(|err| ToolError::Internal(format!("page index overflow: {err}")))
     }
+
+    /// Renders 1-based `page` to a premultiplied RGBA pixmap (transparent
+    /// background) at the bounded scale matching [`Self::render`], returning
+    /// `(pixmap, effective_scale, page_size)`.
+    pub(crate) fn render_rgba(
+        &self,
+        page: u32,
+        scale: f32,
+    ) -> Result<(mupdf::Pixmap, f32, PageSize), ToolError> {
+        let idx = self.page_index(page)?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(ToolError::Internal("render scale must be finite and positive".into()));
+        }
+        let pdf_page = self
+            .doc
+            .0
+            .load_pdf_page(idx)
+            .map_err(|err| ToolError::Internal(format!("failed to load page {page}: {err}")))?;
+        let bounds = pdf_page
+            .bounds()
+            .map_err(|err| ToolError::Internal(format!("failed to read page {page} bounds: {err}")))?;
+        let size = PageSize {
+            width: (bounds.x1 - bounds.x0).max(0.0),
+            height: (bounds.y1 - bounds.y0).max(0.0),
+        };
+        let effective = bounded_scale(bounds, scale);
+        let matrix = Matrix::new_scale(effective, effective);
+        let pixmap = pdf_page
+            .to_pixmap(&matrix, &Colorspace::device_rgb(), true, true)
+            .map_err(|err| ToolError::Internal(format!("failed to render page {page}: {err}")))?;
+        Ok((pixmap, effective, size))
+    }
 }
 
 fn bounded_scale(bounds: mupdf::Rect, requested: f32) -> f32 {
