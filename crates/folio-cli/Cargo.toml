@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 folio-core.workspace = true
+folio-flow.workspace = true
 folio-pdf.workspace = true
 folio-text.workspace = true
 anyhow.workspace = true

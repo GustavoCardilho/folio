@@ -1,312 +1,379 @@
+//! `workflow`: the flows the desktop app runs (see `folio_cli::flows`).
+
 use crate::commands::common::is_agent_session;
 use crate::commands::{abs_path_string, print_json, CliError};
-use clap::{Args, Subcommand, ValueEnum};
-use folio_cli::automations::{
-    Automation, AutomationError, AutomationStore, CreatedBy, EventOutcome, NewAutomation, Trigger,
-};
-use folio_cli::live::{LivePayload, LiveWriter};
-use serde::Serialize;
-use std::path::PathBuf;
+use clap::{Args, Subcommand};
+use folio_cli::flows::{describe_problem, parse_flow, trigger_of, Editor, FlowError, FlowStore};
+use folio_cli::live::{FlowChange, JobOrigin, LivePayload, LiveWriter};
+use folio_flow::{catalogue, validate, Flow, BUILTIN_TEMPLATE_VARS, MAX_ITEMS_PER_STEP};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 #[derive(Args)]
-pub struct AutomationArgs {
-    /// Print one JSON object to stdout instead of human-readable output.
-    #[arg(long, global = true)]
-    pub json: bool,
-
+pub struct WorkflowArgs {
     #[command(subcommand)]
-    pub command: AutomationCommand,
+    pub command: WorkflowCommand,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum EventOutcomeArg {
-    Done,
-    Failed,
+/// A flow, given as text or in a file.
+#[derive(Args)]
+pub struct FlowInput {
+    /// The flow as JSON. With or without it, print one JSON object to stdout.
+    #[arg(long, value_name = "FLOW", num_args = 0..=1, default_missing_value = "")]
+    pub json: Option<String>,
+    /// Read the flow from a file (`-` for standard input).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
 }
 
-impl From<EventOutcomeArg> for EventOutcome {
-    fn from(value: EventOutcomeArg) -> Self {
-        match value {
-            EventOutcomeArg::Done => EventOutcome::Done,
-            EventOutcomeArg::Failed => EventOutcome::Failed,
-        }
-    }
+#[derive(Args)]
+pub struct JsonFlag {
+    /// Print one JSON object to stdout instead of human-readable output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Subcommand)]
-pub enum AutomationCommand {
-    /// Save a new automation (always created disabled).
-    Add {
-        /// Human-readable name for the automation.
-        #[arg(long)]
-        name: String,
-        /// Instruction for the agent to run.
-        #[arg(long)]
-        prompt: String,
-        /// Preferred agent (`claude`, `codex`, `agy`). Omit for default.
-        #[arg(long)]
-        agent: Option<String>,
-        /// Trigger only when run manually (default).
-        #[arg(long, conflicts_with_all = ["folder", "daily", "on_event", "tools", "name_contains"])]
-        manual: bool,
-        /// Trigger when a new PDF appears in this folder.
-        #[arg(long, conflicts_with_all = ["manual", "daily", "on_event", "tools", "name_contains"])]
-        folder: Option<PathBuf>,
-        /// Trigger once per day at HH:MM (24-hour local time).
-        #[arg(long, value_name = "HH:MM", conflicts_with_all = ["manual", "folder", "on_event", "tools", "name_contains"])]
-        daily: Option<String>,
-        /// Trigger when a Folio job finishes (`done`) or fails (`failed`).
-        #[arg(long, value_enum, conflicts_with_all = ["manual", "folder", "daily"])]
-        on_event: Option<EventOutcomeArg>,
-        /// Filter `--on-event` to specific Folio tool(s) (repeatable; omit for any tool).
-        #[arg(long = "tool", requires = "on_event")]
-        tools: Vec<String>,
-        /// Filter `--on-event` to jobs whose file name contains this text.
-        #[arg(long, requires = "on_event")]
-        name_contains: Option<String>,
+pub enum WorkflowCommand {
+    /// List all saved flows.
+    List {
+        #[command(flatten)]
+        out: JsonFlag,
     },
-    /// List all saved automations.
-    List,
-    /// Show details for one automation.
-    Show { id: String },
-    /// Enable a saved automation (refused inside agent sessions).
-    Enable { id: String },
-    /// Disable a saved automation.
-    Disable { id: String },
-    /// Remove a saved automation (refused inside agent sessions).
-    Remove { id: String },
+    /// Show one flow, its problems and its last runs.
+    Show {
+        id: String,
+        #[command(flatten)]
+        out: JsonFlag,
+    },
+    /// Save a new flow (always created off).
+    Add {
+        #[command(flatten)]
+        flow: FlowInput,
+    },
+    /// Replace a saved flow (inside agent sessions, only one that is off).
+    Update {
+        id: String,
+        #[command(flatten)]
+        flow: FlowInput,
+    },
+    /// List what is wrong with a saved flow, or with one given as JSON.
+    Validate {
+        id: Option<String>,
+        #[command(flatten)]
+        flow: FlowInput,
+    },
+    /// Remove a saved flow (refused inside agent sessions).
+    Remove {
+        id: String,
+        #[command(flatten)]
+        out: JsonFlag,
+    },
+    /// Ask the open Folio app to run a flow now, with these files.
+    Run {
+        id: String,
+        files: Vec<PathBuf>,
+        #[command(flatten)]
+        out: JsonFlag,
+    },
+    /// Turn a flow on (refused inside agent sessions).
+    Enable {
+        id: String,
+        #[command(flatten)]
+        out: JsonFlag,
+    },
+    /// Turn a flow off.
+    Disable {
+        id: String,
+        #[command(flatten)]
+        out: JsonFlag,
+    },
+    /// List the steps a flow can have, with their inputs, outputs and parameters.
+    Steps {
+        #[command(flatten)]
+        out: JsonFlag,
+    },
 }
 
-#[derive(Serialize)]
-struct AutomationItemOutput {
-    ok: bool,
-    automation: Automation,
+impl WorkflowArgs {
+    pub fn wants_json(&self) -> bool {
+        match &self.command {
+            WorkflowCommand::Add { flow }
+            | WorkflowCommand::Update { flow, .. }
+            | WorkflowCommand::Validate { flow, .. } => flow.json.is_some(),
+            WorkflowCommand::List { out }
+            | WorkflowCommand::Show { out, .. }
+            | WorkflowCommand::Remove { out, .. }
+            | WorkflowCommand::Run { out, .. }
+            | WorkflowCommand::Enable { out, .. }
+            | WorkflowCommand::Disable { out, .. }
+            | WorkflowCommand::Steps { out } => out.json,
+        }
+    }
 }
 
-#[derive(Serialize)]
-struct AutomationListOutput {
-    ok: bool,
-    automations: Vec<Automation>,
+impl FlowInput {
+    fn read(&self) -> Result<Option<Flow>, CliError> {
+        let text = self.json.as_deref().unwrap_or("").trim();
+        let raw = match (&self.file, text) {
+            (Some(_), text) if !text.is_empty() => {
+                return Err(CliError::new("invalid_args", "pass the flow in --json or in --file, not in both"));
+            }
+            (Some(path), _) => read_file(path)?,
+            (None, "") => return Ok(None),
+            (None, text) => text.to_string(),
+        };
+        parse_flow(&raw).map(Some).map_err(map_error)
+    }
+
+    fn require(&self) -> Result<Flow, CliError> {
+        self.read()?
+            .ok_or_else(|| CliError::new("invalid_args", "pass the flow with --json '<flow>' or --file <path>"))
+    }
 }
 
-#[derive(Serialize)]
-struct AutomationRemovedOutput {
-    ok: bool,
-    removed: Automation,
+fn read_file(path: &Path) -> Result<String, CliError> {
+    let read = if path == Path::new("-") {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).map(|_| text)
+    } else {
+        std::fs::read_to_string(path)
+    };
+    read.map_err(|e| CliError::new("io_error", format!("cannot read {}: {e}", path.display())))
 }
 
-pub fn run(args: AutomationArgs) -> Result<(), CliError> {
-    let json = args.json;
-    let store = AutomationStore::default_store().map_err(map_error)?;
+pub fn run(args: WorkflowArgs) -> Result<(), CliError> {
+    let json = args.wants_json();
+    let store = FlowStore::default_store().map_err(map_error)?;
+    let editor = if is_agent_session() { Editor::Agent } else { Editor::User };
     match args.command {
-        AutomationCommand::Add {
-            name,
-            prompt,
-            agent,
-            manual: _,
-            folder,
-            daily,
-            on_event,
-            tools,
-            name_contains,
-        } => {
-            let trigger = if let Some(outcome) = on_event {
-                Trigger::Event {
-                    tools,
-                    outcome: outcome.into(),
-                    name_contains,
+        WorkflowCommand::List { .. } => list(&store, json),
+        WorkflowCommand::Show { id, .. } => show(&store, &id, json),
+        WorkflowCommand::Add { flow } => {
+            let flow = store.create(flow.require()?, editor).map_err(map_error)?;
+            changed(&flow.id, FlowChange::Added);
+            print_flow("added", &flow, json)
+        }
+        WorkflowCommand::Update { id, flow } => {
+            let flow = store.save(Flow { id, ..flow.require()? }, editor).map_err(map_error)?;
+            changed(&flow.id, FlowChange::Saved);
+            print_flow("updated", &flow, json)
+        }
+        WorkflowCommand::Validate { id, flow } => {
+            let flow = match (id, flow.read()?) {
+                (Some(_), Some(_)) => {
+                    return Err(CliError::new("invalid_args", "pass a flow id or a flow, not both"));
                 }
-            } else if let Some(dir) = folder {
-                Trigger::Folder {
-                    path: abs_path_string(&dir),
+                (Some(id), None) => store.get(&id).map_err(map_error)?,
+                (None, Some(flow)) => flow,
+                (None, None) => {
+                    return Err(CliError::new("invalid_args", "pass a flow id, --json '<flow>' or --file <path>"));
                 }
-            } else if let Some(at) = daily {
-                Trigger::Daily { at }
-            } else {
-                Trigger::Manual
             };
-            let created_by = if is_agent_session() {
-                CreatedBy::Agent
-            } else {
-                CreatedBy::User
-            };
-            let automation = store
-                .add(NewAutomation {
-                    name,
-                    prompt,
-                    agent,
-                    trigger,
-                    enabled: false,
-                    created_by,
-                })
-                .map_err(map_error)?;
-            notify_automations_changed();
+            let problems = validate(&flow);
             if json {
-                print_json(&AutomationItemOutput {
-                    ok: true,
-                    automation,
-                })?;
+                print_json(&json!({ "ok": true, "valid": problems.is_empty(), "problems": problems }))?;
+            } else if problems.is_empty() {
+                println!("   valid  {}", flow.name);
             } else {
-                println!(
-                    "   added  {}  {} (disabled)",
-                    automation.id, automation.name
-                );
+                print_problems(&flow);
             }
             Ok(())
         }
-        AutomationCommand::List => {
-            let automations = store.list().map_err(map_error)?;
-            if json {
-                print_json(&AutomationListOutput {
-                    ok: true,
-                    automations,
-                })?;
-            } else if automations.is_empty() {
-                println!("no automations");
-            } else {
-                for a in &automations {
-                    let state = if a.enabled { "enabled " } else { "disabled" };
-                    println!(
-                        "  {}  {state}  {:24}  {}",
-                        a.id,
-                        format_trigger(&a.trigger),
-                        a.name
-                    );
-                }
-            }
-            Ok(())
-        }
-        AutomationCommand::Show { id } => {
-            let automation = store
-                .get(&id)
-                .map_err(map_error)?
-                .ok_or_else(|| CliError::new("not_found", format!("automation not found: {id}")))?;
-            if json {
-                print_json(&AutomationItemOutput {
-                    ok: true,
-                    automation,
-                })?;
-            } else {
-                println!("id:         {}", automation.id);
-                println!("name:       {}", automation.name);
-                println!(
-                    "status:     {}",
-                    if automation.enabled {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                );
-                if let Some(reason) = &automation.disabled_reason {
-                    println!("reason:     {reason}");
-                }
-                println!("trigger:    {}", format_trigger(&automation.trigger));
-                println!(
-                    "agent:      {}",
-                    automation.agent.as_deref().unwrap_or("default")
-                );
-                println!(
-                    "created_by: {}",
-                    match automation.created_by {
-                        CreatedBy::User => "user",
-                        CreatedBy::Agent => "agent",
-                    }
-                );
-                println!("failures:   {}", automation.failures);
-                println!("runs:       {}", automation.runs.len());
-                println!("prompt:     {}", automation.prompt);
-            }
-            Ok(())
-        }
-        AutomationCommand::Enable { id } => {
-            if is_agent_session() {
-                return Err(CliError::new(
-                    "forbidden",
-                    "agents cannot enable automations; ask the user to enable it in Folio",
-                ));
-            }
-            let automation = store.set_enabled(&id, true).map_err(map_error)?;
-            notify_automations_changed();
-            if json {
-                print_json(&AutomationItemOutput {
-                    ok: true,
-                    automation,
-                })?;
-            } else {
-                println!(" enabled  {}  {}", automation.id, automation.name);
-            }
-            Ok(())
-        }
-        AutomationCommand::Disable { id } => {
-            let automation = store.set_enabled(&id, false).map_err(map_error)?;
-            notify_automations_changed();
-            if json {
-                print_json(&AutomationItemOutput {
-                    ok: true,
-                    automation,
-                })?;
-            } else {
-                println!("disabled  {}  {}", automation.id, automation.name);
-            }
-            Ok(())
-        }
-        AutomationCommand::Remove { id } => {
-            if is_agent_session() {
-                return Err(CliError::new(
-                    "forbidden",
-                    "agents cannot remove automations; ask the user to remove it in Folio",
-                ));
-            }
+        WorkflowCommand::Remove { id, .. } => {
+            refuse_agent(editor, "remove flows; ask the user to remove it in Folio")?;
             let removed = store.remove(&id).map_err(map_error)?;
-            notify_automations_changed();
+            changed(&id, FlowChange::Removed);
             if json {
-                print_json(&AutomationRemovedOutput { ok: true, removed })?;
+                print_json(&json!({ "ok": true, "removed": removed }))
             } else {
                 println!(" removed  {}  {}", removed.id, removed.name);
+                Ok(())
             }
-            Ok(())
         }
+        WorkflowCommand::Enable { id, .. } => {
+            refuse_agent(editor, "turn flows on; ask the user to review it and turn it on in Folio")?;
+            let flow = store.set_enabled(&id, true).map_err(map_error)?;
+            changed(&id, FlowChange::Enabled);
+            print_flow("enabled", &flow, json)
+        }
+        WorkflowCommand::Disable { id, .. } => {
+            let flow = store.set_enabled(&id, false).map_err(map_error)?;
+            changed(&id, FlowChange::Disabled);
+            print_flow("disabled", &flow, json)
+        }
+        WorkflowCommand::Run { id, files, .. } => run_flow(&store, editor, &id, &files, json),
+        WorkflowCommand::Steps { .. } => steps(json),
     }
 }
 
-fn notify_automations_changed() {
-    LiveWriter::new().emit(LivePayload::Automations);
-}
-
-fn format_trigger(trigger: &Trigger) -> String {
-    match trigger {
-        Trigger::Event {
-            tools,
-            outcome,
-            name_contains,
-        } => {
-            let out = match outcome {
-                EventOutcome::Done => "done",
-                EventOutcome::Failed => "failed",
-            };
-            let tool_part = if tools.is_empty() {
-                "*".to_string()
-            } else {
-                tools.join(",")
-            };
-            match name_contains {
-                Some(filter) => format!("event:{tool_part}:{out}~{filter}"),
-                None => format!("event:{tool_part}:{out}"),
-            }
-        }
-        Trigger::Folder { path } => format!("folder:{path}"),
-        Trigger::Daily { at } => format!("daily:{at}"),
-        Trigger::Manual => "manual".to_string(),
+fn refuse_agent(editor: Editor, what: &str) -> Result<(), CliError> {
+    match editor {
+        Editor::Agent => Err(CliError::new("forbidden", format!("agents cannot {what}"))),
+        Editor::User => Ok(()),
     }
 }
 
-fn map_error(err: AutomationError) -> CliError {
-    let code = match &err {
-        AutomationError::NotFound(_) => "not_found",
-        AutomationError::Invalid(_) => "invalid_args",
-        AutomationError::LockTimeout(_) => "busy",
-        AutomationError::Io(_) => "io_error",
-        AutomationError::Parse(_) => "invalid_store",
+/// Tells the open apps. Never fails: they also look at the store by themselves.
+fn changed(id: &str, change: FlowChange) {
+    LiveWriter::new().emit(LivePayload::Flows { id: Some(id.to_string()), change: Some(change) });
+}
+
+fn list(store: &FlowStore, json: bool) -> Result<(), CliError> {
+    let flows = store.list().map_err(map_error)?;
+    if json {
+        let flows: Vec<Value> = flows
+            .iter()
+            .map(|flow| {
+                json!({
+                    "id": flow.id,
+                    "name": flow.name,
+                    "enabled": flow.enabled,
+                    "createdBy": flow.created_by,
+                    "trigger": trigger_of(flow).map(|t| json!({ "kind": t.kind, "params": t.params })),
+                    "steps": flow.nodes.len(),
+                    "valid": validate(flow).is_empty(),
+                })
+            })
+            .collect();
+        return print_json(&json!({ "ok": true, "flows": flows }));
+    }
+    if flows.is_empty() {
+        println!("no flows");
+    }
+    for flow in &flows {
+        let trigger = trigger_of(flow).map_or("no trigger", |t| t.kind.as_str());
+        println!("  {}  {:3}  {trigger:16}  {}", flow.id, if flow.enabled { "on" } else { "off" }, flow.name);
+    }
+    Ok(())
+}
+
+fn show(store: &FlowStore, id: &str, json: bool) -> Result<(), CliError> {
+    let flow = store.get(id).map_err(map_error)?;
+    let state = store.states().map_err(map_error)?.remove(id).unwrap_or_default();
+    let runs = store.runs(id).map_err(map_error)?;
+    if json {
+        // Newest first, and only what tells how they went: the app shows the rest.
+        let runs: Vec<Value> = runs
+            .iter()
+            .rev()
+            .map(|run| {
+                json!({
+                    "runId": run.record.run_id,
+                    "status": run.record.status,
+                    "startedAtMs": run.record.started_at_ms,
+                    "finishedAtMs": run.record.finished_at_ms,
+                    "error": run.record.error,
+                    "savedFiles": run.record.saved_files,
+                })
+            })
+            .collect();
+        return print_json(&json!({
+            "ok": true,
+            "problems": validate(&flow),
+            "disabledReason": state.disabled_reason,
+            "runs": runs,
+            "flow": flow,
+        }));
+    }
+    println!("id:      {}", flow.id);
+    println!("name:    {}", flow.name);
+    println!("status:  {}", if flow.enabled { "on" } else { "off" });
+    if let Some(reason) = state.disabled_reason {
+        println!("reason:  {}", json!(reason).as_str().unwrap_or_default());
+    }
+    for node in &flow.nodes {
+        println!("step:    {}  {}", node.id, node.kind);
+    }
+    println!("runs:    {}", runs.len());
+    print_problems(&flow);
+    Ok(())
+}
+
+fn run_flow(
+    store: &FlowStore,
+    editor: Editor,
+    id: &str,
+    files: &[PathBuf],
+    json: bool,
+) -> Result<(), CliError> {
+    let origin = match (JobOrigin::from_env(), editor) {
+        (JobOrigin::Cli, Editor::Agent) => JobOrigin::Chat,
+        (origin, _) => origin,
     };
-    CliError::new(code, err.to_string())
+    if origin == JobOrigin::Automation {
+        return Err(CliError::new("forbidden", "a flow cannot run another flow"));
+    }
+    let flow = store.get(id).map_err(map_error)?;
+    let problems = validate(&flow);
+    if !problems.is_empty() {
+        return Err(map_error(FlowError::Problems(problems)));
+    }
+    // Otherwise an agent could write a flow and run it before anyone saw it.
+    if origin == JobOrigin::Chat && !flow.enabled {
+        return Err(CliError::new(
+            "needs_user",
+            "agents can only run flows that are on; ask the user to review it and turn it on in Folio",
+        ));
+    }
+    if files.len() > MAX_ITEMS_PER_STEP {
+        return Err(CliError::new("invalid_args", format!("at most {MAX_ITEMS_PER_STEP} files")));
+    }
+    for file in files {
+        let document = file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("md"));
+        if !document || !file.is_file() {
+            return Err(CliError::new(
+                "invalid_args",
+                format!("only existing .pdf or .md files can be used: {}", file.display()),
+            ));
+        }
+    }
+    let files: Vec<String> = files.iter().map(|file| abs_path_string(file)).collect();
+    let asked = LiveWriter::new().emit(LivePayload::Run { origin, flow: flow.id.clone(), files: files.clone() });
+    if asked == 0 {
+        return Err(CliError::new("no_app", "no open Folio app found; start Folio first"));
+    }
+    if json {
+        print_json(&json!({ "ok": true, "asked": flow.id, "files": files }))
+    } else {
+        println!("   asked  {}  {}", flow.id, flow.name);
+        Ok(())
+    }
+}
+
+fn steps(json: bool) -> Result<(), CliError> {
+    if json {
+        return print_json(&json!({
+            "ok": true,
+            "steps": catalogue(),
+            "variables": BUILTIN_TEMPLATE_VARS,
+        }));
+    }
+    for step in catalogue() {
+        let params: Vec<&str> = step.params.iter().map(|p| p.name).collect();
+        println!("  {:18}  {}", step.kind, params.join(", "));
+    }
+    Ok(())
+}
+
+fn print_flow(verb: &str, flow: &Flow, json: bool) -> Result<(), CliError> {
+    if json {
+        return print_json(&json!({ "ok": true, "flow": flow, "problems": validate(flow) }));
+    }
+    println!("{verb:>8}  {}  {} ({})", flow.id, flow.name, if flow.enabled { "on" } else { "off" });
+    print_problems(flow);
+    Ok(())
+}
+
+fn print_problems(flow: &Flow) {
+    for problem in validate(flow) {
+        println!(" problem  {}", describe_problem(&problem));
+    }
+}
+
+fn map_error(err: FlowError) -> CliError {
+    CliError::new(err.code(), err.to_string())
 }

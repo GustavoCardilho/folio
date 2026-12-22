@@ -5,14 +5,15 @@
 //!       └─ folio_text::extract (Rust) ──► raw runs ───────┴► layout ► markdown ► note
 //! ```
 
-pub mod automations;
 pub mod config;
 mod crossref;
 mod engine;
+pub mod flows;
 pub mod inputs;
 mod library;
 pub mod live;
 pub mod note_safety;
+pub mod note_writer;
 
 pub use library::{Library, SkipReason};
 

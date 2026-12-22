@@ -32,6 +32,7 @@ pub const VALID_SHOW_TOOLS: &[&str] = &[
     "protect-pdf",
     "unlock-pdf",
     "automations",
+    "flows",
 ];
 
 /// Tool names emitted in `job` live events and matched by event triggers.
@@ -140,7 +141,32 @@ pub enum LivePayload {
         #[serde(default)]
         files: Vec<String>,
     },
-    Automations,
+    /// The saved flows changed.
+    Flows {
+        /// The flow that changed, and how.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<FlowChange>,
+    },
+    /// Asks the open app to run a flow now.
+    Run {
+        #[serde(default = "default_deserialized_origin")]
+        origin: JobOrigin,
+        flow: String,
+        #[serde(default)]
+        files: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowChange {
+    Added,
+    Saved,
+    Enabled,
+    Disabled,
+    Removed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,21 +827,48 @@ mod tests {
             })
         );
 
-        let automations = LiveEvent {
+        let flows = LiveEvent {
             v: 1,
             run: "abc".into(),
             at: 0,
-            payload: LivePayload::Automations,
+            payload: LivePayload::Flows {
+                id: Some("f1".into()),
+                change: Some(FlowChange::Added),
+            },
         };
         assert_eq!(
-            serde_json::to_value(&automations).unwrap(),
+            serde_json::to_value(&flows).unwrap(),
             json!({
                 "v": 1,
                 "run": "abc",
                 "at": 0,
-                "type": "automations"
+                "type": "flows",
+                "id": "f1",
+                "change": "added"
             })
         );
+
+        let run = LiveEvent {
+            v: 1,
+            run: "abc".into(),
+            at: 0,
+            payload: LivePayload::Run {
+                origin: JobOrigin::Cli,
+                flow: "f1".into(),
+                files: vec!["/abs/a.pdf".into()],
+            },
+        };
+        let json = json!({
+            "v": 1,
+            "run": "abc",
+            "at": 0,
+            "type": "run",
+            "origin": "cli",
+            "flow": "f1",
+            "files": ["/abs/a.pdf"]
+        });
+        assert_eq!(serde_json::to_value(&run).unwrap(), json);
+        assert_eq!(LiveEvent::parse_line(&json.to_string()), Some(run));
     }
 
     #[test]
@@ -856,7 +909,7 @@ mod tests {
     fn parse_line_ignores_unknown_versions_types_and_bad_json() {
         assert!(LiveEvent::parse_line("").is_none());
         assert!(LiveEvent::parse_line("not json").is_none());
-        assert!(LiveEvent::parse_line(r#"{"v":2,"run":"x","at":0,"type":"automations"}"#).is_none());
+        assert!(LiveEvent::parse_line(r#"{"v":2,"run":"x","at":0,"type":"flows"}"#).is_none());
         assert!(LiveEvent::parse_line(r#"{"v":1,"run":"x","at":0,"type":"future_event"}"#).is_none());
         assert!(LiveEvent::parse_line(
             r#"{"v":1,"run":"x","at":0,"type":"open","path":"/a.pdf","extra":true}"#
@@ -888,20 +941,20 @@ mod tests {
 
             {
                 let mut f = OpenOptions::new().append(true).open(&path).unwrap();
-                f.write_all(br#"{"v":1,"run":"r1","at":1,"type":"auto"#).unwrap();
+                f.write_all(br#"{"v":1,"run":"r1","at":1,"type":"flo"#).unwrap();
             }
             assert!(live.poll_events().is_empty(), "incomplete line must wait");
 
             {
                 let mut f = OpenOptions::new().append(true).open(&path).unwrap();
                 f.write_all(
-                    b"mations\"}\n{\"v\":1,\"run\":\"r1\",\"at\":2,\"type\":\"open\",\"path\":\"/a.pdf\",\"page\":2}\n",
+                    b"ws\"}\n{\"v\":1,\"run\":\"r1\",\"at\":2,\"type\":\"open\",\"path\":\"/a.pdf\",\"page\":2}\n",
                 )
                 .unwrap();
             }
             let events = live.poll_events();
             assert_eq!(events.len(), 2);
-            assert_eq!(events[0].payload, LivePayload::Automations);
+            assert_eq!(events[0].payload, LivePayload::Flows { id: None, change: None });
             assert_eq!(
                 events[1].payload,
                 LivePayload::Open {
@@ -921,7 +974,7 @@ mod tests {
             .with_origin(JobOrigin::Chat)
             .with_progress_interval(Duration::from_millis(50));
 
-        assert_eq!(writer.emit(LivePayload::Automations), 0);
+        assert_eq!(writer.emit(LivePayload::Flows { id: None, change: None }), 0);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 
         let mut app1 = LiveFile::create_in(dir.path()).unwrap();
