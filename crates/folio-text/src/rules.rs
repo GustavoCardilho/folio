@@ -12,14 +12,16 @@ use std::rc::Rc;
 
 use folio_core::model::Rect;
 use mupdf::{
-    ColorParams, Colorspace, Device, Error, Image, Matrix, NativeDevice, Page, Path, PathWalker, Point,
-    StrokeState,
+    ColorParams, Colorspace, Device, Error, Function, Image, Matrix, NativeDevice, Page, Path, PathWalker, Point,
+    Rect as MuRect, StrokeState, Text,
 };
 
 /// Thickest stroke or filled rectangle still taken for a line (points).
 const MAX_THICKNESS: f32 = 3.0;
 /// How far from exactly horizontal or vertical a segment may be (points).
 const SKEW_TOLERANCE: f32 = 0.3;
+/// Tilt allowed in an image used as a line: about half a degree.
+const MAX_SLOPE: f32 = 0.01;
 /// Pieces of one line this close to each other are joined (points). Covers
 /// borders drawn cell by cell and common dash patterns.
 const JOIN_GAP: f32 = 2.5;
@@ -29,7 +31,7 @@ const JOIN_OFFSET: f32 = 0.6;
 const MIN_LENGTH: f32 = 5.0;
 /// Upper bounds that keep pathological pages cheap.
 const MAX_PIECES: usize = 200_000;
-const MAX_RULES: usize = 2_000;
+const MAX_RULES: usize = 10_000;
 
 /// Read the ruling lines of `page`, relative to the page origin `(ox, oy)`.
 /// They only help layout, so a page that cannot be read has none.
@@ -115,6 +117,8 @@ fn join_pieces(mut pieces: Vec<Rect>) -> Vec<Rect> {
 #[derive(Default)]
 struct RuleDevice {
     pieces: Vec<Rect>,
+    /// Bounding boxes of the active clips, each already inside the previous.
+    clips: Vec<Rect>,
 }
 
 impl RuleDevice {
@@ -122,9 +126,38 @@ impl RuleDevice {
         if found.is_empty() || alpha <= 0.0 || is_white(color_space, color, cp) {
             return;
         }
-        let room = MAX_PIECES.saturating_sub(self.pieces.len());
-        self.pieces.extend(found.into_iter().take(room));
+        self.keep(found);
     }
+
+    /// Store what is visible of `found`.
+    fn keep(&mut self, found: Vec<Rect>) {
+        let clip = self.clips.last().copied();
+        let visible = found.into_iter().filter_map(|r| match clip {
+            Some(clip) => intersection(&r, &clip),
+            None => Some(r),
+        });
+        let room = MAX_PIECES.saturating_sub(self.pieces.len());
+        self.pieces.extend(visible.take(room));
+    }
+
+    /// Every clip operator has a matching `pop_clip`, so one is pushed even
+    /// when its shape is unknown: it then hides nothing.
+    fn push_clip(&mut self, shape: Option<Rect>) {
+        let everything = Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX);
+        let current = self.clips.last().copied().unwrap_or(everything);
+        let clip = match shape {
+            // Nothing in common: an empty box outside any page.
+            Some(shape) => intersection(&shape, &current)
+                .unwrap_or(Rect::new(f32::MAX, f32::MAX, f32::MAX, f32::MAX)),
+            None => current,
+        };
+        self.clips.push(clip);
+    }
+}
+
+fn intersection(a: &Rect, b: &Rect) -> Option<Rect> {
+    let r = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
+    (r.x0 <= r.x1 && r.y0 <= r.y1).then_some(r)
 }
 
 fn is_white(color_space: &Colorspace, color: &[f32], cp: ColorParams) -> bool {
@@ -159,13 +192,11 @@ impl NativeDevice for RuleDevice {
         alpha: f32,
         cp: ColorParams,
     ) {
-        let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
-        let thickness = stroke_state.line_width() * scale;
-        if thickness.is_nan() || thickness > MAX_THICKNESS {
-            return;
-        }
+        // The pen is a circle that the matrix may stretch in one direction.
+        let pen = stroke_state.line_width();
+        let (across_x, across_y) = (pen * ctm.a.hypot(ctm.c), pen * ctm.b.hypot(ctm.d));
         if let Ok(outlines) = Outlines::read(path, &ctm) {
-            self.add(outlines.straight_edges(thickness), color_space, color, alpha, cp);
+            self.add(outlines.straight_edges(across_x, across_y), color_space, color, alpha, cp);
         }
     }
 
@@ -180,14 +211,81 @@ impl NativeDevice for RuleDevice {
     ) {
         self.add(thin_image(&ctm).into_iter().collect(), color_space, color, alpha, cp);
     }
+
+    fn fill_image(&mut self, image: &Image, ctm: Matrix, alpha: f32, _cp: ColorParams) {
+        // Only a pixel or two stretched to a line, not a slice of a picture.
+        if alpha <= 0.0 || image.width() > 2 || image.height() > 2 {
+            return;
+        }
+        if let Some(line) = thin_image(&ctm) {
+            if is_visible(image) {
+                self.keep(vec![line]);
+            }
+        }
+    }
+
+    fn clip_path(&mut self, path: &Path, _even_odd: bool, ctm: Matrix, _scissor: MuRect) {
+        self.push_clip(Outlines::read(path, &ctm).ok().and_then(|o| o.bounds()));
+    }
+
+    fn clip_stroke_path(&mut self, _path: &Path, _stroke: &StrokeState, _ctm: Matrix, _scissor: MuRect) {
+        self.push_clip(None);
+    }
+
+    fn clip_text(&mut self, _text: &Text, _ctm: Matrix, _scissor: MuRect) {
+        self.push_clip(None);
+    }
+
+    fn clip_stroke_text(&mut self, _text: &Text, _stroke: &StrokeState, _ctm: Matrix, _scissor: MuRect) {
+        self.push_clip(None);
+    }
+
+    fn clip_image_mask(&mut self, _image: &Image, ctm: Matrix, _scissor: MuRect) {
+        self.push_clip(Some(unit_square(&ctm)));
+    }
+
+    /// A soft mask becomes a clip once it is complete.
+    fn end_mask(&mut self, _function: &Function) {
+        self.push_clip(None);
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
 }
 
-/// The area of an image if it is as thin as a line. Images fill the unit square.
-fn thin_image(ctm: &Matrix) -> Option<Rect> {
+/// Whether the few pixels of `image` are anything but white or transparent.
+fn is_visible(image: &Image) -> bool {
+    let Ok(pixmap) = image.to_pixmap() else { return false };
+    let channels = usize::from(pixmap.n()).max(1);
+    let colors = channels - usize::from(pixmap.alpha());
+    pixmap.samples().chunks(channels).any(|pixel| {
+        let opaque = !pixmap.alpha() || pixel.last().is_some_and(|a| *a > 0);
+        // Additive color spaces only: in CMYK (4 channels) white is zero.
+        let white = if colors == 4 {
+            pixel[..4].iter().all(|c| *c <= 5)
+        } else {
+            pixel[..colors.min(pixel.len())].iter().all(|c| *c >= 250)
+        };
+        opaque && !white
+    })
+}
+
+/// The box of an image, which fills the unit square.
+fn unit_square(ctm: &Matrix) -> Rect {
     let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    let b = bounds(&corners.map(|(x, y)| Point::new(x, y).transform(ctm)));
-    let straight = ctm.b.abs().max(ctm.c.abs()) <= SKEW_TOLERANCE
-        || ctm.a.abs().max(ctm.d.abs()) <= SKEW_TOLERANCE;
+    bounds(&corners.map(|(x, y)| Point::new(x, y).transform(ctm)))
+}
+
+/// The area of an image if it is as thin as a line and hardly tilted.
+fn thin_image(ctm: &Matrix) -> Option<Rect> {
+    let b = unit_square(ctm);
+    let along = |main: f32, off: f32| off.abs() <= main.abs() * MAX_SLOPE;
+    let straight = (along(ctm.a, ctm.b) && along(ctm.d, ctm.c))
+        || (along(ctm.b, ctm.a) && along(ctm.c, ctm.d))
+        // The short side of a line is too short for its direction to matter.
+        || along(ctm.a, ctm.b) && ctm.c.abs() <= SKEW_TOLERANCE
+        || along(ctm.d, ctm.c) && ctm.b.abs() <= SKEW_TOLERANCE;
     (straight && b.width().min(b.height()) <= MAX_THICKNESS).then_some(b)
 }
 
@@ -222,6 +320,11 @@ impl<'a> Outlines<'a> {
         }
     }
 
+    fn bounds(&self) -> Option<Rect> {
+        let boxes = self.subpaths.iter().filter(|s| !s.points.is_empty()).map(|s| bounds(&s.points));
+        boxes.reduce(|a, b| a.union(&b))
+    }
+
     /// Filled subpaths that are thin rectangles.
     fn thin_rects(&self) -> Vec<Rect> {
         let mut out = Vec::new();
@@ -242,8 +345,9 @@ impl<'a> Outlines<'a> {
     }
 
     /// Horizontal and vertical edges of stroked subpaths.
-    fn straight_edges(&self, thickness: f32) -> Vec<Rect> {
-        let half = thickness * 0.5;
+    /// `across_x` and `across_y` are the widths of the pen in each direction.
+    fn straight_edges(&self, across_x: f32, across_y: f32) -> Vec<Rect> {
+        let (half_x, half_y) = (across_x * 0.5, across_y * 0.5);
         let mut out = Vec::new();
         for sub in &self.subpaths {
             for (i, edge) in sub.points.windows(2).enumerate() {
@@ -251,10 +355,10 @@ impl<'a> Outlines<'a> {
                     continue;
                 }
                 let b = bounds(edge);
-                if b.height() <= SKEW_TOLERANCE && b.width() > 0.0 {
-                    out.push(Rect::new(b.x0, b.y0 - half, b.x1, b.y1 + half));
-                } else if b.width() <= SKEW_TOLERANCE && b.height() > 0.0 {
-                    out.push(Rect::new(b.x0 - half, b.y0, b.x1 + half, b.y1));
+                if b.height() <= SKEW_TOLERANCE && b.width() > 0.0 && across_y <= MAX_THICKNESS {
+                    out.push(Rect::new(b.x0, b.y0 - half_y, b.x1, b.y1 + half_y));
+                } else if b.width() <= SKEW_TOLERANCE && b.height() > 0.0 && across_x <= MAX_THICKNESS {
+                    out.push(Rect::new(b.x0 - half_x, b.y0, b.x1 + half_x, b.y1));
                 }
             }
         }

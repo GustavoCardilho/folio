@@ -350,3 +350,23 @@ fn reads_ruling_lines_drawn_as_image_masks() {
     let vertical = rules.iter().find(|r| r.height() > r.width()).expect("vertical rule");
     assert_approx(vertical.height(), 40.0, 0.1, "height");
 }
+
+#[test]
+fn only_visible_lines_are_rules() {
+    let doc = extract(&fixture("clipped_rules.pdf")).expect("extract clipped_rules.pdf");
+    let mut rules: Vec<(i32, i32, i32)> = doc.pages[0]
+        .rules
+        .iter()
+        .map(|r| (r.y0.round() as i32, r.x0.round() as i32, r.x1.round() as i32))
+        .collect();
+    rules.sort_unstable();
+    assert_eq!(
+        rules,
+        [
+            (92, 50, 100),  // cut by its clip
+            (192, 50, 350), // drawn after the clips
+            (292, 50, 350), // thin across, though the pen is wide along it
+            (341, 50, 250), // a black pixel; the white one is not a line
+        ]
+    );
+}

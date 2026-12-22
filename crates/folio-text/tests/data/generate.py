@@ -207,6 +207,30 @@ def build_mask_rules(out_path: Path) -> None:
     doc.close()
 
 
+def build_clipped_rules(out_path: Path) -> None:
+    """Lines that are partly or wholly hidden, stretched pens, and one-pixel images."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((60, 60), "Clipped", fontsize=10, fontname="helv")
+    pixel = lambda gray: b"BI /W 1 /H 1 /BPC 8 /CS /G ID " + gray + b" EI Q\n"  # noqa: E731
+    contents = b"0 G 0 g 0.5 w\n"
+    # Visible from x = 50 to 100 only.
+    contents += b"q 50 650 50 100 re W n 50 700 m 550 700 l S Q\n"
+    # Outside its clip.
+    contents += b"q 50 650 50 100 re W n 200 700 m 550 700 l S Q\n"
+    # After the clips are gone, whole again.
+    contents += b"50 600 m 350 600 l S\n"
+    # A pen 100 points tall and hardly any wide.
+    contents += b"q 100 0 0 0.01 50 500 cm 1 w 0 0 m 0 1 l S 1 w 0 0 m 3 0 l S Q\n"
+    # A black line and an invisible white one, both one pixel stretched.
+    contents += b"q 200 0 0 0.6 50 450 cm " + pixel(b"\x01")
+    contents += b"q 200 0 0 0.6 50 430 cm " + pixel(b"\xff")
+    xref = page.get_contents()[0]
+    doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + contents)
+    doc.save(str(out_path), garbage=4, no_new_id=True)
+    doc.close()
+
+
 def build_font_descriptor_flags(out_path: Path) -> None:
     """Build a minimal PDF whose font names carry no style hints so only
     the PDF FontDescriptor (/Flags and /FontWeight) determines style."""
@@ -336,6 +360,7 @@ def main() -> None:
     build_crop_and_rotate(OUT_DIR / "crop_and_rotate.pdf")
     build_rules(OUT_DIR / "rules.pdf")
     build_mask_rules(OUT_DIR / "mask_rules.pdf")
+    build_clipped_rules(OUT_DIR / "clipped_rules.pdf")
     build_font_descriptor_flags(OUT_DIR / "font_descriptor_flags.pdf")
     build_encrypted_pdfs(
         OUT_DIR / "encrypted_empty_user.pdf",
