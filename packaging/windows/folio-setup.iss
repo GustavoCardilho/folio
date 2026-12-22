@@ -97,8 +97,8 @@ en.InstallFailed=Folio could not be installed.%n%n%1%n%nDetails are in this file
 ptbr.InstallFailed=Não foi possível instalar o Folio.%n%n%1%n%nOs detalhes estão neste arquivo:%n%2
 en.UninstallFailed=Folio could not be removed.%n%n%1%n%nDetails are in this file:%n%2
 ptbr.UninstallFailed=Não foi possível remover o Folio.%n%n%1%n%nOs detalhes estão neste arquivo:%n%2
-en.ScriptExitCode=The installation script ended with code %1.
-ptbr.ScriptExitCode=O script de instalação terminou com o código %1.
+en.ScriptExitCode=The PowerShell script ended with code %1.
+ptbr.ScriptExitCode=O script do PowerShell terminou com o código %1.
 en.ScriptNotStarted=Windows PowerShell could not be started: %1
 ptbr.ScriptNotStarted=Não foi possível iniciar o Windows PowerShell: %1
 en.ScriptMissing=This file is missing: %1
@@ -107,8 +107,8 @@ en.FilesMissing=The installed files were not found in %1.
 ptbr.FilesMissing=Os arquivos instalados não foram encontrados em %1.
 en.EngineMissing=Folio is installed, but its image engine could not be downloaded. Converting text works; figures do not yet.%n%nConnect to the internet and run Folio-Setup.exe again. Details are in this file:%n%1
 ptbr.EngineMissing=O Folio foi instalado, mas não foi possível baixar o motor de imagens. A conversão de texto funciona; as figuras, ainda não.%n%nConecte-se à internet e execute o Folio-Setup.exe de novo. Os detalhes estão neste arquivo:%n%1
-en.WebViewMissing=Folio is installed, but Microsoft Edge WebView2 could not be. The Folio window needs it to open.%n%nConnect to the internet and run Folio-Setup.exe again. Details are in this file:%n%1
-ptbr.WebViewMissing=O Folio foi instalado, mas o Microsoft Edge WebView2 não. A janela do Folio precisa dele para abrir.%n%nConecte-se à internet e execute o Folio-Setup.exe de novo. Os detalhes estão neste arquivo:%n%1
+en.WebViewMissing=Folio is installed, but Microsoft Edge WebView2 could not be installed. The Folio window needs it to open.%n%nConnect to the internet and run Folio-Setup.exe again. Details are in this file:%n%1
+ptbr.WebViewMissing=O Folio foi instalado, mas não foi possível instalar o Microsoft Edge WebView2. A janela do Folio precisa dele para abrir.%n%nConecte-se à internet e execute o Folio-Setup.exe de novo. Os detalhes estão neste arquivo:%n%1
 en.OpenFolio=Open Folio
 ptbr.OpenFolio=Abrir o Folio
 
@@ -344,10 +344,11 @@ begin
         AppendToScriptLog(ScriptError);
       end;
     except
-      // The script did not get to run, so it has no log yet.
+      // The script did not get to run; a log there is from an earlier attempt.
       Installed := False;
       ScriptError := GetExceptionMessage;
       ScriptLog := AddBackslash(GetTempDir) + SetupLogName;
+      DeleteFile(ScriptLog);
       AppendToScriptLog(ScriptError);
     end;
   finally
