@@ -36,6 +36,9 @@ pub(crate) struct Source {
     pub pages: u32,
     /// Whether the input file had an `/Encrypt` dictionary or required authentication.
     pub encrypted: bool,
+    /// Whether the input required a non-empty password to open (outputs must be
+    /// re-encrypted with that same password, except in `unlock`).
+    pub locked: bool,
 }
 
 /// Page count and size of one PDF, or what keeps it from being opened.
@@ -116,6 +119,7 @@ pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<Source, PdfPro
         .is_some_and(|encrypt| !encrypt.is_null().unwrap_or(true));
     let encrypted = needs_password || has_encrypt_dict;
 
+    let mut locked = false;
     if needs_password {
         match password {
             None => {
@@ -131,6 +135,7 @@ pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<Source, PdfPro
                 if !ok {
                     return Err(PdfProblem::WrongPassword);
                 }
+                locked = !pwd.is_empty();
             }
         }
     }
@@ -142,7 +147,7 @@ pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<Source, PdfPro
         _ => doc.page_count().map_err(unreadable)?,
     };
     match u32::try_from(count) {
-        Ok(pages) if pages > 0 => Ok(Source { doc, pages, encrypted }),
+        Ok(pages) if pages > 0 => Ok(Source { doc, pages, encrypted, locked }),
         _ => Err(PdfProblem::Unreadable("the PDF has no pages".into())),
     }
 }

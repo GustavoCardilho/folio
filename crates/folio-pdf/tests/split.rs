@@ -428,7 +428,7 @@ fn forms_inside_part_survive_and_outside_widgets_are_filtered() {
 fn splits_encrypted_pdf_and_never_leaks_wrong_password() {
     let case = Case::new();
     let plain = case.path("plain.pdf");
-    multi_page(&plain, &["Um", "Dois", "Três"], "", &[], &[]);
+    multi_page(&plain, &["Um", "Dois", "Tres"], "", &[], &[]);
 
     let locked = case.path("locked.pdf");
     let secret = "café-senha-🔑";
@@ -459,10 +459,24 @@ fn splits_encrypted_pdf_and_never_leaks_wrong_password() {
     assert!(!format!("{err:?}").contains(wrong));
     assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 
-    // Correct non-ASCII password -> succeeds
+    // Correct non-ASCII password -> succeeds, and every split part stays AES-256 protected with the same password!
     let report = split(&locked, Some(secret), &SplitPlan::EachPage, &out, false, |_| {}, &never).unwrap();
     assert_eq!(report.parts.len(), 3);
-    assert!(page_text(&open(&report.parts[1].output), 0).contains("Dois"));
+    for (index, label) in ["Um", "Dois", "Tres"].iter().enumerate() {
+        let part_path = &report.parts[index].output;
+        assert_eq!(inspect_with(part_path, None).problem, Some(PdfProblem::Encrypted));
+        assert_eq!(inspect_with(part_path, Some(wrong)).problem, Some(PdfProblem::WrongPassword));
+        assert_eq!(inspect_with(part_path, Some(secret)).pages, Some(1));
+
+        let mut doc = open(part_path);
+        assert!(doc.needs_password().unwrap());
+        assert!(!doc.authenticate("").unwrap());
+        assert!(doc.authenticate(secret).unwrap());
+        let encrypt = doc.trailer().unwrap().get_dict("Encrypt").unwrap().unwrap();
+        assert_eq!(encrypt.get_dict("V").unwrap().unwrap().as_int().unwrap(), 5);
+        assert_eq!(encrypt.get_dict("R").unwrap().unwrap().as_int().unwrap(), 6);
+        assert!(page_text(&doc, 0).contains(label));
+    }
     assert_no_tmp_files(&out);
 }
 

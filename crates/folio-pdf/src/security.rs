@@ -106,11 +106,7 @@ fn run_protect(
     stop_if(cancel)?;
     let temporary = io::temporary_file(&target, output, "protect").map_err(ToolError::from_io)?;
 
-    let mut options = PdfWriteOptions::default();
-    options
-        .set_encryption(Encryption::Aes256)
-        .set_user_password(new_password)
-        .set_owner_password(new_password);
+    let options = aes256_options(new_password)?;
     io::save_with_options(&source.doc, &temporary, options)
         .map_err(|err| ToolError::write_failed(output, err))?;
     drop(source);
@@ -184,7 +180,47 @@ fn validate_new_password(password: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn verify_protected(path: &Path, password: &str, expected_pages: u32) -> Result<(), ToolError> {
+/// Builds AES-256 [`PdfWriteOptions`] using `password` for both user and owner.
+///
+/// Validates buffer bounds (never panics and never includes the password in errors).
+pub(crate) fn aes256_options(password: &str) -> Result<PdfWriteOptions, ToolError> {
+    if password.contains('\0') {
+        return Err(ToolError::WeakPassword("password cannot contain null bytes".into()));
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(ToolError::WeakPassword(format!(
+            "password must be at most {MAX_PASSWORD_BYTES} bytes in UTF-8"
+        )));
+    }
+    let mut options = PdfWriteOptions::default();
+    options
+        .set_encryption(Encryption::Aes256)
+        .set_user_password(password)
+        .set_owner_password(password);
+    Ok(options)
+}
+
+/// Saves `doc` to `temporary`, re-encrypting with AES-256 and verifying the
+/// written file whenever `reencrypt_password` is `Some`.
+pub(crate) fn save_preserving_protection(
+    doc: &mupdf::pdf::PdfDocument,
+    temporary: &Path,
+    output: &Path,
+    expected_pages: u32,
+    reencrypt_password: Option<&str>,
+) -> Result<(), ToolError> {
+    match reencrypt_password {
+        Some(pw) => {
+            let options = aes256_options(pw)?;
+            io::save_with_options(doc, temporary, options)
+                .map_err(|err| ToolError::write_failed(output, err))?;
+            verify_protected(temporary, pw, expected_pages)
+        }
+        None => io::save(doc, temporary).map_err(|err| ToolError::write_failed(output, err)),
+    }
+}
+
+pub(crate) fn verify_protected(path: &Path, password: &str, expected_pages: u32) -> Result<(), ToolError> {
     let mut doc = source::open_raw(path)
         .map_err(|_| ToolError::Internal("protected PDF could not be reopened".into()))?;
     let needs_password = doc

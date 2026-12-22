@@ -18,6 +18,7 @@ use crate::layers::Layers;
 use crate::outline::Outline;
 use crate::page_tree;
 use crate::ranges::{validate_ranges, PageRange, RangeError};
+use crate::security;
 use crate::source;
 
 /// Maximum number of output files [`split`] will create in one run.
@@ -170,7 +171,9 @@ pub fn plan_split(stem: &str, pages: u32, plan: &SplitPlan) -> Result<Vec<Planne
 /// `out_dir`.
 ///
 /// If `password` is `Some`, it is used to unlock an encrypted `input`; wrong
-/// passwords are never included in returned errors.
+/// passwords are never included in returned errors. When `input` required a
+/// password to open, every output part stays AES-256 protected with that same
+/// password (only [`crate::unlock`] removes encryption).
 ///
 /// Every output part is built and written to a temporary file inside `out_dir`
 /// first; only after every part succeeds are the files moved into place. A
@@ -232,6 +235,8 @@ fn run(
         outputs.push((output, target));
     }
 
+    let reencrypt_password = source.locked.then_some(password).flatten();
+
     let total = planned.len();
     let mut staged = Vec::with_capacity(total);
     let mut signed_input = false;
@@ -242,7 +247,7 @@ fn run(
 
         let page_indices = ranges_to_zero_based(&part.ranges)?;
         let mut dst = PdfDocument::new();
-        let (pages, signed) = build_part(&source.doc, &page_indices, &mut dst, cancel)
+        let (pages, signed) = copy_selected_pages(&source.doc, &page_indices, &mut dst, cancel)
             .map_err(|stop| match stop {
                 Stop::Cancelled => ToolError::Cancelled,
                 Stop::Backend(err) => ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() },
@@ -251,7 +256,9 @@ fn run(
 
         stop_if(cancel)?;
         let temporary = io::temporary_file(&target, &output, "split").map_err(ToolError::from_io)?;
-        io::save(&dst, &temporary).map_err(|err| ToolError::write_failed(&output, err))?;
+        let expected_pages = u32::try_from(pages)
+            .map_err(|err| ToolError::Internal(format!("page count overflow: {err}")))?;
+        security::save_preserving_protection(&dst, &temporary, &output, expected_pages, reencrypt_password)?;
         let bytes = io::settle(&temporary, &target).map_err(|err| ToolError::write_failed(&output, err))?;
 
         staged.push(StagedPart { temporary, target, output, pages, bytes, ranges: part.ranges });
@@ -290,7 +297,10 @@ fn run(
     Ok(SplitReport { parts: reports, total_pages, total_bytes, signed_input })
 }
 
-fn build_part(
+/// Copies `page_indices` (0-based, in any order, allowing duplicates and
+/// omissions) from `src` into `dst`, keeping links, bookmarks, forms and
+/// layers that belong to the selected pages.
+pub(crate) fn copy_selected_pages(
     src: &PdfDocument,
     page_indices: &[i32],
     dst: &mut PdfDocument,
