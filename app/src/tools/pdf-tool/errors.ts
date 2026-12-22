@@ -21,6 +21,9 @@ const ERROR_CODES: ReadonlySet<string> = new Set<PdfToolErrorCode>([
   "output_exists",
   "write_failed",
   "page_out_of_range",
+  "unsupported_text",
+  "invalid_image",
+  "invalid_options",
   "cancelled",
   "busy",
   "not_found",
@@ -280,6 +283,25 @@ export function formatPdfToolError(error: PdfToolError): PdfToolErrorMessage {
       return {
         tone: "error",
         text: "Essa página não existe nesse PDF.",
+      };
+    case "unsupported_text":
+      return {
+        tone: "error",
+        text: detail
+          ? `Esses caracteres não cabem na fonte do carimbo: ${detail}.`
+          : "Alguns caracteres desse texto não são suportados pela fonte do carimbo.",
+      };
+    case "invalid_image":
+      return {
+        tone: "error",
+        text: "Não consegui usar essa imagem. Escolha um arquivo PNG ou JPEG válido.",
+        detail,
+      };
+    case "invalid_options":
+      return {
+        tone: "error",
+        text: "Alguma opção escolhida não é válida. Revise os campos e tente de novo.",
+        detail,
       };
     case "busy":
       return {

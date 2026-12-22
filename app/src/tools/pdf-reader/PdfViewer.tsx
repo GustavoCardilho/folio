@@ -812,7 +812,7 @@ export function PdfViewer({
       data-testid="pdf-viewer"
       data-variant={variant}
       className={cn(
-        "flex flex-col overflow-hidden bg-background outline-none",
+        "@container flex flex-col overflow-hidden bg-background outline-none",
         isPanel ? "h-full" : "h-svh",
       )}
     >
@@ -840,7 +840,7 @@ export function PdfViewer({
 
         <FileText className="size-4 shrink-0 text-primary" aria-hidden="true" />
         <span
-          className="min-w-0 flex-1 truncate text-[13px] font-medium"
+          className="min-w-12 flex-1 truncate text-[13px] font-medium"
           title={path}
         >
           {fileName || path}
@@ -887,7 +887,7 @@ export function PdfViewer({
             </div>
 
             {/* Zoom controls */}
-            <div className="hidden items-center gap-0.5 rounded-lg border border-border/70 bg-muted/40 px-1 py-0.5 sm:flex">
+            <div className="hidden items-center gap-0.5 rounded-lg border border-border/70 bg-muted/40 px-1 py-0.5 @[520px]:flex">
               <Button
                 type="button"
                 variant="ghost"

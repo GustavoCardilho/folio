@@ -79,12 +79,10 @@ impl PdfToolError {
 
 impl From<ToolError> for PdfToolError {
     fn from(err: ToolError) -> Self {
-        // Keep this match flat so upcoming variants (such as `ToolError::Restricted(path)`
-        // from the editing-engine branch -> `PdfToolError::with_path("restricted", display(&path))`)
-        // drop in cleanly as a single arm.
         match err {
             ToolError::Missing(path) => Self::with_path("missing", display(&path)),
             ToolError::Encrypted(path) => Self::with_path("encrypted", display(&path)),
+            ToolError::Restricted(path) => Self::with_path("restricted", display(&path)),
             ToolError::WrongPassword(path) => Self::with_path("wrong_password", display(&path)),
             ToolError::NotEncrypted(path) => Self::with_path("not_encrypted", display(&path)),
             ToolError::AlreadyProtected(path) => {
@@ -114,6 +112,15 @@ impl From<ToolError> for PdfToolError {
                 "page_out_of_range",
                 PdfRangeErrorInfo { page: Some(page), pages: Some(pages), ..Default::default() },
             ),
+            ToolError::UnsupportedText { chars } => {
+                Self { detail: Some(chars), ..Self::simple("unsupported_text") }
+            }
+            ToolError::InvalidImage(detail) => {
+                Self { detail: Some(detail), ..Self::simple("invalid_image") }
+            }
+            ToolError::InvalidOptions(detail) => {
+                Self { detail: Some(detail), ..Self::simple("invalid_options") }
+            }
             ToolError::Cancelled => Self::simple("cancelled"),
             ToolError::Internal(detail) => Self::internal(detail),
         }
@@ -337,7 +344,6 @@ pub struct SecurityReportDto {
     pub pages: usize,
     pub bytes: u64,
     /// Whether a digital signature in the input was invalidated.
-    /// Populated from `folio_pdf::SecurityReport::signed_input` once that branch merges.
     pub signed_input: bool,
 }
 
@@ -537,8 +543,7 @@ impl PdfToolJob {
                     output: out,
                     pages: report.pages,
                     bytes: report.bytes,
-                    // TODO(v05-engine-1b): use `report.signed_input` once merged.
-                    signed_input: false,
+                    signed_input: report.signed_input,
                 })
             }
             Err(err) => {
@@ -581,8 +586,7 @@ impl PdfToolJob {
                     output: out,
                     pages: report.pages,
                     bytes: report.bytes,
-                    // TODO(v05-engine-1b): use `report.signed_input` once merged.
-                    signed_input: false,
+                    signed_input: report.signed_input,
                 })
             }
             Err(err) => {
@@ -810,7 +814,22 @@ mod tests {
         assert!(!dbg.contains("new-secret"));
         assert!(dbg.contains("[REDACTED]"));
 
-        let err_json = serde_json::to_value(PdfToolError::simple("restricted")).unwrap();
+        let restricted = PdfToolError::from(ToolError::Restricted(PathBuf::from("/doc.pdf")));
+        assert_eq!(restricted.code, "restricted");
+        assert_eq!(restricted.path.as_deref(), Some("/doc.pdf"));
+        assert_eq!(
+            PdfToolError::from(ToolError::UnsupportedText { chars: "漢".into() }).code,
+            "unsupported_text"
+        );
+        assert_eq!(
+            PdfToolError::from(ToolError::InvalidImage("bad png".into())).code,
+            "invalid_image"
+        );
+        assert_eq!(
+            PdfToolError::from(ToolError::InvalidOptions("empty".into())).code,
+            "invalid_options"
+        );
+        let err_json = serde_json::to_value(restricted).unwrap();
         assert_eq!(err_json["code"], json!("restricted"));
     }
 }
