@@ -8,6 +8,7 @@ import type {
   ConversionProgressEvent,
   ConvertBatchRequest,
 } from "./types.ts";
+import type { NoteDocument, NoteSummary } from "./tools/markdown-reader/types.ts";
 
 const PROGRESS_EVENT = "conversion-progress";
 
@@ -25,6 +26,43 @@ export async function convertFiles(request: ConvertBatchRequest): Promise<void> 
 
 export async function openInObsidian(notePath: string): Promise<void> {
   return invoke<void>("open_in_obsidian", { notePath });
+}
+
+/** Notes in the destination folder, newest first. */
+export async function listNotes(): Promise<NoteSummary[]> {
+  return invoke<NoteSummary[]>("list_notes");
+}
+
+/** Rejects with a `NoteError`. */
+export async function readNote(path: string): Promise<NoteDocument> {
+  return invoke<NoteDocument>("read_note", { path });
+}
+
+/** Rejects with a `NoteError`. */
+export async function readNoteImage(notePath: string, target: string): Promise<Uint8Array<ArrayBuffer>> {
+  // Tauri sends an array of numbers when its custom protocol is blocked by the CSP.
+  const bytes = await invoke<ArrayBuffer | number[]>("read_note_image", { notePath, target });
+  return new Uint8Array(bytes);
+}
+
+/** The path of the note a link points to, or null when it is missing or out of reach. */
+export async function resolveNoteLink(notePath: string, target: string): Promise<string | null> {
+  return invoke<string | null>("resolve_note_link", { notePath, target });
+}
+
+/** Open a web or mail link in the system's app. */
+export async function openExternal(url: string): Promise<void> {
+  return invoke<void>("open_external", { url });
+}
+
+export async function pickMarkdownFile(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "Escolher uma nota",
+    filters: [{ name: "Notas Markdown", extensions: ["md", "markdown"] }],
+  });
+  return typeof selected === "string" ? selected : null;
 }
 
 export async function pickVaultFolder(
@@ -69,17 +107,47 @@ export interface FileDropHandlers {
   onDrop: (paths: string[]) => void;
 }
 
+/** A page that takes some of the dropped files for itself, before everyone else. */
+export interface FileDropClaim extends FileDropHandlers {
+  accepts: (path: string) => boolean;
+}
+
+let dropClaim: FileDropClaim | null = null;
+
+/**
+ * Take the files `claim.accepts` from every `onNativeFileDrop` listener until
+ * the returned function is called. The other files still reach them.
+ */
+export function claimFileDrops(claim: FileDropClaim): () => void {
+  dropClaim = claim;
+  return () => {
+    if (dropClaim === claim) dropClaim = null;
+  };
+}
+
 export async function onNativeFileDrop(
   handlers: FileDropHandlers,
 ): Promise<UnlistenFn> {
+  // Only "enter" and "drop" carry the paths, so "over" follows what "enter" decided.
+  let claimed = false;
   return getCurrentWebview().onDragDropEvent((event) => {
+    const claim = dropClaim;
     if (event.payload.type === "enter" || event.payload.type === "over") {
-      handlers.onDragStateChange(true);
+      if (event.payload.type === "enter") {
+        claimed = claim !== null && event.payload.paths.some(claim.accepts);
+      }
+      if (claimed) claim?.onDragStateChange(true);
+      else handlers.onDragStateChange(true);
     } else if (event.payload.type === "leave") {
+      claim?.onDragStateChange(false);
       handlers.onDragStateChange(false);
     } else if (event.payload.type === "drop") {
+      claim?.onDragStateChange(false);
       handlers.onDragStateChange(false);
-      handlers.onDrop(event.payload.paths);
+      const mine = claim ? event.payload.paths.filter(claim.accepts) : [];
+      if (claim && mine.length > 0) claim.onDrop(mine);
+      const others = event.payload.paths.filter((path) => !mine.includes(path));
+      if (others.length > 0) handlers.onDrop(others);
     }
   });
 }

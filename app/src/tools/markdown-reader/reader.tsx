@@ -10,24 +10,35 @@ interface ReaderValue {
   /** Open a note (absolute path) and show the reader. */
   openNote: (path: string) => void;
   closeNote: () => void;
+  /** Return to the note a link was followed from, or null when there is none. */
+  goBack: (() => void) | null;
 }
+
+/** Notes kept to go back to. */
+const MAX_HISTORY = 50;
 
 const ReaderContext = createContext<ReaderValue | null>(null);
 
 export function ReaderProvider({ children }: { children: ReactNode }) {
   const { navigate } = useNavigation();
-  const [notePath, setNotePath] = useState<string | null>(null);
+  const [history, setHistory] = useState<string[]>([]);
+  const notePath = history.at(-1) ?? null;
 
   const openNote = useCallback(
     (path: string) => {
-      setNotePath(path);
+      setHistory((prev) => (prev.at(-1) === path ? prev : [...prev, path].slice(-MAX_HISTORY)));
       navigate(toolView(READER_TOOL_ID));
     },
     [navigate],
   );
-  const closeNote = useCallback(() => setNotePath(null), []);
+  const closeNote = useCallback(() => setHistory([]), []);
+  const pop = useCallback(() => setHistory((prev) => prev.slice(0, -1)), []);
+  const goBack = history.length > 1 ? pop : null;
 
-  const value = useMemo(() => ({ notePath, openNote, closeNote }), [notePath, openNote, closeNote]);
+  const value = useMemo(
+    () => ({ notePath, openNote, closeNote, goBack }),
+    [notePath, openNote, closeNote, goBack],
+  );
   return <ReaderContext.Provider value={value}>{children}</ReaderContext.Provider>;
 }
 
