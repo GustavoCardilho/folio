@@ -7,6 +7,7 @@ import {
   attachChatOutputs,
   buildConversationRecap,
   buildSuggestions,
+  confirmTurn,
   createChatSession,
   createInitialChatState,
   deleteChatFromState,
@@ -16,7 +17,10 @@ import {
   formatAgentError,
   formatUnsupportedReason,
   isLostSessionError,
+  markRunningTurnStopped,
+  openNewChat,
   pruneHistory,
+  recapForNextTurn,
   resolveMascotState,
   selectDefaultAgent,
   serializeChats,
@@ -413,5 +417,96 @@ describe("suggestions, document path chips and streaming blocks", () => {
         justFinishedOk: true,
       }),
     ).toBe("happy");
+  });
+});
+
+describe("turn lifecycle", () => {
+  const begin = (sessionId: string | null = null, agent: "claude" | "agy" = "claude") => {
+    const initial = createInitialChatState(agent, 1000);
+    initial.chats[0].sessionId = sessionId;
+    return startChatTurn(initial, {
+      chatId: initial.activeChatId,
+      turn: null,
+      text: "Resuma",
+      context: {},
+      attachments: [],
+      usedSessionId: sessionId,
+      now: 1001,
+    });
+  };
+
+  test("a turn is running before the backend numbers it, and ignores events until then", () => {
+    const started = begin();
+    const chatId = started.activeChatId;
+    const event: AgentEvent = { chatId, turn: 4, type: "text", delta: "Oi" };
+    expect(started.runningTurn?.turn).toBeNull();
+    expect(applyAgentEvent(started, event).state).toBe(started);
+    const confirmed = confirmTurn(started, started.runningTurn!.assistantMessageId, 4);
+    expect(applyAgentEvent(confirmed, event).state.chats[0].messages.at(-1)?.text).toBe("Oi");
+    expect(confirmTurn(started, "other", 4)).toBe(started);
+  });
+
+  test("a stopped first turn carries a recap to the next one", () => {
+    const stopped = markRunningTurnStopped(begin());
+    expect(stopped.chats[0].messages.at(-1)?.stopped).toBe(true);
+    expect(recapForNextTurn(stopped.chats[0])).toContain("Resuma");
+    expect(recapForNextTurn({ ...stopped.chats[0], sessionId: "s" })).toBe("");
+  });
+
+  test("a message that failed without an answer is not repeated in the recap", () => {
+    const started = begin();
+    const running = started.runningTurn!;
+    const failed = applyAgentEvent(confirmTurn(started, running.assistantMessageId, 1), {
+      chatId: running.chatId,
+      turn: 1,
+      type: "error",
+      code: "signed_out",
+      detail: "",
+    }).state;
+    expect(failed.chats[0].messages.at(-1)?.agent).toBe("claude");
+    expect(recapForNextTurn(failed.chats[0])).toBe("");
+  });
+
+  test("says so when Antigravity silently answered in a new session", () => {
+    const finish = (sessionId: string) => {
+      const started = begin("old", "agy");
+      const running = started.runningTurn!;
+      return applyAgentEvent(confirmTurn(started, running.assistantMessageId, 1), {
+        chatId: running.chatId,
+        turn: 1,
+        type: "done",
+        sessionId,
+        denied: false,
+      }).state.chats[0];
+    };
+    expect(finish("old").messages.at(-1)?.role).toBe("assistant");
+    expect(finish("new").messages.at(-1)?.role).toBe("notice");
+    expect(finish("new").sessionId).toBe("new");
+  });
+
+  test("the lost-session notice sits above the answer it explains", () => {
+    const started = begin("old");
+    const running = started.runningTurn!;
+    const retried = startChatTurn(started, {
+      chatId: running.chatId,
+      turn: null,
+      text: "Resuma",
+      context: {},
+      attachments: [],
+      retriedLostSession: true,
+      reuseAssistantMessageId: running.assistantMessageId,
+      noticeText: "Continuei em outra.",
+    });
+    expect(retried.chats[0].messages.map((m) => m.role)).toEqual(["user", "notice", "assistant"]);
+  });
+
+  test("new chat reuses the blank one instead of pushing real chats out", () => {
+    const once = openNewChat(createInitialChatState("claude", 1000), "codex", 2000);
+    expect(once.chats).toHaveLength(1);
+    expect(once.chats[0].agent).toBe("codex");
+    const talked = markRunningTurnStopped(begin());
+    const next = openNewChat(talked, "claude", 3000);
+    expect(next.chats).toHaveLength(2);
+    expect(openNewChat(next, "claude", 4000).chats).toHaveLength(2);
   });
 });

@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { FileRow } from "@/types";
 import { basenameOfPath } from "./chat-logic";
 
 export const LIVE_EVENTS_EVENT = "live-events";
@@ -174,7 +175,10 @@ export function shouldRefreshFromLiveEvent(event: LiveEvent): LiveRefreshPlan {
 
   const notes =
     isDone && (event.tool === "convert" || event.tool === "note" || hasNoteOutput);
-  const converterJob = event.origin !== "app" && event.tool === "convert";
+  const converterJob =
+    event.origin !== "app" &&
+    event.tool === "convert" &&
+    (isDone || event.phase === "failed");
   const chatOutputs =
     isDone && event.origin === "chat"
       ? event.outputs.filter((p) => liveDocumentKind(p) !== null)
@@ -184,14 +188,85 @@ export function shouldRefreshFromLiveEvent(event: LiveEvent): LiveRefreshPlan {
 }
 
 /**
- * Never discard unsaved work on the current page when an `open` or `show`
- * live event arrives: offer it via Folio instead.
+ * Whether a live event may act now. `open` only fills the side panel, so the
+ * page keeps its work; `show` can replace the page, so it is offered instead
+ * while the page holds work that would be lost.
  */
 export function resolveLiveAction(
-  _event: LiveOpenEvent | LiveShowEvent,
+  event: LiveOpenEvent | LiveShowEvent,
   hasUnsavedWork: boolean,
 ): "execute" | "offer" {
-  return hasUnsavedWork ? "offer" : "execute";
+  return event.type === "show" && hasUnsavedWork ? "offer" : "execute";
+}
+
+export const INTERRUPTED_MESSAGE = "A tarefa parou antes de terminar.";
+
+/**
+ * Close the jobs the chat's agent left running. Stopping a turn kills its
+ * command, which then never writes a last event.
+ */
+export function settleChatJobs(
+  jobs: readonly LiveJobState[],
+  now: number = Date.now(),
+): LiveJobState[] {
+  return jobs.map((job) =>
+    job.origin === "chat" && isLiveJobRunning(job)
+      ? { ...job, phase: "failed" as const, message: INTERRUPTED_MESSAGE, updatedAt: now }
+      : job,
+  );
+}
+
+export function isLiveJobRunning(job: Pick<LiveJobState, "phase">): boolean {
+  return job.phase === "started" || job.phase === "progress";
+}
+
+function rowFor(run: string, index: number, source: string): FileRow {
+  return {
+    id: `live-${run}-${index}`,
+    source,
+    fileName: basenameOfPath(source),
+    status: "written",
+    note: null,
+    title: null,
+    figures: null,
+    warnings: [],
+    error: null,
+    skipReason: null,
+  };
+}
+
+/**
+ * Queue rows for a conversion made outside the app, once it ends. Progress
+ * lives in the feed's card. When part of a batch fails the event does not say
+ * which files did, so only the notes that exist are listed.
+ */
+export function externalConvertRows(event: LiveJobEvent): FileRow[] {
+  if (event.origin === "app" || event.tool !== "convert") return [];
+  const { run, inputs, outputs } = event;
+  if (event.phase === "done" && inputs.length === outputs.length) {
+    return inputs.map((source, i) => ({ ...rowFor(run, i, source), note: outputs[i] }));
+  }
+  if (event.phase === "failed" && outputs.length === 0) {
+    return inputs.map((source, i) => ({
+      ...rowFor(run, i, source),
+      status: "error" as const,
+      error: friendlyJobMessage(event.message),
+    }));
+  }
+  if (event.phase !== "done" && event.phase !== "failed") return [];
+  return outputs.map((note, i) => ({ ...rowFor(run, i, note), note }));
+}
+
+/** The CLI speaks English; its batch summary is the message people meet most. */
+export function friendlyJobMessage(message: string | null): string | null {
+  if (!message) return null;
+  const batch = /^(\d+) of (\d+) file\(s\) failed$/.exec(message.trim());
+  if (!batch) return message;
+  const [, failed, total] = batch;
+  if (total === "1") return "Não consegui converter esse arquivo.";
+  return failed === "1"
+    ? `1 de ${total} arquivos não deu certo.`
+    : `${failed} de ${total} arquivos não deram certo.`;
 }
 
 const RUNNING_TITLES: Record<string, string> = {
@@ -274,7 +349,7 @@ export function describeLiveJob(job: LiveJobState): LiveJobDescription {
 
   return {
     title: FAILED_TITLES[job.tool] ?? "Algo deu errado nessa tarefa.",
-    subtitle: job.message || undefined,
+    subtitle: friendlyJobMessage(job.message) ?? undefined,
     originLabel,
     tone: "error",
   };

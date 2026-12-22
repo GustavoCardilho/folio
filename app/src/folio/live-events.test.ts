@@ -3,11 +3,15 @@ import { describe, expect, test } from "bun:test";
 import {
   applyLiveJobEvent,
   describeLiveJob,
+  externalConvertRows,
+  friendlyJobMessage,
   liveDocumentKind,
   resolveLiveAction,
+  settleChatJobs,
   shouldRefreshFromLiveEvent,
   type LiveEvent,
   type LiveJobEvent,
+  type LiveJobState,
 } from "./live-events";
 
 function jobEvent(overrides: Partial<LiveJobEvent> = {}): LiveJobEvent {
@@ -139,10 +143,10 @@ describe("live refresh and unsaved-work protection", () => {
 
     const progressOnly = jobEvent({ origin: "cli", tool: "convert", phase: "progress" });
     expect(shouldRefreshFromLiveEvent(progressOnly).notes).toBe(false);
-    expect(shouldRefreshFromLiveEvent(progressOnly).converterJob).toBe(true);
+    expect(shouldRefreshFromLiveEvent(progressOnly).converterJob).toBe(false);
   });
 
-  test("executes open and show immediately only when there is no unsaved work", () => {
+  test("open always acts because it keeps the page; show is offered over unsaved work", () => {
     const openEv: LiveEvent = { v: 1, run: "r1", at: 0, type: "open", path: "/docs/a.pdf", page: 2 };
     const showEv: LiveEvent = {
       v: 1,
@@ -154,7 +158,7 @@ describe("live refresh and unsaved-work protection", () => {
     };
     expect(resolveLiveAction(openEv, false)).toBe("execute");
     expect(resolveLiveAction(showEv, false)).toBe("execute");
-    expect(resolveLiveAction(openEv, true)).toBe("offer");
+    expect(resolveLiveAction(openEv, true)).toBe("execute");
     expect(resolveLiveAction(showEv, true)).toBe("offer");
   });
 
@@ -163,5 +167,45 @@ describe("live refresh and unsaved-work protection", () => {
     expect(liveDocumentKind("C:\\Users\\a\\nota.md")).toBe("note");
     expect(liveDocumentKind("/docs/nota.markdown")).toBe("note");
     expect(liveDocumentKind("/docs/script.sh")).toBeNull();
+  });
+});
+
+describe("jobs that end outside the app", () => {
+  test("closes only the chat's own running jobs when its agent stops", () => {
+    const jobs = [
+      jobEvent({ run: "chat-1", origin: "chat", phase: "progress" }),
+      jobEvent({ run: "cli-1", origin: "cli", phase: "progress" }),
+      jobEvent({ run: "chat-2", origin: "chat", phase: "done" }),
+    ].reduce<LiveJobState[]>((all, ev) => applyLiveJobEvent(all, ev), []);
+    expect(settleChatJobs(jobs).map((j) => j.phase)).toEqual(["failed", "progress", "done"]);
+  });
+
+  test("lists a finished batch in the queue, and nothing while it runs", () => {
+    const base = { origin: "cli", tool: "convert", inputs: ["/a.pdf", "/b.pdf"] } as const;
+    const ev = (over: Partial<LiveJobEvent>) =>
+      jobEvent({ ...base, inputs: [...base.inputs], ...over });
+    expect(externalConvertRows(ev({ phase: "progress" }))).toEqual([]);
+    const done = externalConvertRows(ev({ phase: "done", outputs: ["/A.md", "/B.md"] }));
+    expect(done.map((r) => [r.source, r.status, r.note])).toEqual([
+      ["/a.pdf", "written", "/A.md"],
+      ["/b.pdf", "written", "/B.md"],
+    ]);
+    expect(externalConvertRows(ev({ origin: "app", phase: "done", outputs: ["/A.md"] }))).toEqual([]);
+  });
+
+  test("never guesses which file of a batch failed", () => {
+    const part = externalConvertRows(
+      jobEvent({
+        origin: "cli",
+        tool: "convert",
+        phase: "failed",
+        inputs: ["/a.pdf", "/b.pdf"],
+        outputs: ["/B.md"],
+        message: "1 of 2 file(s) failed",
+      }),
+    );
+    expect(part.map((r) => [r.note, r.status])).toEqual([["/B.md", "written"]]);
+    expect(friendlyJobMessage("1 of 2 file(s) failed")).toBe("1 de 2 arquivos não deu certo.");
+    expect(friendlyJobMessage("sem espaço")).toBe("sem espaço");
   });
 });

@@ -38,6 +38,10 @@ export interface ChatMessage {
   outputs?: string[];
   streaming?: boolean;
   denied?: boolean;
+  /** The user stopped this answer. */
+  stopped?: boolean;
+  /** Agent that gave this answer, so an old error never names another one. */
+  agent?: AgentId;
   error?: ChatMessageError | null;
 }
 
@@ -54,7 +58,8 @@ export interface ChatSession {
 
 export interface RunningTurn {
   chatId: string;
-  turn: number;
+  /** `null` until the backend gives the turn its number. */
+  turn: number | null;
   assistantMessageId: string;
   usedSessionId: string | null;
   retriedLostSession: boolean;
@@ -204,6 +209,8 @@ export function deserializeChats(raw: string | null): ChatSession[] {
             : undefined,
           streaming: false,
           denied: Boolean(msg.denied),
+          stopped: Boolean(msg.stopped),
+          agent: msg.agent && VALID_AGENTS.has(msg.agent) ? msg.agent : undefined,
           error: msg.error ?? null,
         });
       }
@@ -222,6 +229,23 @@ export function deserializeChats(raw: string | null): ChatSession[] {
   } catch {
     return [];
   }
+}
+
+/** Open an empty chat, reusing one that is already empty so blanks never push real chats out. */
+export function openNewChat(
+  state: ChatState,
+  agent: AgentId,
+  now: number = Date.now(),
+): ChatState {
+  const blank = state.chats.find((c) => c.messages.length === 0);
+  const fresh = blank
+    ? { ...blank, agent, sessionId: null, pendingRecap: null, updatedAt: now }
+    : createChatSession(agent, now);
+  return {
+    ...state,
+    chats: pruneHistory([fresh, ...state.chats.filter((c) => c.id !== fresh.id)]),
+    activeChatId: fresh.id,
+  };
 }
 
 export function deleteChatFromState(
@@ -288,6 +312,21 @@ export function buildConversationRecap(
   return `Resumo curto da conversa anterior:\n${lines.join("\n")}`;
 }
 
+/**
+ * What the agent must be told about earlier messages. A chat without a session
+ * (another agent, a first turn that was stopped or failed) starts from a recap.
+ */
+export function recapForNextTurn(chat: ChatSession): string {
+  if (chat.pendingRecap) return chat.pendingRecap;
+  if (chat.sessionId) return "";
+  // A message that never got an answer is not part of the conversation yet.
+  const unanswered = (m: ChatMessage | undefined) =>
+    m?.role === "assistant" && Boolean(m.error) && !m.text.trim();
+  return buildConversationRecap(
+    chat.messages.filter((_, i) => !unanswered(chat.messages[i + 1])),
+  );
+}
+
 export function switchChatAgent(
   chat: ChatSession,
   nextAgent: AgentId,
@@ -325,7 +364,7 @@ export function switchChatAgent(
 
 export interface StartTurnInput {
   chatId: string;
-  turn: number;
+  turn: number | null;
   text: string;
   context: AgentContext;
   attachments: string[];
@@ -346,7 +385,9 @@ export function startChatTurn(state: ChatState, input: StartTurnInput): ChatStat
     const nextMessages = [...chat.messages];
 
     if (input.noticeText) {
-      nextMessages.push({
+      // The notice explains the answer, so it goes above it.
+      const answer = nextMessages.findIndex((m) => m.id === input.reuseAssistantMessageId);
+      nextMessages.splice(answer >= 0 ? answer : nextMessages.length, 0, {
         id: nextChatId("notice"),
         role: "notice",
         text: input.noticeText,
@@ -365,6 +406,7 @@ export function startChatTurn(state: ChatState, input: StartTurnInput): ChatStat
         outputs: [],
         streaming: true,
         denied: false,
+        agent: chat.agent,
         error: null,
       };
       if (idx >= 0) nextMessages[idx] = replacement;
@@ -387,6 +429,7 @@ export function startChatTurn(state: ChatState, input: StartTurnInput): ChatStat
         outputs: [],
         streaming: true,
         denied: false,
+        agent: chat.agent,
         error: null,
       };
       nextMessages.push(userMsg, assistantMsg);
@@ -419,6 +462,17 @@ export function startChatTurn(state: ChatState, input: StartTurnInput): ChatStat
   };
 }
 
+/** Give the turn that is waiting for the backend its number. */
+export function confirmTurn(
+  state: ChatState,
+  assistantMessageId: string,
+  turn: number,
+): ChatState {
+  const running = state.runningTurn;
+  if (!running || running.assistantMessageId !== assistantMessageId) return state;
+  return { ...state, runningTurn: { ...running, turn } };
+}
+
 /** Whether an error looks like the agent lost or forgot the resumed session id. */
 export function isLostSessionError(code: AgentErrorCode, detail: string): boolean {
   if (code !== "failed") return false;
@@ -434,11 +488,15 @@ export function isLostSessionError(code: AgentErrorCode, detail: string): boolea
         lower.includes("does not exist"))) ||
     (lower.includes("thread") &&
       (lower.includes("not found") || lower.includes("missing") || lower.includes("invalid"))) ||
+    lower.includes("no rollout found") ||
     lower.includes("could not resume") ||
     lower.includes("failed to resume") ||
     lower.includes("resume failed")
   );
 }
+
+export const FORGOTTEN_SESSION_NOTICE =
+  "O Antigravity tinha perdido a conversa anterior e respondeu em uma nova. Na próxima mensagem eu mando um resumo do que já falamos.";
 
 export interface ApplyEventResult {
   state: ChatState;
@@ -463,6 +521,7 @@ export function applyAgentEvent(
   let finished: ApplyEventResult["finished"];
   let sessionLost = false;
   let clearRunning = false;
+  let forgotten = false;
 
   const chats = state.chats.map((chat) => {
     if (chat.id !== event.chatId) return chat;
@@ -497,6 +556,11 @@ export function applyAgentEvent(
         clearRunning = true;
         if (event.sessionId && event.sessionId.trim()) {
           nextSessionId = event.sessionId.trim();
+          // Antigravity's side starts over silently when it lost the session.
+          forgotten =
+            chat.agent === "agy" &&
+            active.usedSessionId !== null &&
+            nextSessionId !== active.usedSessionId;
         }
         const hadText = msg.text.trim().length > 0;
         const deniedNoText = event.denied && !hadText;
@@ -527,6 +591,24 @@ export function applyAgentEvent(
         error: { code: event.code, detail: event.detail },
       };
     });
+
+    if (forgotten) {
+      const answered = messages.findIndex((m) => m.id === active.assistantMessageId);
+      const earlier = messages.slice(0, Math.max(0, answered - 1));
+      messages.push({
+        id: nextChatId("notice"),
+        role: "notice",
+        text: FORGOTTEN_SESSION_NOTICE,
+        createdAt: now,
+      });
+      return {
+        ...chat,
+        sessionId: nextSessionId,
+        pendingRecap: buildConversationRecap(earlier) || null,
+        messages,
+        updatedAt: now,
+      };
+    }
 
     return {
       ...chat,
@@ -560,6 +642,7 @@ export function markRunningTurnStopped(state: ChatState, now: number = Date.now(
           ? {
               ...msg,
               streaming: false,
+              stopped: true,
               tools: msg.tools?.map((t) =>
                 t.status === "running" ? { ...t, status: "failed" as const } : t,
               ),
@@ -622,10 +705,10 @@ export function formatUnsupportedReason(reason: string | null): string {
 export function formatAgentError(
   code: AgentErrorCode,
   detail: string,
-  agent: AgentInfo | undefined,
+  agent: Pick<AgentInfo, "id" | "name"> & Partial<AgentInfo> | undefined,
   readyAlternatives: readonly AgentInfo[],
 ): ChatErrorCopy {
-  const name = agent?.name ?? "esse agente";
+  const name = agent?.name ?? "agente";
   const canSwitchAgent = readyAlternatives.some((a) => a.id !== agent?.id);
 
   switch (code) {
