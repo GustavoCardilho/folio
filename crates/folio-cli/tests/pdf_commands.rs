@@ -688,6 +688,7 @@ fn rotate_organize_watermark_number_and_hyphen_filenames_work_end_to_end() {
 }
 
 #[test]
+#[allow(clippy::suspicious_command_arg_space)]
 fn note_writes_safe_non_overwriting_markdown_with_frontmatter_and_paragraphs() {
     let dir = tempfile::tempdir().unwrap();
     let live_dir = dir.path().join("live");
