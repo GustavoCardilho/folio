@@ -700,7 +700,7 @@ fn the_line_over_the_page_footer_does_not_close_a_table() {
     let rows: &[&[&str]] = &[&["Variável", "Fonte", "Média"], &["Renda", "IBGE", "252"], &["Idosos", "IPEA", "11"]];
     let mut pages = Vec::new();
     for number in 1..=4 {
-        let mut runs = Vec::new();
+        let mut runs: Vec<TextRun> = Vec::new();
         for (i, words) in [("5.", "Resultados"), ("5.1", "Eficiência do gasto público")].iter().enumerate() {
             let y = 431.0 + i as f32 * 23.0;
             runs.extend([run(words.0, 85.0, y, 13.0), run(words.1, 120.0, y, 13.0)]);
@@ -724,7 +724,10 @@ fn the_line_over_the_page_footer_does_not_close_a_table() {
         }
         pages.push(Page { number, width: 595.0, height: 842.0, runs, rules });
     }
+    // Nor in a document of one page, where nothing repeats.
+    let alone = Page { number: 1, ..pages[1].clone() };
     assert_eq!(tables(&RawDocument { pages, info: PdfInfo::default() }), [rows]);
+    assert_eq!(tables(&RawDocument { pages: vec![alone], info: PdfInfo::default() }), [rows]);
 }
 
 #[test]

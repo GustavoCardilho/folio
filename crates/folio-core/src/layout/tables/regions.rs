@@ -254,6 +254,12 @@ fn join_lone_rules(page: &PageWords, rules: &Rules, mut stacks: Vec<Vec<Rect>>) 
         let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
         shared >= (a.x1.max(b.x1) - a.x0.min(b.x0)) * 0.93
     };
+    // Three rules already close a table: only more rows can follow the last.
+    let has_rows = |stack: &[Rect], upper: &Rect, lower: &Rect| {
+        let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
+        let lines = lines_between(page, rules, x0, x1, upper.y1, lower.y0);
+        stack.len() < 3 || lines.iter().filter(|l| l.segments.len() >= 2).count() * 2 >= lines.len()
+    };
     let mut i = 0;
     while i < stacks.len() {
         let [lone] = stacks[i][..] else {
@@ -266,13 +272,16 @@ fn join_lone_rules(page: &PageWords, rules: &Rules, mut stacks: Vec<Vec<Rect>>) 
             .max_by(|&a, &b| bottom(&stacks[a]).total_cmp(&bottom(&stacks[b])))
             .filter(|&j| {
                 let last = stacks[j][stacks[j].len() - 1];
-                same_table(page, &last, &lone, rules)
+                same_table(page, &last, &lone, rules) && has_rows(&stacks[j], &last, &lone)
             });
         let lower = || {
             (0..stacks.len())
                 .filter(|&j| j != i && stacks[j][0].y0 >= lone.y1 && alike(&stacks[j][0], &lone))
                 .min_by(|&a, &b| stacks[a][0].y0.total_cmp(&stacks[b][0].y0))
-                .filter(|&j| same_table(page, &lone, &stacks[j][0], rules))
+                .filter(|&j| {
+                    let first = stacks[j][0];
+                    same_table(page, &lone, &first, rules) && has_rows(&stacks[j], &lone, &first)
+                })
         };
         let Some(j) = upper.or_else(lower) else {
             i += 1;
