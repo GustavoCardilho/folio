@@ -1110,6 +1110,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "folio-pdf"
+version = "0.2.0"
+dependencies = [
+ "mupdf",
+ "same-file",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "folio-text"
 version = "0.2.0"
 dependencies = [
