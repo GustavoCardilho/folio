@@ -11,7 +11,9 @@ and the installers (`install.sh`, `install.ps1`). Change it here first.
   them; `scripts/bump-version.sh --check` verifies they agree.
 - A release is a git tag `v<version>` on `main`. Pushing the tag triggers the
   release workflow, which fails if the tag does not equal `VERSION`.
-- `folio --version` prints `folio <version>`.
+- `folio-pdf --version` (and `folio --version` on Windows) prints `folio <version>`.
+  The underlying binary stays `bin/folio` so installers and smoke tests keep a
+  stable version contract; usage and help output reflect the command name invoked.
 
 ## Targets
 
@@ -38,7 +40,8 @@ folio-V/
   LICENSE
   README.md
   bin/
-    folio[.exe]           # CLI
+    folio[.exe]           # CLI binary
+    folio-pdf.cmd         # Windows only; shim forwarding args & exit code to folio.exe
     folio-app[.exe]       # desktop app (Tauri, frontend embedded)
   engine/                 # Python image engine, a uv project
     pyproject.toml
@@ -47,12 +50,15 @@ folio-V/
     src/folio_images/...
   share/
     folio.png             # 128x128 app icon
-    folio.desktop         # Linux only; Exec/Icon paths are placeholders
+    folio-pdf.desktop     # Linux only; visible Name=Folio; Exec/Icon placeholders
                           # @BIN@ and @ICON@ the installer substitutes
 ```
 
 The CLI finds the engine at `<bin>/../engine` (see `crates/folio-cli/src/engine.rs`),
-so the folder layout must be kept intact after extraction.
+so the folder layout must be kept intact after extraction. Because the binary
+inside the archive stays `bin/folio[.exe]`, current installers also install
+`0.3.0` and older archives (`install.sh` accepts legacy `share/folio.desktop` as
+a fallback template; `install.ps1` creates `bin\folio-pdf.cmd` when missing).
 
 ## Installed layout
 
@@ -60,10 +66,24 @@ so the folder layout must be kept intact after extraction.
 |---|---|---|
 | Install root | `${XDG_DATA_HOME:-~/.local/share}/folio` | `%LOCALAPPDATA%\Programs\Folio` |
 | Release files | `<root>/current/` (replaced on update) | `<root>\current\` |
-| Commands on PATH | symlinks `~/.local/bin/folio`, `~/.local/bin/folio-app` | `<root>\current\bin` added to the user `PATH` |
-| Launcher | `~/.local/share/applications/folio.desktop` | Start Menu shortcut `Folio.lnk` |
+| Commands on PATH | symlinks `~/.local/bin/folio-pdf` (`-> <root>/current/bin/folio`), `~/.local/bin/folio-app` (no `folio` symlink) | `<root>\current\bin` added to the user `PATH` (`folio-pdf` via shim, `folio`, `folio-app`) |
+| Launcher | `~/.local/share/applications/folio-pdf.desktop` (visible name `Folio`) | Start Menu shortcut `Folio.lnk` |
 | Installed version | `<root>/current/VERSION` | `<root>\current\VERSION` |
 | Config (shared CLI/app) | `${XDG_CONFIG_HOME:-~/.config}/folio/config.toml` | `%APPDATA%\folio\config.toml` |
+
+Coexistence and safe cleanup rules:
+
+- On Linux, Folio never creates or modifies `~/.local/bin/folio` or
+  `~/.local/share/applications/folio.desktop` unless they are provably ours
+  (symlink target or desktop `Exec=` points into `<root>`). Updating from an
+  older version removes only our legacy `folio` symlink and `folio.desktop`.
+- `uninstall` removes only entries owned by Folio (`current`, `versions`, our
+  symlinks/launcher) and removes `<root>` only if empty.
+- `uninstall --purge` removes only `config.toml` and removes the config folder
+  (`${XDG_CONFIG_HOME:-~/.config}/folio` or `%APPDATA%\folio`) only if empty,
+  so files from other applications in that folder are preserved.
+- `doctor` checks `folio-pdf` and warns if `folio-pdf` on `PATH` does not
+  resolve to this installation.
 
 ## Runtime dependencies
 
