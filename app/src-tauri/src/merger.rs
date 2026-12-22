@@ -89,6 +89,7 @@ pub fn inspect(paths: Vec<String>) -> Vec<PdfSummary> {
             bytes: summary.bytes,
             problem: summary.problem.map(|problem| match problem {
                 PdfProblem::Encrypted => "encrypted",
+                PdfProblem::WrongPassword => "wrong_password",
                 PdfProblem::Unreadable(_) => "unreadable",
                 PdfProblem::Missing => "missing",
             }),

@@ -5,7 +5,11 @@ use std::collections::{HashMap, HashSet};
 use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::Error;
 
-use crate::copy::{entries, get, get_dict, get_items, is_name, number, text_string, Copier, Step};
+use crate::copy::{
+    entries, get, get_dict, get_items, is_name, is_signature, number, text_string, Copier, Entry, Step,
+};
+
+const MAX_FIELD_DEPTH: usize = 256;
 
 /// What to change in a copied field once its object exists.
 pub(crate) struct Patch {
@@ -100,6 +104,72 @@ impl Forms {
         for field in get_items(&form, "CO")? {
             if field.is_indirect()? && field.is_dict()? {
                 self.calculation_order.array_push(copier.copy_value(field, 0)?)?;
+            }
+        }
+        if let Some(value) = get(&form, "NeedAppearances")? {
+            self.need_appearances |= value.is_bool()? && value.as_bool()?;
+        }
+        Ok(patches)
+    }
+
+    /// Adds only the form fields whose widgets appear on the pages selected in
+    /// `copier`, filtering parent `/Kids` arrays so widgets from excluded pages
+    /// are never copied.
+    pub fn add_selected(&mut self, copier: &mut Copier) -> Step<Vec<Patch>> {
+        let Some(form) = get_dict(&copier.src.catalog()?, "AcroForm")? else { return Ok(Vec::new()) };
+        let fields = get_items(&form, "Fields")?;
+        if fields.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let included_annots = collect_included_annots(copier)?;
+        let mut seen = HashSet::new();
+        let mut kept_nums = HashSet::new();
+        let mut surviving = Vec::new();
+        for field in fields {
+            if !field.is_dict()? {
+                continue;
+            }
+            if let Some(filtered) =
+                filter_field(copier, field, &included_annots, &mut seen, &mut kept_nums, 0)?
+            {
+                surviving.push(filtered);
+            }
+        }
+        if surviving.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.add_resources(copier, &form)?;
+        let appearance = match get(&form, "DA")? {
+            Some(value) if value.is_string()? => Some(value),
+            _ => None,
+        };
+        let alignment = get(&form, "Q")?.map_or(Ok(0), |value| value.as_int())?;
+
+        let mut patches = Vec::new();
+        for filtered in surviving {
+            let own_appearance = get(&filtered.obj, "DA")?.is_some();
+            let own_alignment = get(&filtered.obj, "Q")?.is_some();
+            let mut copy = copy_filtered_field(copier, filtered)?;
+            if !copy.is_indirect()? {
+                copy = copier.dst.add_object(&copy)?;
+            }
+            let num = copy.as_indirect()?;
+            if let (false, Some(value)) = (own_appearance, &appearance) {
+                patches.push(Patch { field: num, key: "DA", value: copier.copy_appearance(value)? });
+            }
+            if !own_alignment && alignment != 0 {
+                patches.push(Patch { field: num, key: "Q", value: PdfObject::new_int(alignment)? });
+            }
+            self.fields.array_push(copy)?;
+        }
+
+        for field in get_items(&form, "CO")? {
+            if let Some(num) = number(&field)? {
+                if kept_nums.contains(&num) && field.is_dict()? {
+                    self.calculation_order.array_push(copier.copy_value(field, 0)?)?;
+                }
             }
         }
         if let Some(value) = get(&form, "NeedAppearances")? {
@@ -212,6 +282,181 @@ impl Forms {
             form.dict_put("NeedAppearances", PdfObject::new_bool(true))?;
         }
         doc.catalog()?.dict_put("AcroForm", form)
+    }
+}
+
+struct FilteredField {
+    obj: PdfObject,
+    /// `None` means the subtree is unchanged and can be copied verbatim.
+    kids: Option<Vec<FilteredField>>,
+}
+
+fn collect_included_annots(copier: &Copier) -> Result<HashSet<i32>, Error> {
+    let mut annots = HashSet::new();
+    for &src_index in copier.source_pages() {
+        let page = copier.src.find_page(src_index)?;
+        for annot in get_items(&page, "Annots")? {
+            if let Some(num) = number(&annot)? {
+                annots.insert(num);
+            }
+        }
+    }
+    Ok(annots)
+}
+
+fn is_widget_in_part(copier: &Copier, field: &PdfObject, included_annots: &HashSet<i32>) -> Result<bool, Error> {
+    if let Some(page_ref) = get(field, "P")? {
+        if let Some(page_num) = number(&page_ref)? {
+            return Ok(copier.is_included_page_obj(page_num));
+        }
+    }
+    if let Some(num) = number(field)? {
+        if included_annots.contains(&num) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn looks_like_widget(field: &PdfObject) -> Result<bool, Error> {
+    if get(field, "Subtype")?.map_or(Ok(false), |v| is_name(&v, "Widget"))? {
+        return Ok(true);
+    }
+    Ok(get(field, "P")?.is_some() || get(field, "Rect")?.is_some())
+}
+
+fn filter_field(
+    copier: &Copier,
+    field: PdfObject,
+    included_annots: &HashSet<i32>,
+    seen: &mut HashSet<i32>,
+    kept_nums: &mut HashSet<i32>,
+    depth: usize,
+) -> Result<Option<FilteredField>, Error> {
+    if depth >= MAX_FIELD_DEPTH || !field.is_dict()? {
+        return Ok(None);
+    }
+    let obj_num = number(&field)?;
+    if obj_num.is_some_and(|num| !seen.insert(num)) {
+        return Ok(None);
+    }
+
+    let raw_kids = get_items(&field, "Kids")?;
+    if !raw_kids.is_empty() {
+        let mut kept_kids = Vec::new();
+        let mut any_modified = false;
+        for kid in raw_kids {
+            if let Some(filtered) =
+                filter_field(copier, kid, included_annots, seen, kept_nums, depth + 1)?
+            {
+                if filtered.kids.is_some() {
+                    any_modified = true;
+                }
+                kept_kids.push(filtered);
+            } else {
+                any_modified = true;
+            }
+        }
+        let self_widget = looks_like_widget(&field)? && is_widget_in_part(copier, &field, included_annots)?;
+        if kept_kids.is_empty() && !self_widget {
+            return Ok(None);
+        }
+        if let Some(num) = obj_num {
+            kept_nums.insert(num);
+        }
+        let kids = if any_modified { Some(kept_kids) } else { None };
+        return Ok(Some(FilteredField { obj: field, kids }));
+    }
+
+    let keep = if looks_like_widget(&field)? {
+        is_widget_in_part(copier, &field, included_annots)?
+    } else {
+        true
+    };
+    if !keep {
+        return Ok(None);
+    }
+    if let Some(num) = obj_num {
+        kept_nums.insert(num);
+    }
+    Ok(Some(FilteredField { obj: field, kids: None }))
+}
+
+fn copy_filtered_field(copier: &mut Copier, filtered: FilteredField) -> Step<PdfObject> {
+    let Some(kids) = filtered.kids else {
+        return copier.copy_value(filtered.obj, 0);
+    };
+    let reserved = match number(&filtered.obj)? {
+        Some(num) => Some(copier.reserve(num)?),
+        None => None,
+    };
+
+    let field_entries = entries(&filtered.obj)?;
+    let form_fonts = !copier.fonts.is_empty();
+    let mut dict = copier
+        .dst
+        .new_dict_with_capacity(i32::try_from(field_entries.len()).map_err(Error::from)?)?;
+    for Entry { name, key, value } in field_entries {
+        match name.as_slice() {
+            b"StructParent" | b"StructParents" => continue,
+            b"Kids" => {
+                let mut copied_kids = copier.dst.new_array()?;
+                for kid in kids {
+                    let copied = copy_filtered_field(copier, kid)?;
+                    copied_kids.array_push(copied)?;
+                }
+                dict.dict_put(key, copied_kids)?;
+                // `kids` moved above; PDF dicts have unique keys.
+                break;
+            }
+            b"V" if is_signature(&value)? => {
+                copier.signed = true;
+                continue;
+            }
+            b"DA" if form_fonts && value.is_string()? => {
+                let da = copier.copy_appearance(&value)?;
+                dict.dict_put(key, da)?;
+            }
+            _ => {
+                let copied = copier.copy_value(value, 1)?;
+                dict.dict_put(key, copied)?;
+            }
+        }
+    }
+
+    // Re-add any remaining entries after `Kids` if `Kids` was not last.
+    let mut after_kids = false;
+    for Entry { name, key, value } in entries(&filtered.obj)? {
+        if !after_kids {
+            if name.as_slice() == b"Kids" {
+                after_kids = true;
+            }
+            continue;
+        }
+        match name.as_slice() {
+            b"StructParent" | b"StructParents" | b"Kids" => continue,
+            b"V" if is_signature(&value)? => {
+                copier.signed = true;
+                continue;
+            }
+            b"DA" if form_fonts && value.is_string()? => {
+                let da = copier.copy_appearance(&value)?;
+                dict.dict_put(key, da)?;
+            }
+            _ => {
+                let copied = copier.copy_value(value, 1)?;
+                dict.dict_put(key, copied)?;
+            }
+        }
+    }
+
+    match reserved {
+        Some(num) => {
+            let mut target = copier.dst.new_indirect(num, 0)?;
+            target.write_object(&dict)?;
+            Ok(target)
+        }
+        None => Ok(dict),
     }
 }
 
