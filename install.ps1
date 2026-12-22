@@ -495,6 +495,8 @@ Environment variables:
         return $false
     }
 
+    # Folders are moved with [IO.Directory]::Move: Move-Item falls back to copying
+    # and deleting file by file, which leaves half a version when one is in use.
     function Remove-OurVersionEntry([System.IO.FileSystemInfo]$Entry) {
         if ($Entry.Name -like '.staging-*' -or $Entry.Name -like '.old-*') {
             Remove-Item -LiteralPath $Entry.FullName -Recurse -Force
@@ -502,7 +504,7 @@ Environment variables:
         }
         $parent = Split-Path -Parent $Entry.FullName
         $tombstone = Join-Path $parent (".old-$($Entry.Name)-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-        Move-Item -LiteralPath $Entry.FullName -Destination $tombstone -Force
+        [IO.Directory]::Move($Entry.FullName, $tombstone)
         Remove-Item -LiteralPath $tombstone -Recurse -Force
     }
 
@@ -1349,7 +1351,7 @@ public static extern IntPtr SendMessageTimeout(
                     }
                 }
                 try {
-                    Move-Item -LiteralPath $versionDir -Destination $oldVersionBackup -Force
+                    [IO.Directory]::Move($versionDir, $oldVersionBackup)
                 } catch {
                     $restoreTarget = if (-not [string]::IsNullOrEmpty($previousCurrentTarget) -and (Test-Path -LiteralPath $previousCurrentTarget)) {
                         $previousCurrentTarget
@@ -1365,12 +1367,12 @@ public static extern IntPtr SendMessageTimeout(
             }
 
             try {
-                Move-Item -LiteralPath $stagingDir -Destination $versionDir -Force
+                [IO.Directory]::Move($stagingDir, $versionDir)
                 Set-CurrentLink $versionDir
             } catch {
                 # Restore old version directory on failure
                 if (-not (Test-Path -LiteralPath $versionDir) -and $null -ne $oldVersionBackup -and (Test-Path -LiteralPath $oldVersionBackup)) {
-                    try { Move-Item -LiteralPath $oldVersionBackup -Destination $versionDir -Force } catch { }
+                    try { [IO.Directory]::Move($oldVersionBackup, $versionDir) } catch { }
                     try { Set-CurrentLink $versionDir } catch { }
                 }
                 if (Test-Path -LiteralPath $stagingDir) {
