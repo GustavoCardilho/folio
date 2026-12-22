@@ -10,7 +10,8 @@
 Turn digital PDF articles (English and Portuguese) into clean, editable
 Markdown notes, with headings, bold and italics, figures with captions,
 footnotes, references and metadata. Convert as many files as you want at
-once and read the notes right in Folio. [Obsidian](https://obsidian.md) is
+once, read the notes right in Folio, and merge PDFs into a single file.
+[Obsidian](https://obsidian.md) is
 an optional integration, not a requirement.
 
 ```
@@ -144,6 +145,25 @@ folio convert paper.pdf --vault ~/Obsidian --folder "Reading/Papers"
 
 Each PDF becomes `<vault>/<folder>/<Article title>.md`, and its figures go to
 `<vault>/<folder>/assets/<article-title>/`.
+
+### Merge PDFs
+
+In the app, open **Mesclar PDFs**, drop files or folders, put them in order
+(drag, or use the arrows) and click **Mesclar**. From the command line, the
+order of the arguments is the order of the result:
+
+```sh
+folio merge cover.pdf chapters/ appendix.pdf --output book.pdf
+```
+
+The originals are never changed. Links, annotations, form fields and bookmarks
+are kept, and each file becomes a bookmark. `--force` replaces an existing
+output, but never one of the inputs.
+
+Not kept: attachments, page labels, accessibility tags, XFA forms and document
+scripts. Digital signatures stop being valid, and Folio tells you when that
+happens. PDFs that need a password are not supported yet. The result is built in
+memory, so merging many gigabytes needs about as much RAM.
 
 ### 3. Open the note
 
