@@ -33,6 +33,7 @@ import {
   resetRowsForRetry,
 } from "@/state";
 import { useReader } from "@/tools/markdown-reader/reader";
+import { MERGE_TOOL_ID, useMerger } from "@/tools/merge-pdf/merger";
 import type { ConvertFileItem, ConvertOptionsState, FileRow } from "@/types";
 import {
   createBatchTracker,
@@ -43,9 +44,10 @@ import {
   type BatchTracker,
 } from "./batch";
 import { batchMessage, copy } from "./copy";
-import { dropMessage, isNotePath, noteDropMessage } from "./drop";
+import { dropMessage, isNotePath, mergeDropAction, noteDropMessage } from "./drop";
 
 const CONVERTER_VIEW = toolView("pdf-to-markdown");
+const MERGE_VIEW = toolView(MERGE_TOOL_ID);
 
 /**
  * The converter's state lives above the pages so a running batch keeps its
@@ -116,6 +118,7 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const { preferences } = usePreferences();
   const { view, navigate } = useNavigation();
   const { openNote: readerOpenNote } = useReader();
+  const { addExpandedPdfs: mergerAddExpandedPdfs } = useMerger();
 
   const [rows, setRows] = useState<FileRow[]>([]);
   const [options, setOptions] = useState<ConvertOptionsState>({
@@ -277,23 +280,32 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
       const others = paths.filter((path) => !isNotePath(path));
       if (others.length === 0) return;
 
-      let count: number;
+      let expanded: { pdfs: string[]; ignored: number };
       try {
-        count = (await expandInputs(others)).pdfs.length;
+        expanded = await expandInputs(others);
       } catch (err) {
         say({ tone: "error", text: copy.expandError, detail: formatError(err) });
         return;
       }
+      const count = expanded.pdfs.length;
       const { text, action } = dropMessage(count, configRef.current.vault !== null);
+      const mergeAction = mergeDropAction(count);
       const convert = () => {
         navigate(CONVERTER_VIEW);
         // The destination may have been chosen since the message appeared.
         if (configRef.current.vault) void submitPaths(others);
         else waiting.current = [...waiting.current, ...others];
       };
-      say({ text, actions: action ? [{ label: action, onSelect: convert }] : undefined });
+      const merge = () => {
+        navigate(MERGE_VIEW);
+        mergerAddExpandedPdfs(expanded.pdfs, expanded.ignored);
+      };
+      const actions: FolioAction[] = [];
+      if (action) actions.push({ label: action, onSelect: convert });
+      if (mergeAction) actions.push({ label: mergeAction, onSelect: merge });
+      say({ text, actions: actions.length > 0 ? actions : undefined });
     },
-    [navigate, readerOpenNote, say, submitPaths],
+    [mergerAddExpandedPdfs, navigate, readerOpenNote, say, submitPaths],
   );
 
   const chooseFiles = useCallback(async () => {

@@ -17,6 +17,10 @@ export function dropMessage(pdfs: number, hasDestination: boolean): DropMessage 
     : { text: `${found} Antes de converter, escolha onde eu guardo suas notas.`, action: "Escolher onde guardar" };
 }
 
+export function mergeDropAction(pdfs: number): string | null {
+  return pdfs >= 2 ? "Juntar em um só" : null;
+}
+
 export function noteDropMessage(notes: number): { text: string; action: string } {
   return notes === 1
     ? { text: "Isso é uma nota. Quer ler aqui?", action: "Ler" }
