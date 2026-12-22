@@ -16,9 +16,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Notify;
 
-use crate::agent::detect::AgentId;
+use crate::agent::detect::{platform_limit, AgentId};
 use crate::agent::mapping::{
-    classify_error, AgentErrorCode, AgentEvent, AgyParser, ClaudeParser, CodexParser,
+    classify_error, AgentErrorCode, AgentEvent, AgentEventKind, AgyParser, ClaudeParser,
+    CodexParser, ToolStatus,
 };
 use crate::agent::policy::{AcpPolicy, PermissionDecision, ToolWatch};
 use crate::agent::process::{
@@ -89,6 +90,8 @@ pub struct TurnOutcome {
     pub session_id: Option<String>,
     pub error: Option<(AgentErrorCode, String)>,
     pub cancelled: bool,
+    /// A refused tool ended the turn without an answer after it.
+    pub denied: bool,
     /// Why this agent must not run again: it ignored Folio's limits.
     pub unsupported: Option<String>,
 }
@@ -227,7 +230,14 @@ fn non_blank(value: &Option<String>) -> Option<&str> {
 }
 
 /// Why this request must not reach the agent, if so.
-fn refuse(request: &AgentSendRequest, workspace: &PreparedWorkspace) -> Option<(AgentErrorCode, String)> {
+fn refuse(
+    request: &AgentSendRequest,
+    workspace: &PreparedWorkspace,
+    windows: bool,
+) -> Option<(AgentErrorCode, String)> {
+    if let Some(limit) = platform_limit(request.agent, windows) {
+        return Some((AgentErrorCode::Failed, limit.to_string()));
+    }
     if non_blank(&request.session_id).is_some_and(|id| !is_session_id(id)) {
         return Some((AgentErrorCode::Failed, "invalid session id".to_string()));
     }
@@ -257,13 +267,14 @@ pub async fn run_turn<F>(
 where
     F: Fn(AgentEvent) + Send + Sync,
 {
-    if let Some((code, detail)) = refuse(request, workspace) {
+    if let Some((code, detail)) = refuse(request, workspace, cfg!(windows)) {
         emit(AgentEvent::error(&request.chat_id, turn, code, &detail));
         return TurnOutcome {
             text: String::new(),
             session_id: None,
             error: Some((code, detail)),
             cancelled: false,
+            denied: false,
             unsupported: None,
         };
     }
@@ -273,7 +284,25 @@ where
         context_paths(&request.context, &request.attachments),
         home_dir().as_deref(),
     );
-    match request.agent {
+    // Whether the last thing that happened was a refusal, with no text after.
+    let denied = AtomicBool::new(false);
+    let stopped = Arc::clone(&cancel);
+    let emit = &|mut event: AgentEvent| {
+        match &mut event.kind {
+            AgentEventKind::Tool { status: ToolStatus::Denied, .. } => {
+                denied.store(true, Ordering::SeqCst);
+            }
+            AgentEventKind::Text { delta } if !delta.trim().is_empty() => {
+                denied.store(false, Ordering::SeqCst);
+            }
+            AgentEventKind::Done { denied: flag, .. } => {
+                *flag = denied.load(Ordering::SeqCst) && !stopped.is_cancelled();
+            }
+            _ => {}
+        }
+        emit(event);
+    };
+    let mut outcome =     match request.agent {
         AgentId::Claude => {
             run_claude(binary, request, turn, &prompt, &scope, workspace, live_dir, origin, cancel, emit).await
         }
@@ -283,7 +312,9 @@ where
         AgentId::Agy => {
             run_agy_acp(binary, request, turn, &prompt, scope, workspace, live_dir, origin, cancel, emit).await
         }
-    }
+    };
+    outcome.denied = denied.load(Ordering::SeqCst) && !outcome.cancelled;
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -539,6 +570,7 @@ where
             session_id: None,
             error: None,
             cancelled: true,
+            denied: false,
             unsupported: None,
         };
     }
@@ -558,6 +590,7 @@ where
                 session_id: None,
                 error: Some((code, detail)),
                 cancelled: false,
+                denied: false,
                 unsupported: None,
             };
         }
@@ -601,7 +634,7 @@ where
                     match next {
                         Ok(Some(line)) => {
                             for ev in parser.parse_line(&line) {
-                                if let crate::agent::mapping::AgentEventKind::Error { code, detail } = &ev.kind {
+                                if let AgentEventKind::Error { code, detail } = &ev.kind {
                                     last_error = Some((*code, detail.clone()));
                                 }
                                 emit(ev);
@@ -630,6 +663,7 @@ where
             session_id,
             error: None,
             cancelled: true,
+            denied: false,
             unsupported: None,
         };
     }
@@ -660,6 +694,7 @@ where
         session_id,
         error: last_error,
         cancelled: false,
+        denied: false,
         unsupported: None,
     }
 }
@@ -687,6 +722,7 @@ where
             session_id: None,
             error: None,
             cancelled: true,
+            denied: false,
             unsupported: None,
         };
     }
@@ -718,6 +754,7 @@ where
                 session_id: None,
                 error: Some((code, detail)),
                 cancelled: false,
+                denied: false,
                 unsupported: None,
             };
         }
@@ -770,6 +807,7 @@ where
                 session_id: None,
                 error: None,
                 cancelled: true,
+                denied: false,
                 unsupported: None,
             };
         }
@@ -790,6 +828,7 @@ where
                 session_id: None,
                 error: Some((code, full_detail)),
                 cancelled: false,
+                denied: false,
                 unsupported: None,
             };
         }
@@ -837,7 +876,7 @@ where
                                     }
                                 }
                                 for ev in parser.parse_line(&line) {
-                                    if let crate::agent::mapping::AgentEventKind::Error { code, detail } = &ev.kind {
+                                    if let AgentEventKind::Error { code, detail } = &ev.kind {
                                         last_error = Some((*code, detail.clone()));
                                     }
                                     emit(ev);
@@ -874,6 +913,7 @@ where
             session_id: final_sid,
             error: None,
             cancelled: true,
+            denied: false,
             unsupported,
         };
     }
@@ -894,6 +934,7 @@ where
         session_id: final_sid,
         error: last_error,
         cancelled: false,
+        denied: false,
         unsupported,
     }
 }
@@ -1201,7 +1242,6 @@ async fn write_json_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::mapping::{AgentEventKind, ToolStatus};
     use crate::agent::workspace;
     use tempfile::tempdir;
 
@@ -1327,7 +1367,8 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
         assert!(matches!(
             collected.last().map(|e| &e.kind),
             Some(AgentEventKind::Done {
-                session_id: Some(s)
+                session_id: Some(s),
+                ..
             }) if s == "sess-claude-1"
         ));
     }
@@ -1722,5 +1763,48 @@ for raw in sys.stdin:
         assert!(!events.iter().any(|e| matches!(e.kind, AgentEventKind::Done { .. })));
         let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
         assert!(is_gone(pid).await);
+    }
+
+    #[test]
+    fn an_agent_not_offered_on_windows_is_refused_there() {
+        let dir = tempdir().unwrap();
+        let ws = PreparedWorkspace {
+            root: dir.path().to_path_buf(),
+            cli: None,
+            codex_problem: None,
+        };
+        for agent in AgentId::ALL {
+            assert!(refuse(&request(agent), &ws, false).is_none());
+        }
+        assert!(refuse(&request(AgentId::Claude), &ws, true).is_none());
+        for agent in [AgentId::Codex, AgentId::Agy] {
+            let (_, detail) = refuse(&request(agent), &ws, true).unwrap();
+            assert!(detail.contains("Windows"), "{detail}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn done_tells_when_a_denial_left_the_turn_without_an_answer() {
+        let dir = tempdir().unwrap();
+        let ws = workspace::prepare(&dir.path().join("ws"), "s", None).unwrap();
+        let fake = dir.path().join("fake");
+        let text = |t: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{t}"}}]}}}}"#);
+        let denial = r#"{"type":"system","subtype":"permission_denied","tool_use_id":"t1","tool_name":"Bash"}"#.to_string();
+        let result = r#"{"type":"result","subtype":"success","session_id":"s1","result":""}"#.to_string();
+        for (lines, expected) in [
+            (vec![denial.clone(), result.clone()], true),
+            (vec![text("Vou tentar."), denial.clone(), result.clone()], true),
+            (vec![denial.clone(), text("Nao pude."), result.clone()], false),
+            (vec![result.clone()], false),
+        ] {
+            write_exec_script(&fake, &format!("#!/bin/sh\ncat > /dev/null\ncat <<'EOF'\n{}\nEOF\n", lines.join("\n")));
+            let (outcome, events) = run_fake(&fake, &request(AgentId::Claude), &ws).await;
+            assert_eq!(outcome.denied, expected, "{lines:?}");
+            match &events.last().unwrap().kind {
+                AgentEventKind::Done { denied, .. } => assert_eq!(*denied, expected, "{lines:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }

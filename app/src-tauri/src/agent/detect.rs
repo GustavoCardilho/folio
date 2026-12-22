@@ -168,7 +168,26 @@ pub async fn detect_all() -> Vec<AgentInfo> {
     vec![claude, codex, agy]
 }
 
+/// Why `id` is not offered on this system. The limits of Codex and Antigravity
+/// were only tried on Linux; drop an agent from here once they are on Windows.
+pub fn platform_limit(id: AgentId, windows: bool) -> Option<&'static str> {
+    (windows && matches!(id, AgentId::Codex | AgentId::Agy))
+        .then_some("limits not verified on Windows yet")
+}
+
 async fn detect_one(id: AgentId) -> AgentInfo {
+    if let Some(limit) = platform_limit(id, cfg!(windows)) {
+        return AgentInfo {
+            id,
+            name: id.display_name().to_string(),
+            state: AgentState::Unsupported,
+            version: None,
+            path: None,
+            login_command: id.login_command().to_string(),
+            install_hint: id.install_hint().to_string(),
+            reason: Some(limit.to_string()),
+        };
+    }
     let Some(path) = find_binary(id.binary_name()) else {
         return AgentInfo {
             id,
@@ -619,5 +638,16 @@ mod tests {
         detector.unblock_all();
         assert_eq!(detector.blocked(AgentId::Agy), None);
         assert_eq!(detector.list(false).await[2].state, AgentState::Ready);
+    }
+
+    #[test]
+    fn only_claude_is_offered_on_windows() {
+        for id in AgentId::ALL {
+            assert_eq!(platform_limit(id, false), None);
+        }
+        assert_eq!(platform_limit(AgentId::Claude, true), None);
+        for id in [AgentId::Codex, AgentId::Agy] {
+            assert_eq!(platform_limit(id, true), Some("limits not verified on Windows yet"));
+        }
     }
 }

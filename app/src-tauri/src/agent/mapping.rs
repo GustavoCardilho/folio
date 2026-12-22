@@ -55,6 +55,8 @@ pub enum AgentEventKind {
     #[serde(rename_all = "camelCase")]
     Done {
         session_id: Option<String>,
+        /// A refused tool ended the turn without an answer after it.
+        denied: bool,
     },
     Error {
         code: AgentErrorCode,
@@ -95,7 +97,10 @@ impl AgentEvent {
         Self {
             chat_id: chat_id.into(),
             turn,
-            kind: AgentEventKind::Done { session_id },
+            kind: AgentEventKind::Done {
+                session_id,
+                denied: false,
+            },
         }
     }
 
@@ -1097,7 +1102,8 @@ mod tests {
         assert!(matches!(
             events.last().map(|e| &e.kind),
             Some(AgentEventKind::Done {
-                session_id: Some(sid)
+                session_id: Some(sid),
+                ..
             }) if sid == "00000000-0000-4000-8000-000000000001"
         ));
     }
@@ -1131,7 +1137,8 @@ mod tests {
         assert!(matches!(
             events.last().map(|e| &e.kind),
             Some(AgentEventKind::Done {
-                session_id: Some(sid)
+                session_id: Some(sid),
+                ..
             }) if sid == "00000000-0000-4000-8000-000000000001"
         ));
     }
@@ -1203,7 +1210,8 @@ mod tests {
         assert!(matches!(
             events.last().map(|e| &e.kind),
             Some(AgentEventKind::Done {
-                session_id: Some(sid)
+                session_id: Some(sid),
+                ..
             }) if sid == "00000000-0000-4000-8000-000000000001"
         ));
     }
@@ -1222,7 +1230,8 @@ mod tests {
                 "chatId": "c1",
                 "turn": 2,
                 "type": "done",
-                "sessionId": "sess-9"
+                "sessionId": "sess-9",
+                "denied": false
             })
         );
 
