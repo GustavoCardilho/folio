@@ -368,7 +368,7 @@ where
     // everything else needs a rule here or is denied.
     let mut allowed: Vec<String> = Vec::new();
     allowed.extend(workspace.cli.iter().map(|cli| format!("Bash({} *)", cli.command)));
-    allowed.extend(scope.files().iter().filter_map(|file| claude_read_rule(file)));
+    allowed.extend(scope.files().iter().flat_map(|file| claude_read_rules(&plain_path(file), cfg!(windows))));
     if !allowed.is_empty() {
         cmd.arg("--allowedTools").args(allowed);
     }
@@ -515,15 +515,19 @@ fn plain_path(path: &Path) -> String {
     }
 }
 
-/// A Claude permission rule for one file, or `None` when its name has
-/// characters that a rule reads as a pattern.
-fn claude_read_rule(file: &Path) -> Option<String> {
-    let mut path = plain_path(file);
-    if cfg!(windows) {
-        path = format!("/{}", path.replace('\\', "/").replacen(':', "", 1));
-    }
-    let odd = path.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!', '#', ',', '\\']);
-    (!odd).then(|| format!("Read(/{path})"))
+/// The Claude permission rules for one file: none when its name has characters
+/// that a rule reads as a pattern. On Windows, one for each case of the drive
+/// letter, which Claude may write either way.
+fn claude_read_rules(path: &str, windows: bool) -> Vec<String> {
+    let paths = match path.split_once(':') {
+        Some((drive, rest)) if windows => {
+            let rest = rest.replace('\\', "/");
+            vec![format!("/{}{rest}", drive.to_ascii_lowercase()), format!("/{}{rest}", drive.to_ascii_uppercase())]
+        }
+        _ => vec![path.to_string()],
+    };
+    let odd = |path: &String| path.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!', '#', ',', '\\']);
+    paths.into_iter().filter(|path| !odd(path)).map(|path| format!("Read(/{path})")).collect()
 }
 
 trait StreamParser {
@@ -1783,9 +1787,13 @@ wait
 
     #[test]
     fn a_single_readable_file_becomes_a_literal_claude_rule() {
-        assert_eq!(claude_read_rule(Path::new("/home/a/paper 1.pdf")).unwrap(), "Read(//home/a/paper 1.pdf)");
+        assert_eq!(claude_read_rules("/home/a/paper 1.pdf", false), ["Read(//home/a/paper 1.pdf)"]);
+        assert_eq!(
+            claude_read_rules(r"C:\Users\Ana\paper 1.pdf", true),
+            ["Read(//c/Users/Ana/paper 1.pdf)", "Read(//C/Users/Ana/paper 1.pdf)"]
+        );
         for odd in ["/home/a/*.pdf", "/home/a/x).pdf", "/home/a/[1].pdf", "/home/a/!x", "/home/a/b\\c"] {
-            assert_eq!(claude_read_rule(Path::new(odd)), None);
+            assert!(claude_read_rules(odd, false).is_empty());
         }
     }
 
