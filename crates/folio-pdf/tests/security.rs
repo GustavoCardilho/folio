@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-use folio_pdf::{inspect, inspect_with, protect, unlock, PdfProblem, ToolError};
+use folio_pdf::{
+    info, inspect, inspect_with, protect, unlock, EncryptionState, PdfProblem, ToolError,
+};
 use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
 use tempfile::TempDir;
 
@@ -322,4 +324,85 @@ fn validates_errors_passwords_output_and_cancellation() {
     ));
     assert!(!cancel_out.exists());
     assert_no_tmp_files(case.dir.path());
+}
+
+#[test]
+fn info_reports_restricted_with_owner_password_and_hides_encrypted_metadata() {
+    let case = Case::new();
+    let plain = case.path("titled.pdf");
+    // Include /Info dictionary with Title and Author
+    let stream = "BT /F1 12 Tf 72 700 Td (Meta Test) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> >> >>"
+            .to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /Title (Secret Title) /Author (Secret Author) >>".to_string(),
+    ];
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(data.len());
+        data.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = data.len();
+    data.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        data.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    data.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    fs::write(&plain, data).unwrap();
+
+    let never = AtomicBool::new(false);
+    let locked = case.path("locked_meta.pdf");
+    protect(&plain, None, "senha-meta", &locked, false, &never).unwrap();
+
+    // Locked without password: encryption == Locked, title/author/signed MUST be None (never encrypted garbage).
+    let locked_no_pw = info(&locked, None).unwrap();
+    assert_eq!(locked_no_pw.encryption, EncryptionState::Locked);
+    assert_eq!(locked_no_pw.title, None);
+    assert_eq!(locked_no_pw.author, None);
+    assert_eq!(locked_no_pw.signed, None);
+
+    // Locked with correct password: reads metadata and pages, encryption stays Locked.
+    let locked_with_pw = info(&locked, Some("senha-meta")).unwrap();
+    assert_eq!(locked_with_pw.encryption, EncryptionState::Locked);
+    assert_eq!(locked_with_pw.title.as_deref(), Some("Secret Title"));
+    assert_eq!(locked_with_pw.author.as_deref(), Some("Secret Author"));
+    assert_eq!(locked_with_pw.pages, Some(1));
+    assert_eq!(locked_with_pw.signed, Some(false));
+
+    // Owner-restricted PDF (empty user password): Restricted both with None AND with the owner password.
+    let restricted = case.path("restricted_meta.pdf");
+    let mut opts = PdfWriteOptions::default();
+    opts.set_encryption(Encryption::Aes256)
+        .set_owner_password("owner-meta")
+        .set_user_password("");
+    PdfDocument::open(plain.to_str().unwrap())
+        .unwrap()
+        .save_with_options(restricted.to_str().unwrap(), opts)
+        .unwrap();
+
+    let rest_no_pw = info(&restricted, None).unwrap();
+    assert_eq!(rest_no_pw.encryption, EncryptionState::Restricted);
+    assert_eq!(rest_no_pw.pages, Some(1));
+
+    let rest_with_owner = info(&restricted, Some("owner-meta")).unwrap();
+    assert_eq!(rest_with_owner.encryption, EncryptionState::Restricted);
+    assert_eq!(rest_with_owner.title.as_deref(), Some("Secret Title"));
+    assert_eq!(rest_with_owner.pages, Some(1));
+
+    assert!(matches!(
+        info(&restricted, Some("wrong-owner")),
+        Err(ToolError::WrongPassword(_))
+    ));
 }

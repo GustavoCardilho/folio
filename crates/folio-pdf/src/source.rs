@@ -103,16 +103,17 @@ fn info_inner(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError>
         .and_then(|trailer| trailer.get_dict("Encrypt").ok().flatten())
         .is_some_and(|encrypt| !encrypt.is_null().unwrap_or(true));
 
+    // Probe empty-password access first so an owner-restricted PDF (empty user
+    // password) is always classified as `Restricted`, even when its owner
+    // password is supplied.
+    let opens_without_password = !needs_password || doc.authenticate("").map_err(unreadable)?;
+
     let mut unlocked = true;
-    let encryption = if needs_password {
+    let encryption = if !opens_without_password {
         match password {
             None => {
-                if doc.authenticate("").map_err(unreadable)? {
-                    EncryptionState::Restricted
-                } else {
-                    unlocked = false;
-                    EncryptionState::Locked
-                }
+                unlocked = false;
+                EncryptionState::Locked
             }
             Some(pwd) => {
                 if pwd.contains('\0') {
@@ -127,7 +128,7 @@ fn info_inner(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError>
                 EncryptionState::Locked
             }
         }
-    } else if has_encrypt_dict {
+    } else if has_encrypt_dict || needs_password {
         if let Some(pwd) = password {
             if pwd.contains('\0') {
                 return Err(ToolError::WrongPassword(path.to_path_buf()));
@@ -163,8 +164,9 @@ fn info_inner(path: &Path, password: Option<&str>) -> Result<PdfInfo, ToolError>
             encryption,
             pages,
             page_sizes: Vec::new(),
-            title: meta_field(&doc, MetadataName::Title),
-            author: meta_field(&doc, MetadataName::Author),
+            // Never return encrypted metadata strings as garbage when locked.
+            title: None,
+            author: None,
             signed: None,
         });
     }

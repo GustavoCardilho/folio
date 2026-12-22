@@ -1,20 +1,28 @@
 import { BookOpen } from "@/components/animate-ui/icons/book-open";
 import { FileText } from "@/components/animate-ui/icons/file-text";
+import { Hash } from "@/components/animate-ui/icons/hash";
 import { Layers } from "@/components/animate-ui/icons/layers";
+import { LayoutGrid } from "@/components/animate-ui/icons/layout-grid";
 import { Lock } from "@/components/animate-ui/icons/lock";
 import { LockOpen } from "@/components/animate-ui/icons/lock-open";
+import { RotateCw } from "@/components/animate-ui/icons/rotate-cw";
 import { Scissors } from "@/components/animate-ui/icons/scissors";
+import { Stamp } from "@/components/animate-ui/icons/stamp";
 
 import { MarkdownReaderPage } from "./markdown-reader/MarkdownReaderPage";
 import { READER_TOOL_ID } from "./markdown-reader/reader";
 import { MergePdfPage } from "./merge-pdf/MergePdfPage";
 import { MERGE_TOOL_ID } from "./merge-pdf/merger";
+import { NumberPagesPdfPage, NUMBER_PAGES_TOOL_ID } from "./number-pages-pdf/NumberPagesPdfPage";
+import { OrganizePdfPage, ORGANIZE_TOOL_ID } from "./organize-pdf/OrganizePdfPage";
 import { PdfReaderPage } from "./pdf-reader/PdfReaderPage";
 import { PDF_READER_TOOL_ID } from "./pdf-reader/reader";
 import { PdfToMarkdownPage } from "./pdf-to-markdown/PdfToMarkdownPage";
 import { ProtectPdfPage, PROTECT_TOOL_ID } from "./protect-pdf/ProtectPdfPage";
+import { RotatePdfPage, ROTATE_TOOL_ID } from "./rotate-pdf/RotatePdfPage";
 import { SplitPdfPage, SPLIT_TOOL_ID } from "./split-pdf/SplitPdfPage";
 import { UnlockPdfPage, UNLOCK_TOOL_ID } from "./unlock-pdf/UnlockPdfPage";
+import { WatermarkPdfPage, WATERMARK_TOOL_ID } from "./watermark-pdf/WatermarkPdfPage";
 import type { ToolCategory, ToolDefinition } from "./types";
 
 export const TOOLS: ToolDefinition[] = [
@@ -62,6 +70,42 @@ export const TOOLS: ToolDefinition[] = [
     icon: Scissors,
     status: "ready",
     Page: SplitPdfPage,
+  },
+  {
+    id: ORGANIZE_TOOL_ID,
+    name: "Organizar PDF",
+    tagline: "Reordene, duplique, gire ou remova páginas",
+    category: "organize",
+    icon: LayoutGrid,
+    status: "ready",
+    Page: OrganizePdfPage,
+  },
+  {
+    id: ROTATE_TOOL_ID,
+    name: "Girar PDF",
+    tagline: "Gire todas as páginas ou só as selecionadas",
+    category: "organize",
+    icon: RotateCw,
+    status: "ready",
+    Page: RotatePdfPage,
+  },
+  {
+    id: WATERMARK_TOOL_ID,
+    name: "Marca d'água",
+    tagline: "Aplique texto ou imagem com prévia real",
+    category: "edit",
+    icon: Stamp,
+    status: "ready",
+    Page: WatermarkPdfPage,
+  },
+  {
+    id: NUMBER_PAGES_TOOL_ID,
+    name: "Números de página",
+    tagline: "Numere páginas no formato que preferir",
+    category: "edit",
+    icon: Hash,
+    status: "ready",
+    Page: NumberPagesPdfPage,
   },
   {
     id: PROTECT_TOOL_ID,

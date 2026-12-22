@@ -1,3 +1,4 @@
+use crate::commands::common::is_agent_session;
 use crate::commands::{abs_path_string, print_json, CliError};
 use clap::{Args, Subcommand, ValueEnum};
 use folio_cli::automations::{
@@ -266,13 +267,6 @@ pub fn run(args: AutomationArgs) -> Result<(), CliError> {
             Ok(())
         }
     }
-}
-
-fn is_agent_session() -> bool {
-    std::env::var("FOLIO_AGENT").ok().is_some_and(|v| {
-        let trimmed = v.trim();
-        !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
-    })
 }
 
 fn notify_automations_changed() {

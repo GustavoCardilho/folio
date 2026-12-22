@@ -1,9 +1,20 @@
 pub mod app;
 pub mod automation;
+pub mod common;
 pub mod convert;
+pub mod info;
 pub mod inspect;
 pub mod merge;
+pub mod note;
+pub mod number;
+pub mod organize;
+pub mod protect;
+pub mod rotate;
 pub mod skill;
+pub mod split;
+pub mod text;
+pub mod unlock;
+pub mod watermark;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -28,6 +39,26 @@ pub enum Command {
     Convert(convert::ConvertArgs),
     /// Merge PDFs into one, in the order given. The originals are not changed.
     Merge(merge::MergeArgs),
+    /// Split a PDF into parts or extract selected pages.
+    Split(split::SplitArgs),
+    /// Encrypt a PDF with AES-256.
+    Protect(protect::ProtectArgs),
+    /// Write an unlocked copy of an encrypted PDF.
+    Unlock(unlock::UnlockArgs),
+    /// Rotate all or selected pages of a PDF.
+    Rotate(rotate::RotateArgs),
+    /// Reorder, duplicate, delete, or rotate pages of a PDF.
+    Organize(organize::OrganizeArgs),
+    /// Stamp a text or PNG/JPEG image watermark onto a PDF.
+    Watermark(watermark::WatermarkArgs),
+    /// Stamp page numbers onto a PDF.
+    Number(number::NumberArgs),
+    /// Show metadata, page dimensions, encryption state and signature status of a PDF.
+    Info(info::InfoArgs),
+    /// Extract text per page from a PDF.
+    Text(text::TextArgs),
+    /// Create a new Markdown note in the destination folder without overwriting.
+    Note(note::NoteArgs),
     /// Dump raw extracted runs as JSON, for debugging heuristics.
     Inspect(inspect::InspectArgs),
     /// Send live actions to an open Folio desktop app.
@@ -43,10 +74,66 @@ impl Command {
         match self {
             Command::Convert(a) => a.json,
             Command::Merge(a) => a.json,
+            Command::Split(a) => a.json,
+            Command::Protect(a) => a.json,
+            Command::Unlock(a) => a.json,
+            Command::Rotate(a) => a.json,
+            Command::Organize(a) => a.json,
+            Command::Watermark(a) => a.json,
+            Command::Number(a) => a.json,
+            Command::Info(a) => a.json,
+            Command::Text(a) => a.json,
+            Command::Note(a) => a.json,
             Command::Inspect(a) => a.json,
             Command::App(a) => a.json,
             Command::Automation(a) => a.json,
             Command::Skill(a) => a.json,
+        }
+    }
+
+    /// Whether this invocation requests replacing an existing output file via
+    /// `--force` or `--overwrite`.
+    pub fn requests_replace(&self) -> bool {
+        match self {
+            Command::Convert(a) => a.overwrite,
+            Command::Merge(a) => a.force,
+            Command::Split(a) => a.force,
+            Command::Protect(a) => a.force,
+            Command::Unlock(a) => a.force,
+            Command::Rotate(a) => a.force,
+            Command::Organize(a) => a.force,
+            Command::Watermark(a) => a.force,
+            Command::Number(a) => a.force,
+            Command::Info(_)
+            | Command::Text(_)
+            | Command::Note(_)
+            | Command::Inspect(_)
+            | Command::App(_)
+            | Command::Automation(_)
+            | Command::Skill(_) => false,
+        }
+    }
+
+    /// Output path explicitly passed on the CLI for commands that write files or
+    /// directories directly via `--output`.
+    pub fn output_path(&self) -> Option<&Path> {
+        match self {
+            Command::Merge(a) => Some(&a.output),
+            Command::Split(a) => Some(&a.output),
+            Command::Protect(a) => Some(&a.output),
+            Command::Unlock(a) => Some(&a.output),
+            Command::Rotate(a) => Some(&a.output),
+            Command::Organize(a) => Some(&a.output),
+            Command::Watermark(a) => Some(&a.output),
+            Command::Number(a) => Some(&a.output),
+            Command::Convert(_)
+            | Command::Info(_)
+            | Command::Text(_)
+            | Command::Note(_)
+            | Command::Inspect(_)
+            | Command::App(_)
+            | Command::Automation(_)
+            | Command::Skill(_) => None,
         }
     }
 }
@@ -102,9 +189,30 @@ pub fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
 }
 
 pub fn run(command: Command) -> Result<(), CliError> {
+    if common::is_agent_session() {
+        if command.requests_replace() {
+            return Err(CliError::new(
+                "needs_user",
+                "agents cannot replace existing files with --force or --overwrite; choose another output name instead",
+            ));
+        }
+        if let Some(output) = command.output_path() {
+            common::check_agent_output_path(output)?;
+        }
+    }
     match command {
         Command::Convert(args) => convert::run(args),
         Command::Merge(args) => merge::run(args),
+        Command::Split(args) => split::run(args),
+        Command::Protect(args) => protect::run(args),
+        Command::Unlock(args) => unlock::run(args),
+        Command::Rotate(args) => rotate::run(args),
+        Command::Organize(args) => organize::run(args),
+        Command::Watermark(args) => watermark::run(args),
+        Command::Number(args) => number::run(args),
+        Command::Info(args) => info::run(args),
+        Command::Text(args) => text::run(args),
+        Command::Note(args) => note::run(args),
         Command::Inspect(args) => inspect::run(args),
         Command::App(args) => app::run(args),
         Command::Automation(args) => automation::run(args),
@@ -166,20 +274,8 @@ mod tests {
     use clap::CommandFactory;
     use std::collections::BTreeSet;
 
-    /// Commands documented in `skills/folio/SKILL.md` that are added by the
-    /// sibling `v05-cli-tools` workstream. Remove entries as they land in clap.
-    const PENDING_SKILL_COMMANDS: &[&str] = &[
-        "split",
-        "protect",
-        "unlock",
-        "rotate",
-        "organize",
-        "watermark",
-        "number",
-        "info",
-        "text",
-        "note",
-    ];
+    /// Every command documented in `skills/folio/SKILL.md` is now implemented.
+    const PENDING_SKILL_COMMANDS: &[&str] = &[];
 
     #[test]
     fn version_keeps_folio_prefix_for_all_invoked_names() {
@@ -216,25 +312,35 @@ mod tests {
     }
 
     #[test]
-    fn every_command_named_in_skill_md_exists_in_clap_or_pending() {
+    fn every_command_and_option_named_in_skill_md_exists_in_clap() {
         let skill = folio_cli::SKILL_MD;
         assert!(
             skill.starts_with("---\n") && skill.contains("\nname: folio\n"),
             "SKILL.md must begin with frontmatter containing `name: folio`"
         );
+        assert!(
+            PENDING_SKILL_COMMANDS.is_empty(),
+            "PENDING_SKILL_COMMANDS must be empty"
+        );
 
-        let root = Cli::command();
+        let mut root = Cli::command();
+        root.build();
         let mut found_top: BTreeSet<String> = BTreeSet::new();
         let mut found_nested: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut found_options: BTreeSet<(Vec<String>, String)> = BTreeSet::new();
 
-        // Extract every `folio-pdf <cmd> [subcmd]` invocation mentioned in SKILL.md.
+        // Extract every inline-code `folio-pdf ...` invocation mentioned in SKILL.md
+        // and verify every command, subcommand, and `--option` flag exists in clap.
         let mut rest = skill;
         while let Some(pos) = rest.find("folio-pdf ") {
             let after = &rest[pos + "folio-pdf ".len()..];
-            let tokens: Vec<&str> = after
-                .split(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | ')' | ';'))
+            let snippet = after
+                .split(['`', '\n'])
+                .next()
+                .unwrap_or("");
+            let tokens: Vec<&str> = snippet
+                .split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | '|' | '"' | '\'' | ',' | ';'))
                 .filter(|t| !t.is_empty())
-                .take(2)
                 .collect();
 
             if let Some(&cmd) = tokens.first() {
@@ -244,6 +350,8 @@ mod tests {
                     && !cmd.starts_with('-');
                 if is_command_word {
                     found_top.insert(cmd.to_string());
+                    let mut path = vec![cmd.to_string()];
+                    let mut opt_start = 1usize;
                     if let Some(sub) = root.find_subcommand(cmd) {
                         if sub.has_subcommands() {
                             if let Some(&nested) = tokens.get(1) {
@@ -253,7 +361,21 @@ mod tests {
                                     && !nested.starts_with('-');
                                 if is_sub_word {
                                     found_nested.insert((cmd.to_string(), nested.to_string()));
+                                    path.push(nested.to_string());
+                                    opt_start = 2;
                                 }
+                            }
+                        }
+                    }
+                    for &tok in &tokens[opt_start..] {
+                        if let Some(long_opt) = tok.strip_prefix("--") {
+                            let long_opt = long_opt.split('=').next().unwrap_or(long_opt);
+                            if !long_opt.is_empty()
+                                && long_opt
+                                    .chars()
+                                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                            {
+                                found_options.insert((path.clone(), long_opt.to_string()));
                             }
                         }
                     }
@@ -263,25 +385,12 @@ mod tests {
         }
 
         assert!(!found_top.is_empty(), "expected commands in SKILL.md");
+        assert!(!found_options.is_empty(), "expected options in SKILL.md");
 
-        let pending: BTreeSet<&str> = PENDING_SKILL_COMMANDS.iter().copied().collect();
         for cmd in &found_top {
-            let in_clap = root.find_subcommand(cmd).is_some();
-            let in_pending = pending.contains(cmd.as_str());
             assert!(
-                in_clap || in_pending,
-                "command `{cmd}` named in SKILL.md does not exist in clap (and is not listed in PENDING_SKILL_COMMANDS)"
-            );
-            assert!(
-                !(in_clap && in_pending),
-                "command `{cmd}` already exists in clap; remove it from PENDING_SKILL_COMMANDS"
-            );
-        }
-
-        for expected_pending in PENDING_SKILL_COMMANDS {
-            assert!(
-                found_top.contains(*expected_pending),
-                "PENDING_SKILL_COMMANDS entry `{expected_pending}` is not documented in SKILL.md"
+                root.find_subcommand(cmd).is_some(),
+                "command `{cmd}` named in SKILL.md does not exist in clap"
             );
         }
 
@@ -290,6 +399,32 @@ mod tests {
             assert!(
                 parent.find_subcommand(nested).is_some(),
                 "nested command `{cmd} {nested}` named in SKILL.md does not exist in clap"
+            );
+        }
+
+        for (cmd_path, long_opt) in &found_options {
+            let mut current = &root;
+            for segment in cmd_path {
+                current = current
+                    .find_subcommand(segment)
+                    .unwrap_or_else(|| panic!("missing command path {cmd_path:?}"));
+            }
+            let has_opt = current
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some(long_opt.as_str()));
+            assert!(
+                has_opt,
+                "option `--{long_opt}` documented for `folio-pdf {}` in SKILL.md does not exist in clap",
+                cmd_path.join(" ")
+            );
+            assert!(
+                long_opt != "force" && long_opt != "overwrite",
+                "SKILL.md must not instruct agents to pass --{long_opt} (refused under FOLIO_AGENT=1)"
+            );
+            assert!(
+                !(cmd_path.as_slice() == ["note"]
+                    && (long_opt == "vault" || long_opt == "folder")),
+                "SKILL.md must not instruct agents to pass --{long_opt} on `note` (refused under FOLIO_AGENT=1)"
             );
         }
     }
