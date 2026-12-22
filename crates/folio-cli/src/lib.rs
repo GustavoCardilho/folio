@@ -5,6 +5,7 @@
 //!       └─ folio_text::extract (Rust) ──► raw runs ───────┴► layout ► markdown ► note
 //! ```
 
+pub mod automations;
 pub mod config;
 mod crossref;
 mod engine;
