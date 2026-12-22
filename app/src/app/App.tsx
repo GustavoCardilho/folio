@@ -19,6 +19,7 @@ import { PreferencesProvider } from "@/settings/preferences";
 import { ComingSoonPage } from "@/tools/coming-soon/ComingSoonPage";
 import { ReaderProvider } from "@/tools/markdown-reader/reader";
 import { MergerProvider } from "@/tools/merge-pdf/merger";
+import { PdfReaderProvider } from "@/tools/pdf-reader/reader";
 import { ConverterProvider } from "@/tools/pdf-to-markdown/converter";
 import { findTool } from "@/tools/registry";
 import { AppSidebar } from "./AppSidebar";
@@ -83,13 +84,15 @@ export function App() {
             <NavigationProvider>
               <PanelProvider>
                 <ReaderProvider>
-                  <MergerProvider>
-                    <ConverterProvider>
-                      <TooltipProvider delayDuration={300}>
-                        <Shell />
-                      </TooltipProvider>
-                    </ConverterProvider>
-                  </MergerProvider>
+                  <PdfReaderProvider>
+                    <MergerProvider>
+                      <ConverterProvider>
+                        <TooltipProvider delayDuration={300}>
+                          <Shell />
+                        </TooltipProvider>
+                      </ConverterProvider>
+                    </MergerProvider>
+                  </PdfReaderProvider>
                 </ReaderProvider>
               </PanelProvider>
             </NavigationProvider>

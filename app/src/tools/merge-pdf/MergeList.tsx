@@ -28,10 +28,12 @@ import {
   GripVertical,
   LoaderCircle,
   Lock,
+  LockOpen,
   Trash2,
   X as XIcon,
 } from "lucide-react";
 
+import { useNavigation } from "@/app/navigation";
 import { BrushCleaning } from "@/components/animate-ui/icons/brush-cleaning";
 import { Layers } from "@/components/animate-ui/icons/layers";
 import { Button } from "@/components/ui/button";
@@ -155,6 +157,7 @@ interface MergeListRowProps {
   onRowKeyDown: (e: KeyboardEvent<HTMLDivElement>, row: MergeRow, index: number) => void;
   onMoveButton: (row: MergeRow, index: number, delta: -1 | 1, target: FocusTarget) => void;
   onRemove: (row: MergeRow, index: number) => void;
+  onUnlock: (path: string) => void;
 }
 
 const MergeListRow = memo(function MergeListRow({
@@ -172,6 +175,7 @@ const MergeListRow = memo(function MergeListRow({
   onRowKeyDown,
   onMoveButton,
   onRemove,
+  onUnlock,
 }: MergeListRowProps) {
   const canMoveUp = !locked && index > 0;
   const canMoveDown = !locked && index < total - 1;
@@ -308,14 +312,29 @@ const MergeListRow = memo(function MergeListRow({
       {/* Desktop metadata / status pill */}
       <div className="hidden shrink-0 items-center gap-2 sm:flex">
         {row.problem ? (
-          <span className="inline-flex h-6 items-center gap-1 rounded-full bg-destructive/12 px-2.5 text-xs font-medium whitespace-nowrap text-destructive">
+          <>
+            <span className="inline-flex h-6 items-center gap-1 rounded-full bg-destructive/12 px-2.5 text-xs font-medium whitespace-nowrap text-destructive">
+              {row.problem === "encrypted" ? (
+                <Lock className="size-3" aria-hidden />
+              ) : (
+                <CircleAlert className="size-3" aria-hidden />
+              )}
+              {copy.problemLabel[row.problem]}
+            </span>
             {row.problem === "encrypted" ? (
-              <Lock className="size-3" aria-hidden />
-            ) : (
-              <CircleAlert className="size-3" aria-hidden />
-            )}
-            {copy.problemLabel[row.problem]}
-          </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={locked}
+                data-row-control="unlock"
+                onClick={() => onUnlock(row.path)}
+              >
+                <LockOpen className="size-3" aria-hidden />
+                Desbloquear
+              </Button>
+            ) : null}
+          </>
         ) : row.inspecting ? (
           <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
@@ -393,6 +412,15 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
     cancel,
   } = useMerger();
   const { playSound } = useFolio();
+  const { openTool } = useNavigation();
+
+  const handleUnlock = useCallback(
+    (path: string) => {
+      playSound("click");
+      openTool("unlock-pdf", [path]);
+    },
+    [openTool, playSound],
+  );
 
   const fade = useTempoTransition(transition.fade);
   const enter = useTempoTransition(spring.entrance);
@@ -1022,6 +1050,7 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
                     onRowKeyDown={handleRowKeyDown}
                     onMoveButton={handleMoveButton}
                     onRemove={handleRemove}
+                    onUnlock={handleUnlock}
                   />
                 </div>
               );
