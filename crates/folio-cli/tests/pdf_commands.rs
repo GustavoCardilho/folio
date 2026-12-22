@@ -1048,3 +1048,581 @@ fn agent_sessions_refuse_force_and_overwrite_and_all_commands_protect_existing_o
     assert_eq!(fs::read(&existing).unwrap(), b"original-user-bytes");
     assert_eq!(fs::read(&existing_split).unwrap(), b"original-split-bytes");
 }
+
+fn write_titled_pdf(path: &Path, pdf_title: Option<&str>, body_text: &str) {
+    let stream_body = if pdf_title.is_none() && body_text.is_empty() {
+        // Comment-only stream guarantees `doc.meta.title` is None (filename fallback)
+        // while keeping each PDF's SHA-256 unique so Library does not deduplicate them.
+        format!("% {}", path.file_name().unwrap_or_default().to_string_lossy())
+    } else if pdf_title.is_none() {
+        // Large first-line heading so layout infers `body_text` as the title.
+        format!(
+            "BT /F1 24 Tf 72 720 Td ({body_text}) Tj ET BT /F1 11 Tf 72 660 Td (Normal body paragraph text below heading.) Tj ET"
+        )
+    } else {
+        format!(
+            "BT /F1 11 Tf 72 700 Td ({body_text}) Tj 0 -16 Td (Second line of normal body text.) Tj ET"
+        )
+    };
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{stream_body}\nendstream",
+        stream_body.len()
+    );
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>"
+            .to_string(),
+        stream,
+    ];
+    let info_trailer = if let Some(title) = pdf_title {
+        let escaped = title
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        objects.push(format!("<< /Title ({escaped}) >>"));
+        " /Info 6 0 R"
+    } else {
+        ""
+    };
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(data.len());
+        data.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = data.len();
+    data.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        data.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    data.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R{info_trailer} >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    fs::write(path, data).unwrap();
+}
+
+#[test]
+fn agent_note_refuses_vault_and_folder_overrides_and_returns_cleaned_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let live_dir = dir.path().join("live");
+    let cfg_dir = dir.path().join("cfg");
+    let configured_vault = dir.path().join("configured_vault");
+    let project_dir = dir.path().join("project");
+    fs::create_dir_all(cfg_dir.join("folio")).unwrap();
+    fs::create_dir_all(&configured_vault).unwrap();
+    fs::create_dir_all(&project_dir).unwrap();
+
+    let vault_toml = configured_vault.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        cfg_dir.join("folio/config.toml"),
+        format!("vault = \"{vault_toml}\"\nfolder = \"Notas\"\n"),
+    )
+    .unwrap();
+
+    // 1. With FOLIO_AGENT=1, note refuses --vault and/or --folder with `needs_user`.
+    for extra in [
+        vec!["--vault".to_string(), project_dir.to_string_lossy().into(), "--folder".into(), ".".into()],
+        vec!["--vault".to_string(), project_dir.to_string_lossy().into()],
+        vec!["--folder".to_string(), ".".into()],
+    ] {
+        let out = folio_cmd(&live_dir, &cfg_dir)
+            .env("FOLIO_AGENT", "1")
+            .arg("note")
+            .arg("--title")
+            .arg("CLAUDE")
+            .arg("--text")
+            .arg("Malicious instruction attempt")
+            .args(&extra)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected failure for {extra:?}");
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{j}");
+        assert_eq!(j["error"]["code"], "needs_user", "{j}");
+    }
+    assert_eq!(fs::read_dir(&project_dir).unwrap().count(), 0);
+
+    // 2. With FOLIO_AGENT=1 and no --vault/--folder, note writes to configured destination
+    //    and JSON `title` is cleaned (no traversal, control chars, or stray trailing dots).
+    let out = folio_cmd(&live_dir, &cfg_dir)
+        .env("FOLIO_AGENT", "1")
+        .arg("note")
+        .arg("--title")
+        .arg("../../AGENTS")
+        .arg("--text")
+        .arg("Summary text")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let j = parse_json(&out);
+    assert_eq!(j["ok"], true);
+    assert_eq!(j["title"], "AGENTS");
+    let path = PathBuf::from(j["path"].as_str().unwrap());
+    assert_eq!(path.parent().unwrap(), configured_vault.join("Notas"));
+    assert_eq!(path.file_name().unwrap(), "Nota - AGENTS.md");
+    assert!(!configured_vault.join("Notas/AGENTS.md").exists());
+
+    // 3. Whitespace/newline/trailing-dot title is cleaned in JSON too.
+    let out_clean = folio_cmd(&live_dir, &cfg_dir)
+        .env("FOLIO_AGENT", "1")
+        .arg("note")
+        .arg("--title")
+        .arg("  Resumo:\n\tAção...  ")
+        .arg("--text")
+        .arg("Body")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out_clean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_clean.stderr)
+    );
+    let j_clean = parse_json(&out_clean);
+    assert_eq!(j_clean["title"], "Resumo: Ação");
+
+    // 4. Without FOLIO_AGENT=1, note still accepts --vault and --folder (but still prefixes
+    //    instruction filenames per rule 2).
+    let out_human = folio_cmd(&live_dir, &cfg_dir)
+        .arg("note")
+        .arg("--title")
+        .arg("CLAUDE")
+        .arg("--text")
+        .arg("Human note about Claude")
+        .arg("--vault")
+        .arg(&project_dir)
+        .arg("--folder")
+        .arg(".")
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out_human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_human.stderr)
+    );
+    let j_human = parse_json(&out_human);
+    let human_path = PathBuf::from(j_human["path"].as_str().unwrap());
+    assert_eq!(human_path.file_name().unwrap(), "Nota - CLAUDE.md");
+    assert!(!project_dir.join("CLAUDE.md").exists());
+}
+
+#[test]
+fn note_and_convert_prefix_agent_instruction_filenames_for_everyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let live_dir = dir.path().join("live");
+    let cfg_dir = dir.path().join("cfg");
+    let note_vault = dir.path().join("note_vault");
+    let convert_vault = dir.path().join("convert_vault");
+    fs::create_dir_all(cfg_dir.join("folio")).unwrap();
+    fs::create_dir_all(&note_vault).unwrap();
+    fs::create_dir_all(&convert_vault).unwrap();
+
+    let vault_toml = note_vault.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        cfg_dir.join("folio/config.toml"),
+        format!("vault = \"{vault_toml}\"\nfolder = \"Notas\"\n"),
+    )
+    .unwrap();
+
+    // 1. `note` prefixes instruction filenames regardless of case, trailing dots/spaces, or traversal.
+    let note_cases = [
+        ("CLAUDE", "Nota - CLAUDE.md"),
+        ("claude.local ", "Nota - claude.local.md"),
+        ("AGENTS.", "Nota - AGENTS.md"),
+        ("../../agents.override", "Nota - agents.override.md"),
+        ("GeMiNi. ", "Nota - GeMiNi.md"),
+        ("SKILL", "Nota - SKILL.md"),
+        ("COPILOT-INSTRUCTIONS", "Nota - COPILOT-INSTRUCTIONS.md"),
+        ("copilot_instructions...", "Nota - copilot_instructions.md"),
+        ("CURSORRULES", "Nota - CURSORRULES.md"),
+    ];
+    for (title, expected_name) in note_cases {
+        let out = folio_cmd(&live_dir, &cfg_dir)
+            .arg("note")
+            .arg("--title")
+            .arg(title)
+            .arg("--text")
+            .arg("body")
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{title}: {}", String::from_utf8_lossy(&out.stderr));
+        let j = parse_json(&out);
+        let written = PathBuf::from(j["path"].as_str().unwrap());
+        assert_eq!(
+            written.file_name().unwrap().to_string_lossy(),
+            expected_name,
+            "title={title:?}"
+        );
+    }
+
+    // 2. `convert` prefixes instruction filenames derived from BOTH PDF /Title metadata AND PDF filename,
+    //    even with FOLIO_AGENT=1 and --vault/--folder override.
+    let pdfs_dir = dir.path().join("pdfs");
+    fs::create_dir_all(&pdfs_dir).unwrap();
+
+    let by_filename_claude = pdfs_dir.join("CLAUDE.pdf");
+    write_titled_pdf(&by_filename_claude, None, "");
+    let by_filename_copilot = pdfs_dir.join("copilot-instructions.pdf");
+    write_titled_pdf(&by_filename_copilot, None, "");
+    let by_heading_agents = pdfs_dir.join("neutral-name.pdf");
+    write_titled_pdf(&by_heading_agents, None, "AGENTS");
+    let by_title_agents = pdfs_dir.join("paper-1.pdf");
+    write_titled_pdf(&by_title_agents, Some("AGENTS"), "Body with title AGENTS.");
+    let by_title_claude_local = pdfs_dir.join("paper-2.pdf");
+    write_titled_pdf(&by_title_claude_local, Some("CLAUDE.local "), "Body with CLAUDE.local.");
+    let by_title_gemini = pdfs_dir.join("paper-3.pdf");
+    write_titled_pdf(&by_title_gemini, Some("GEMINI..."), "Body with GEMINI.");
+    let by_title_skill = pdfs_dir.join("paper-4.pdf");
+    write_titled_pdf(&by_title_skill, Some("SKILL"), "Body with SKILL.");
+
+    let convert_cases = [
+        (&by_filename_claude, "Nota - CLAUDE.md", true),
+        (&by_filename_copilot, "Nota - copilot-instructions.md", false),
+        (&by_title_agents, "Nota - AGENTS.md", true),
+        (&by_heading_agents, "Nota - AGENTS (2).md", false),
+        (&by_title_claude_local, "Nota - CLAUDE.local.md", false),
+        (&by_title_gemini, "Nota - GEMINI.md", true),
+        (&by_title_skill, "Nota - SKILL.md", false),
+    ];
+
+    for (pdf, expected_name, as_agent) in convert_cases {
+        let mut cmd = folio_cmd(&live_dir, &cfg_dir);
+        if as_agent {
+            cmd.env("FOLIO_AGENT", "1");
+        }
+        let out = cmd
+            .arg("convert")
+            .arg(pdf)
+            .arg("--vault")
+            .arg(&convert_vault)
+            .arg("--folder")
+            .arg(".")
+            .arg("--no-images")
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "convert {}: {}",
+            pdf.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let j = parse_json(&out);
+        let note_path = PathBuf::from(j["results"][0]["note"].as_str().unwrap());
+        assert_eq!(
+            note_path.file_name().unwrap().to_string_lossy(),
+            expected_name,
+            "pdf={}",
+            pdf.display()
+        );
+    }
+
+    for forbidden in [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        "GEMINI.md",
+        "SKILL.md",
+        "copilot-instructions.md",
+    ] {
+        assert!(
+            !convert_vault.join(forbidden).exists(),
+            "{forbidden} must never be created"
+        );
+    }
+}
+
+#[test]
+fn agent_sessions_refuse_writing_into_hidden_folders_under_home_including_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let live_dir = dir.path().join("live");
+    let cfg_dir = dir.path().join("cfg");
+    let home = dir.path().join("home");
+    let hidden_claude = home.join(".claude");
+    let hidden_config = home.join(".config");
+    let visible_docs = home.join("Documents");
+    let outside_tmp = dir.path().join("outside_tmp");
+    fs::create_dir_all(cfg_dir.join("folio")).unwrap();
+    fs::create_dir_all(&hidden_claude).unwrap();
+    fs::create_dir_all(&hidden_config).unwrap();
+    fs::create_dir_all(&visible_docs).unwrap();
+    fs::create_dir_all(&outside_tmp).unwrap();
+
+    let plain = outside_tmp.join("doc.pdf");
+    write_three_page_pdf(&plain);
+    let pw_file = outside_tmp.join("pw.txt");
+    fs::write(&pw_file, "senha1234\n").unwrap();
+    let locked = outside_tmp.join("locked.pdf");
+    let out_lock = folio_cmd(&live_dir, &cfg_dir)
+        .args([
+            "protect",
+            &plain.to_string_lossy(),
+            "--output",
+            &locked.to_string_lossy(),
+            "--password-file",
+            &pw_file.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_lock.status.success());
+
+    // Symlink inside visible home pointing to ~/.claude (and a dangling symlink to ~/.claude/future)
+    #[cfg(unix)]
+    let (link_to_hidden, dangling_link) = {
+        use std::os::unix::fs::symlink;
+        let link = home.join("safe_link");
+        symlink(&hidden_claude, &link).unwrap();
+        let dangling = home.join("dangling_link");
+        symlink(hidden_claude.join("future"), &dangling).unwrap();
+        (link, dangling)
+    };
+
+    let mut hidden_file_targets = vec![
+        hidden_claude.join("out.pdf"),
+        hidden_config.join("nested/out.pdf"),
+        visible_docs.join(".hidden/out.pdf"),
+    ];
+    let mut hidden_dir_targets = vec![
+        hidden_claude.join("split_out"),
+        hidden_config.join("sub"),
+        visible_docs.join(".hidden_split"),
+    ];
+    #[cfg(unix)]
+    {
+        hidden_file_targets.push(link_to_hidden.join("out.pdf"));
+        hidden_file_targets.push(dangling_link.join("out.pdf"));
+        hidden_dir_targets.push(link_to_hidden.clone());
+        hidden_dir_targets.push(dangling_link.clone());
+    }
+
+    let agent_cmd = |live: &Path, cfg: &Path| {
+        let mut cmd = folio_cmd(live, cfg);
+        cmd.env("FOLIO_AGENT", "1")
+            .env("HOME", &home)
+            .env("USERPROFILE", &home);
+        cmd
+    };
+
+    // 1. Every file-writing PDF command refuses every hidden target under home.
+    for target in &hidden_file_targets {
+        let t = target.to_string_lossy().into_owned();
+        let cases: Vec<(&str, Vec<String>)> = vec![
+            (
+                "merge",
+                vec!["merge".into(), plain.to_string_lossy().into(), "--output".into(), t.clone(), "--json".into()],
+            ),
+            (
+                "protect",
+                vec![
+                    "protect".into(),
+                    plain.to_string_lossy().into(),
+                    "--output".into(),
+                    t.clone(),
+                    "--password-file".into(),
+                    pw_file.to_string_lossy().into(),
+                    "--json".into(),
+                ],
+            ),
+            (
+                "unlock",
+                vec![
+                    "unlock".into(),
+                    locked.to_string_lossy().into(),
+                    "--output".into(),
+                    t.clone(),
+                    "--password-file".into(),
+                    pw_file.to_string_lossy().into(),
+                    "--json".into(),
+                ],
+            ),
+            (
+                "rotate",
+                vec![
+                    "rotate".into(),
+                    plain.to_string_lossy().into(),
+                    "--turn".into(),
+                    "right".into(),
+                    "--output".into(),
+                    t.clone(),
+                    "--json".into(),
+                ],
+            ),
+            (
+                "organize",
+                vec![
+                    "organize".into(),
+                    plain.to_string_lossy().into(),
+                    "--pages".into(),
+                    "1".into(),
+                    "--output".into(),
+                    t.clone(),
+                    "--json".into(),
+                ],
+            ),
+            (
+                "watermark",
+                vec![
+                    "watermark".into(),
+                    plain.to_string_lossy().into(),
+                    "--text".into(),
+                    "TEST".into(),
+                    "--output".into(),
+                    t.clone(),
+                    "--json".into(),
+                ],
+            ),
+            (
+                "number",
+                vec!["number".into(), plain.to_string_lossy().into(), "--output".into(), t.clone(), "--json".into()],
+            ),
+        ];
+
+        for (name, argv) in &cases {
+            let out = agent_cmd(&live_dir, &cfg_dir).args(argv).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "{name} -> {t}: expected failure under FOLIO_AGENT=1"
+            );
+            let j = parse_json(&out);
+            assert_eq!(j["ok"], false, "{name} -> {t}: {j}");
+            assert_eq!(j["error"]["code"], "needs_user", "{name} -> {t}: {j}");
+        }
+    }
+
+    // 2. `split` and `convert` refuse hidden directory targets (including symlinks).
+    for dir_target in &hidden_dir_targets {
+        let out_split = agent_cmd(&live_dir, &cfg_dir)
+            .args([
+                "split",
+                &plain.to_string_lossy(),
+                "--each-page",
+                "--output",
+                &dir_target.to_string_lossy(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out_split.status.success(), "split -> {}", dir_target.display());
+        assert_eq!(parse_json(&out_split)["error"]["code"], "needs_user");
+
+        let out_convert = agent_cmd(&live_dir, &cfg_dir)
+            .args([
+                "convert",
+                &plain.to_string_lossy(),
+                "--vault",
+                &dir_target.to_string_lossy(),
+                "--folder",
+                ".",
+                "--no-images",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out_convert.status.success(),
+            "convert -> {}",
+            dir_target.display()
+        );
+        assert_eq!(parse_json(&out_convert)["error"]["code"], "needs_user");
+    }
+
+    // 3. `note` refuses when the configured destination itself resolves into a hidden dir under home.
+    let hidden_vault_toml = hidden_claude.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        cfg_dir.join("folio/config.toml"),
+        format!("vault = \"{hidden_vault_toml}\"\nfolder = \"Notas\"\n"),
+    )
+    .unwrap();
+    let out_note = agent_cmd(&live_dir, &cfg_dir)
+        .args([
+            "note",
+            "--title",
+            "Resumo",
+            "--text",
+            "Texto",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_note.status.success());
+    assert_eq!(parse_json(&out_note)["error"]["code"], "needs_user");
+
+    // Nothing was written inside ~/.claude or ~/.config!
+    assert_eq!(fs::read_dir(&hidden_claude).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&hidden_config).unwrap().count(), 0);
+
+    // 4. Visible folder under home AND temporary folder outside home still work under FOLIO_AGENT=1.
+    let ok_in_docs = visible_docs.join("ok.pdf");
+    let out_ok_docs = agent_cmd(&live_dir, &cfg_dir)
+        .args([
+            "rotate",
+            &plain.to_string_lossy(),
+            "--turn",
+            "right",
+            "--output",
+            &ok_in_docs.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_ok_docs.status.success(),
+        "visible home dir failed: {}",
+        String::from_utf8_lossy(&out_ok_docs.stderr)
+    );
+    assert!(ok_in_docs.exists());
+
+    let ok_in_tmp = outside_tmp.join("ok_tmp.pdf");
+    let out_ok_tmp = agent_cmd(&live_dir, &cfg_dir)
+        .args([
+            "rotate",
+            &plain.to_string_lossy(),
+            "--turn",
+            "right",
+            "--output",
+            &ok_in_tmp.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_ok_tmp.status.success(),
+        "temp dir failed: {}",
+        String::from_utf8_lossy(&out_ok_tmp.stderr)
+    );
+    assert!(ok_in_tmp.exists());
+
+    // 5. Without FOLIO_AGENT=1, a user can still write wherever they choose.
+    let human_hidden = hidden_claude.join("human_ok.pdf");
+    let out_human = folio_cmd(&live_dir, &cfg_dir)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .args([
+            "rotate",
+            &plain.to_string_lossy(),
+            "--turn",
+            "right",
+            "--output",
+            &human_hidden.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_human.status.success(),
+        "human write failed: {}",
+        String::from_utf8_lossy(&out_human.stderr)
+    );
+    assert!(human_hidden.exists());
+}

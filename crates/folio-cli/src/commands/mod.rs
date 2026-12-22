@@ -113,6 +113,29 @@ impl Command {
             | Command::Skill(_) => false,
         }
     }
+
+    /// Output path explicitly passed on the CLI for commands that write files or
+    /// directories directly via `--output`.
+    pub fn output_path(&self) -> Option<&Path> {
+        match self {
+            Command::Merge(a) => Some(&a.output),
+            Command::Split(a) => Some(&a.output),
+            Command::Protect(a) => Some(&a.output),
+            Command::Unlock(a) => Some(&a.output),
+            Command::Rotate(a) => Some(&a.output),
+            Command::Organize(a) => Some(&a.output),
+            Command::Watermark(a) => Some(&a.output),
+            Command::Number(a) => Some(&a.output),
+            Command::Convert(_)
+            | Command::Info(_)
+            | Command::Text(_)
+            | Command::Note(_)
+            | Command::Inspect(_)
+            | Command::App(_)
+            | Command::Automation(_)
+            | Command::Skill(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -166,11 +189,16 @@ pub fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
 }
 
 pub fn run(command: Command) -> Result<(), CliError> {
-    if common::is_agent_session() && command.requests_replace() {
-        return Err(CliError::new(
-            "needs_user",
-            "agents cannot replace existing files with --force or --overwrite; choose another output name instead",
-        ));
+    if common::is_agent_session() {
+        if command.requests_replace() {
+            return Err(CliError::new(
+                "needs_user",
+                "agents cannot replace existing files with --force or --overwrite; choose another output name instead",
+            ));
+        }
+        if let Some(output) = command.output_path() {
+            common::check_agent_output_path(output)?;
+        }
     }
     match command {
         Command::Convert(args) => convert::run(args),
@@ -392,6 +420,11 @@ mod tests {
             assert!(
                 long_opt != "force" && long_opt != "overwrite",
                 "SKILL.md must not instruct agents to pass --{long_opt} (refused under FOLIO_AGENT=1)"
+            );
+            assert!(
+                !(cmd_path.as_slice() == ["note"]
+                    && (long_opt == "vault" || long_opt == "folder")),
+                "SKILL.md must not instruct agents to pass --{long_opt} on `note` (refused under FOLIO_AGENT=1)"
             );
         }
     }

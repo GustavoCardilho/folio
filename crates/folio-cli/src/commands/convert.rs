@@ -69,12 +69,14 @@ pub fn run(args: ConvertArgs) -> Result<(), CliError> {
         overwrite: args.overwrite,
         crossref: args.crossref,
     };
+    let dest_dir = opts.vault.join(&opts.folder);
+    crate::commands::common::check_agent_output_path(&dest_dir)?;
     let files = resolve_cli_inputs(&args.input)?;
     let jobs = args
         .jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
         .max(1);
-    let library = Library::open(&opts.vault.join(&opts.folder))
+    let library = Library::open(&dest_dir)
         .map_err(|e| CliError::from_anyhow("io_error", e))?;
 
     let input_strings: Vec<String> = files.iter().map(|p| abs_path_string(p)).collect();

@@ -12,6 +12,7 @@ mod engine;
 pub mod inputs;
 mod library;
 pub mod live;
+pub mod note_safety;
 
 pub use library::{Library, SkipReason};
 
@@ -232,7 +233,10 @@ pub fn convert_file_in(
 
     // Reserve a unique note path and (only when figures were extracted) a
     // unique asset folder under the library lock.
-    let base_name = markdown::note_file_name(doc.meta.title.as_deref(), &source_name);
+    let base_name = note_safety::guard_note_filename(&markdown::note_file_name(
+        doc.meta.title.as_deref(),
+        &source_name,
+    ));
     let reserved = job.reserve_output(&base_name, !figures.is_empty(), &reusable_owned_slugs);
     let mut note_path = reserved.note_path;
 
