@@ -6,6 +6,7 @@
 //! bookmarks and is recursive with one exception frame per level (see `copy.rs`).
 
 mod copy;
+mod edit;
 mod error;
 mod forms;
 mod io;
@@ -19,6 +20,7 @@ mod source;
 mod split;
 mod view;
 
+pub use edit::{organize, rotate, EditPhase, EditProgress, EditReport, PageEdit, Turn};
 pub use error::ToolError;
 pub use merge::{merge, MergeError, MergePhase, MergeProgress, MergeReport};
 pub use ranges::{parse_ranges, PageRange, RangeError};

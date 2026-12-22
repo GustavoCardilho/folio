@@ -58,6 +58,15 @@ pub enum ToolError {
     /// Requested 1-based page number is outside `1..=pages`.
     #[error("page {page} is out of range (document has {pages} pages)")]
     PageOutOfRange { page: u32, pages: u32 },
+    /// Stamp text contains characters not supported by the Latin stamp font.
+    #[error("unsupported characters in stamp text: {chars}")]
+    UnsupportedText { chars: String },
+    /// Watermark image is missing, too large, corrupted, or not PNG/JPEG.
+    #[error("invalid watermark image: {0}")]
+    InvalidImage(String),
+    /// Invalid tool configuration (such as an empty page list or out-of-range opacity).
+    #[error("invalid options: {0}")]
+    InvalidOptions(String),
     /// The caller set the cancellation flag.
     #[error("cancelled")]
     Cancelled,
