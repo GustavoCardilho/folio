@@ -14,12 +14,14 @@ mod merge;
 mod outline;
 mod page_tree;
 mod ranges;
+mod security;
 mod source;
 mod split;
 
 pub use error::ToolError;
 pub use merge::{merge, MergeError, MergePhase, MergeProgress, MergeReport};
 pub use ranges::{parse_ranges, PageRange, RangeError};
+pub use security::{protect, unlock, SecurityReport, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS};
 pub use source::{inspect, inspect_all, inspect_with, PdfProblem, PdfSummary};
 pub use split::{
     plan_split, split, PlannedPart, SplitPartReport, SplitPhase, SplitPlan, SplitProgress,
