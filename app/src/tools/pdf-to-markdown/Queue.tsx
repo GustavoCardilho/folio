@@ -1,60 +1,80 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimateIcon } from "@animate-ui/react/icons";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  blur,
   ease,
   spring,
   transition,
   useShouldReduceMotion,
   useTempoTransition,
 } from "@animate-ui/react/utils/motion";
-import { useEffect, useRef } from "react";
-import { CircleAlert, FileText, LoaderCircle, TriangleAlert } from "lucide-react";
+import {
+  Ban,
+  BookOpen,
+  Check,
+  CircleAlert,
+  FileText,
+  LoaderCircle,
+  TriangleAlert,
+  X as XIcon,
+} from "lucide-react";
 
 import { BrushCleaning } from "@/components/animate-ui/icons/brush-cleaning";
-import { CheckCheck } from "@/components/animate-ui/icons/check-check";
 import { ExternalLink } from "@/components/animate-ui/icons/external-link";
 import { RotateCw } from "@/components/animate-ui/icons/rotate-cw";
+import { X } from "@/components/animate-ui/icons/x";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/settings/preferences";
-import { isActiveStatus, isFinishedStatus } from "@/state";
-import type { FileProgressStatus, FileRow } from "@/types";
-import { finishedPercent } from "./batch";
+import { countByStatus, filterRows } from "@/state";
+import type { FileProgressStatus, FileRow, QueueFilter } from "@/types";
 import { copy } from "./copy";
 import { useConverter } from "./converter";
+
+const STATUS_ORDER: readonly FileProgressStatus[] = [
+  "converting",
+  "queued",
+  "written",
+  "skipped",
+  "error",
+  "cancelled",
+];
 
 const PILL_STYLE: Record<FileProgressStatus, string> = {
   queued: "bg-muted text-muted-foreground",
   converting: "bg-primary/12 text-primary",
   written: "bg-success/15 text-success",
-  skipped: "bg-warning/18 text-foreground/70",
+  skipped: "bg-warning/18 text-foreground/80",
   error: "bg-destructive/12 text-destructive",
+  cancelled: "bg-muted/80 text-muted-foreground",
 };
 
-/** The status swaps in place with a light blur (rules: a changing label never scales). */
+const DOT_STYLE: Record<FileProgressStatus, string> = {
+  queued: "bg-muted-foreground/60",
+  converting: "bg-primary",
+  written: "bg-success",
+  skipped: "bg-warning",
+  error: "bg-destructive",
+  cancelled: "bg-muted-foreground/45",
+};
+
 function StatusPill({ status }: { status: FileProgressStatus }) {
-  const swap = useTempoTransition(transition.swap);
   return (
-    <span className="relative inline-grid min-w-24 justify-items-end">
-      <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span
-          key={status}
-          initial={{ opacity: 0, filter: blur.icon }}
-          animate={{ opacity: 1, filter: "blur(0px)", transition: swap }}
-          exit={{ opacity: 0, filter: blur.icon, transition: swap }}
-          className={cn(
-            "inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap",
-            PILL_STYLE[status],
-          )}
-        >
-          {status === "converting" && <LoaderCircle className="size-3.5 animate-spin" aria-hidden />}
-          {status === "written" && <CheckCheck animate className="size-3.5" aria-hidden />}
-          {status === "error" && <CircleAlert className="size-3.5" aria-hidden />}
-          {copy.status[status]}
-        </motion.span>
-      </AnimatePresence>
+    <span
+      className={cn(
+        "inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors duration-150",
+        PILL_STYLE[status],
+      )}
+    >
+      {status === "converting" && (
+        <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+      )}
+      {status === "written" && <Check className="size-3.5" aria-hidden />}
+      {status === "error" && <CircleAlert className="size-3.5" aria-hidden />}
+      {status === "cancelled" && <Ban className="size-3" aria-hidden />}
+      {copy.status[status]}
     </span>
   );
 }
@@ -75,31 +95,57 @@ function ConvertingSweep() {
   );
 }
 
-function QueueRow({ row }: { row: FileRow }) {
-  const { retry, openNote } = useConverter();
-  const { preferences } = usePreferences();
-  const reveal = useTempoTransition(transition.reveal);
+interface QueueRowProps {
+  row: FileRow;
+  obsidianEnabled: boolean;
+  onReadNote: (notePath: string) => void;
+  onOpenObsidian: (notePath: string) => void;
+  onRetry: (row: FileRow) => void;
+  onCancel: (id: string) => void;
+}
 
+const QueueRow = memo(function QueueRow({
+  row,
+  obsidianEnabled,
+  onReadNote,
+  onOpenObsidian,
+  onRetry,
+  onCancel,
+}: QueueRowProps) {
   const title = row.title?.trim() ? row.title : row.fileName;
   const sub: string[] = [];
   if (row.title && row.title.trim() !== row.fileName) sub.push(row.fileName);
   if (row.figures !== null) sub.push(copy.figureCount(row.figures));
   if (row.status === "skipped") sub.push(copy.skippedHint);
+  if (row.status === "cancelled") sub.push(copy.cancelledHint);
 
-  const canOpen =
-    preferences.obsidianEnabled && row.note && (row.status === "written" || row.status === "skipped");
+  const hasNote = Boolean(row.note && (row.status === "written" || row.status === "skipped"));
+  const canRetry = row.status === "error" || row.status === "cancelled";
 
   return (
-    <div className="relative">
-      <div className="flex items-center gap-3 px-3 py-2.5">
+    <div
+      data-row-id={row.id}
+      data-status={row.status}
+      className={cn(
+        "relative overflow-hidden rounded-xl border bg-card transition-colors hover:bg-accent/40",
+        row.status === "error" && "border-destructive/30",
+        row.status === "cancelled" && "opacity-75",
+      )}
+    >
+      <div className="flex items-center gap-2.5 px-3 py-2.5 sm:gap-3">
         <span
           className={cn(
             "grid size-8 shrink-0 place-items-center rounded-lg transition-colors",
-            row.status === "written" ? "bg-success/12 text-success" : "bg-muted text-muted-foreground",
+            row.status === "written"
+              ? "bg-success/12 text-success"
+              : row.status === "error"
+                ? "bg-destructive/10 text-destructive"
+                : "bg-muted text-muted-foreground",
           )}
         >
           <FileText className="size-4" />
         </span>
+
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium" title={row.source}>
             {title}
@@ -111,63 +157,98 @@ function QueueRow({ row }: { row: FileRow }) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {canOpen && (
+        <div className="flex shrink-0 items-center gap-1">
+          {row.status === "queued" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-muted-foreground hover:text-foreground"
+              aria-label={`${copy.cancelRow} ${title}`}
+              onClick={() => onCancel(row.id)}
+            >
+              <XIcon className="size-3.5" />
+              <span className="hidden sm:inline">{copy.cancelRow}</span>
+            </Button>
+          )}
+
+          {hasNote && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-primary hover:bg-primary/10 hover:text-primary"
+              onClick={() => onReadNote(row.note!)}
+            >
+              <BookOpen className="size-3.5" />
+              {copy.readNote}
+            </Button>
+          )}
+
+          {hasNote && obsidianEnabled && (
             <AnimateIcon animateOnHover asChild>
-              <Button variant="ghost" size="sm" onClick={() => void openNote(row.note!)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2"
+                aria-label={copy.openInObsidian}
+                title={copy.openInObsidian}
+                onClick={() => onOpenObsidian(row.note!)}
+              >
                 <ExternalLink />
-                {copy.openInObsidian}
+                <span className="hidden lg:inline">{copy.openInObsidian}</span>
+                <span className="hidden sm:inline lg:hidden">Obsidian</span>
               </Button>
             </AnimateIcon>
           )}
-          {row.status === "error" && (
+
+          {canRetry && (
             <AnimateIcon animateOnHover asChild>
-              <Button variant="ghost" size="sm" onClick={() => void retry(row)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2"
+                onClick={() => onRetry(row)}
+              >
                 <RotateCw />
-                {copy.retry}
+                <span className="hidden sm:inline">{copy.retry}</span>
               </Button>
             </AnimateIcon>
           )}
+
           <StatusPill status={row.status} />
         </div>
       </div>
 
-      <AnimatePresence initial={false}>
-        {(row.warnings.length > 0 || (row.status === "error" && row.error)) && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto", transition: reveal }}
-            exit={{ opacity: 0, height: 0, transition: reveal }}
-            className="overflow-hidden"
-          >
-            <div className="flex flex-col gap-2 px-3 pb-3 pl-14">
-              {row.warnings.length > 0 && (
-                <div className="rounded-lg bg-warning/12 px-3 py-2 text-xs">
-                  <div className="mb-1 flex items-center gap-1.5 font-medium">
-                    <TriangleAlert className="size-3.5 text-warning" />
-                    {copy.warningsLabel}
-                  </div>
-                  <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
-                    {row.warnings.map((warning, index) => (
-                      <li key={index}>{warning}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {row.status === "error" && row.error && (
-                <div className="rounded-lg bg-destructive/8 px-3 py-2 font-mono text-xs break-words text-destructive">
-                  {row.error}
-                </div>
-              )}
+      {(row.warnings.length > 0 || (row.status === "error" && row.error)) && (
+        <div className="flex flex-col gap-2 px-3 pb-3 pl-13 sm:pl-14">
+          {row.warnings.length > 0 && (
+            <div className="rounded-lg bg-warning/12 px-3 py-2 text-xs">
+              <div className="mb-1 flex items-center gap-1.5 font-medium">
+                <TriangleAlert className="size-3.5 shrink-0 text-warning" />
+                {copy.warningsLabel}
+              </div>
+              <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
+                {row.warnings.map((warning, index) => (
+                  <li key={index}>{warning}</li>
+                ))}
+              </ul>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+          {row.status === "error" && row.error && (
+            <div className="rounded-lg bg-destructive/8 px-3 py-2 font-mono text-xs break-words text-destructive">
+              {row.error}
+            </div>
+          )}
+        </div>
+      )}
 
       {row.status === "converting" && <ConvertingSweep />}
     </div>
   );
-}
+});
 
 const BURST = Array.from({ length: 18 }, (_, i) => {
   const angle = (i / 18) * Math.PI * 2;
@@ -197,106 +278,329 @@ function Celebration({ trigger }: { trigger: number }) {
   );
 }
 
+/**
+ * Throttles screen-reader announcements so 5,000 updates become a handful of
+ * calm progress summaries instead of flooding assistive tech.
+ */
+function useLiveSummary(total: number, counts: ReturnType<typeof countByStatus>): string {
+  const active = counts.queued + counts.converting;
+  const summary = useMemo(() => copy.liveSummary(total, counts), [total, counts]);
+  const [announced, setAnnounced] = useState("");
+  const lastActiveRef = useRef(active);
+  const lastTotalRef = useRef(total);
+  const lastAtRef = useRef(0);
+
+  useEffect(() => {
+    const prevActive = lastActiveRef.current;
+    const prevTotal = lastTotalRef.current;
+    lastActiveRef.current = active;
+    lastTotalRef.current = total;
+
+    const milestone =
+      total === 0 ||
+      prevTotal === 0 ||
+      (prevActive > 0 && active === 0) ||
+      (prevActive === 0 && active > 0);
+
+    const now = Date.now();
+    if (milestone || now - lastAtRef.current >= 2500) {
+      lastAtRef.current = now;
+      setAnnounced(summary);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastAtRef.current = Date.now();
+      setAnnounced(summary);
+    }, 2500 - (now - lastAtRef.current));
+    return () => window.clearTimeout(timer);
+  }, [active, total, summary]);
+
+  return announced;
+}
+
 export function Queue() {
-  const { rows, clearFinished, celebration } = useConverter();
-  const move = useTempoTransition(spring.reflow);
+  const {
+    rows,
+    retry,
+    retryAllFailed,
+    cancelOne,
+    cancelAll,
+    clearFinished,
+    readNote,
+    openNote,
+    celebration,
+  } = useConverter();
+  const { preferences } = usePreferences();
+
   const fade = useTempoTransition(transition.fade);
   const enter = useTempoTransition(spring.entrance);
-  const bounce = useTempoTransition(spring.bounce);
+  const reduce = useShouldReduceMotion();
 
-  const active = rows.filter((row) => isActiveStatus(row.status)).length;
-  const hasFinished = rows.some((row) => isFinishedStatus(row.status));
-  // Progress counts every row still on screen while something runs.
-  const percent = finishedPercent(rows);
+  const [filter, setFilter] = useState<QueueFilter>("all");
+  const counts = useMemo(() => countByStatus(rows), [rows]);
+  const active = counts.queued + counts.converting;
+  const done = rows.length - active;
+  const hasFinished = done > 0;
+  const percent = rows.length === 0 ? 100 : Math.round((done / rows.length) * 100);
+
+  const visibleRows = useMemo(() => filterRows(rows, filter), [rows, filter]);
+  const liveSummary = useLiveSummary(rows.length, counts);
+
+  // Reset filter when the queue empties completely.
+  useEffect(() => {
+    if (rows.length === 0 && filter !== "all") setFilter("all");
+  }, [rows.length, filter]);
 
   // New files land on top of the queue: bring it into view so the drop visibly "took".
   const sectionRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const seen = useRef(rows.length);
-  const reduce = useShouldReduceMotion();
   useEffect(() => {
     const grew = rows.length > seen.current;
     seen.current = rows.length;
     if (!grew) return;
+    scrollRef.current?.scrollTo({ top: 0 });
     const frame = requestAnimationFrame(() =>
       sectionRef.current?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "nearest" }),
     );
     return () => cancelAnimationFrame(frame);
   }, [rows.length, reduce]);
 
+  const getScrollElement = useCallback(() => scrollRef.current, []);
+  const estimateSize = useCallback(() => 64, []);
+  const getItemKey = useCallback(
+    (index: number) => visibleRows[index]?.id ?? index,
+    [visibleRows],
+  );
+
+  const virtualizer = useVirtualizer({
+    count: visibleRows.length,
+    getScrollElement,
+    estimateSize,
+    overscan: 8,
+    getItemKey,
+  });
+
+  const handleOpenObsidian = useCallback(
+    (notePath: string) => {
+      void openNote(notePath);
+    },
+    [openNote],
+  );
+  const handleRetry = useCallback(
+    (row: FileRow) => {
+      void retry(row);
+    },
+    [retry],
+  );
+  const handleCancel = useCallback(
+    (id: string) => {
+      void cancelOne(id);
+    },
+    [cancelOne],
+  );
+
   return (
-    <AnimatePresence initial={false}>
-      {rows.length > 0 && (
-        <motion.section
-          ref={sectionRef}
-          aria-live="polite"
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0, transition: { ...enter, opacity: fade } }}
-          exit={{ opacity: 0, y: 8, transition: fade }}
-          className="flex flex-col gap-3"
-        >
-          <div className="flex min-h-8 items-center gap-3 px-2">
-            <h2 className="relative font-heading text-lg font-medium">
-              {copy.queueTitle}
-              <Celebration trigger={celebration} />
-            </h2>
-            <span className="text-sm text-muted-foreground">
-              {copy.fileCount(rows.length)}
-              {active > 0 && ` · ${copy.activeCount(active)}`}
-            </span>
-            <span className="flex-1" />
-            <AnimatePresence initial={false}>
-              {hasFinished && (
-                <motion.span
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1, transition: { ...bounce, opacity: fade } }}
-                  exit={{ opacity: 0, scale: 0.9, transition: fade }}
-                >
+    <>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveSummary}
+      </p>
+
+      <AnimatePresence initial={false}>
+        {rows.length > 0 && (
+          <motion.section
+            ref={sectionRef}
+            aria-label={copy.queueTitle}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0, transition: { ...enter, opacity: fade } }}
+            exit={{ opacity: 0, y: 8, transition: fade }}
+            className="flex flex-col gap-3"
+          >
+            {/* Header & bulk actions */}
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="relative font-heading text-lg font-medium">
+                  {copy.queueTitle}
+                  <Celebration trigger={celebration} />
+                </h2>
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {copy.fileCount(rows.length)}
+                  {active > 0 && ` · ${copy.activeCount(active)}`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {counts.queued > 0 && (
                   <AnimateIcon animateOnHover asChild>
-                    <Button variant="ghost" size="sm" onClick={clearFinished}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void cancelAll()}
+                    >
+                      <X />
+                      {copy.cancelAll}
+                    </Button>
+                  </AnimateIcon>
+                )}
+
+                {counts.error > 0 && (
+                  <AnimateIcon animateOnHover asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void retryAllFailed()}
+                    >
+                      <RotateCw />
+                      {copy.retryAllFailed}
+                    </Button>
+                  </AnimateIcon>
+                )}
+
+                {hasFinished && (
+                  <AnimateIcon animateOnHover asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={clearFinished}
+                    >
                       <BrushCleaning />
                       {copy.clearFinished}
                     </Button>
                   </AnimateIcon>
-                </motion.span>
+                )}
+              </div>
+            </div>
+
+            {/* Progress bar while active */}
+            <AnimatePresence initial={false}>
+              {active > 0 && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1, transition: fade }}
+                  exit={{ opacity: 0, transition: { ...fade, delay: 0.4 } }}
+                  className="flex items-center gap-3 px-1"
+                >
+                  <Progress
+                    value={percent}
+                    aria-label={copy.activeCount(active)}
+                    className="flex-1"
+                  />
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {done}/{rows.length}
+                  </span>
+                </motion.div>
               )}
             </AnimatePresence>
-          </div>
 
-          <AnimatePresence initial={false}>
-            {active > 0 && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1, transition: fade }}
-                exit={{ opacity: 0, transition: { ...fade, delay: 0.4 } }}
-                className="px-2"
+            {/* Status counts & filter chips */}
+            <div
+              role="group"
+              aria-label="Filtrar fila por status"
+              className="flex flex-wrap items-center gap-1.5 px-1"
+            >
+              <button
+                type="button"
+                aria-pressed={filter === "all"}
+                onClick={() => setFilter("all")}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors",
+                  filter === "all"
+                    ? "border-primary/40 bg-primary/12 text-foreground"
+                    : "border-transparent bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
               >
-                <Progress value={percent} aria-label={copy.activeCount(active)} />
-              </motion.div>
-            )}
-          </AnimatePresence>
+                <span>{copy.filterAll}</span>
+                <span className="tabular-nums opacity-75">{rows.length}</span>
+              </button>
 
-          <ul className="flex flex-col gap-1.5">
-            <AnimatePresence mode="popLayout" initial={false}>
-              {rows.map((row) => (
-                <motion.li
-                  key={row.id}
-                  layout="position"
-                  initial={{ opacity: 0, y: -10, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1, transition: { ...enter, opacity: fade } }}
-                  exit={{ opacity: 0, scale: 0.96, transition: fade }}
-                  transition={move}
-                  className={cn(
-                    "overflow-hidden rounded-xl border bg-card transition-colors hover:bg-accent/40",
-                    row.status === "error" && "border-destructive/30",
-                  )}
+              {STATUS_ORDER.map((status) => {
+                const count = counts[status];
+                if (count === 0 && filter !== status) return null;
+                const selected = filter === status;
+                return (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setFilter(selected ? "all" : status)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors",
+                      selected
+                        ? "border-primary/40 bg-primary/12 text-foreground"
+                        : "border-transparent bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                    )}
+                  >
+                    <span className={cn("size-1.5 rounded-full", DOT_STYLE[status])} aria-hidden />
+                    <span>{copy.status[status]}</span>
+                    <span className="tabular-nums opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Bounded virtualized scroll list */}
+            {visibleRows.length === 0 ? (
+              <div className="flex items-center justify-between rounded-xl border border-dashed px-4 py-6 text-sm text-muted-foreground">
+                <span>{copy.emptyFilter}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setFilter("all")}>
+                  {copy.filterAll}
+                </Button>
+              </div>
+            ) : (
+              <div
+                ref={scrollRef}
+                data-testid="queue-scroll"
+                className="max-h-[min(62vh,560px)] overflow-y-auto overscroll-contain rounded-xl pr-1"
+              >
+                <div
+                  role="list"
+                  style={{
+                    height: `${virtualizer.getTotalSize()}px`,
+                    width: "100%",
+                    position: "relative",
+                  }}
                 >
-                  <QueueRow row={row} />
-                </motion.li>
-              ))}
-            </AnimatePresence>
-          </ul>
-        </motion.section>
-      )}
-    </AnimatePresence>
+                  {virtualizer.getVirtualItems().map((virtualItem) => {
+                    const row = visibleRows[virtualItem.index];
+                    return (
+                      <div
+                        key={virtualItem.key}
+                        role="listitem"
+                        data-index={virtualItem.index}
+                        ref={virtualizer.measureElement}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          transform: `translateY(${virtualItem.start}px)`,
+                        }}
+                        className="pb-1.5"
+                      >
+                        <QueueRow
+                          row={row}
+                          obsidianEnabled={preferences.obsidianEnabled}
+                          onReadNote={readNote}
+                          onOpenObsidian={handleOpenObsidian}
+                          onRetry={handleRetry}
+                          onCancel={handleCancel}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </motion.section>
+        )}
+      </AnimatePresence>
+    </>
   );
 }
