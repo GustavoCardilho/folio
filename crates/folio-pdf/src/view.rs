@@ -11,6 +11,7 @@ use mupdf::text_page::{SearchHitResponse, TextBlockType};
 use mupdf::{Colorspace, ImageFormat, Matrix, Outline as MuOutline, Quad, TextPageFlags};
 
 use crate::error::ToolError;
+use crate::outline;
 use crate::source;
 
 /// Upper bound on pixels rendered by [`PdfView::render`] (16 megapixels).
@@ -295,18 +296,18 @@ impl PdfView {
     }
 
     /// Reads the document's bookmark tree (table of contents) with 1-based page
-    /// targets.
+    /// targets. Empty when it is nested too deep to be a real one.
     pub fn outline(&self) -> Result<Vec<OutlineItem>, ToolError> {
         catch_unwind(AssertUnwindSafe(|| self.outline_inner()))
             .unwrap_or_else(|_| Err(ToolError::Internal("PDF backend panic".into())))
     }
 
     fn outline_inner(&self) -> Result<Vec<OutlineItem>, ToolError> {
-        let raw = self
-            .doc
-            .0
-            .outlines()
-            .map_err(|err| ToolError::Internal(format!("failed to read outline: {err}")))?;
+        let failed = |err| ToolError::Internal(format!("failed to read outline: {err}"));
+        if !outline::is_safe_to_nest(&self.doc.0).map_err(failed)? {
+            return Ok(Vec::new());
+        }
+        let raw = self.doc.0.outlines().map_err(failed)?;
         Ok(convert_outline(raw, self.page_count()))
     }
 

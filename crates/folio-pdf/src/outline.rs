@@ -13,6 +13,24 @@ use crate::copy::{get, get_dict, inherited, is_name, items, number, Copier, Step
 /// Maximum outline nesting depth followed when filtering bookmarks.
 const MAX_OUTLINE_DEPTH: usize = 256;
 
+/// Whether the bookmarks of `doc` can be read by code that calls itself for
+/// each level: not too deep, and with no item in two places, which could hide
+/// a deeper path. Such a file would otherwise overflow the stack.
+pub(crate) fn is_safe_to_nest(doc: &PdfDocument) -> Result<bool, Error> {
+    let Some(root) = get_dict(&doc.catalog()?, "Outlines")? else { return Ok(true) };
+    let mut seen = HashSet::new();
+    let mut waiting: Vec<(PdfObject, usize)> =
+        get_dict(&root, "First")?.map(|first| (first, 1)).into_iter().collect();
+    while let Some((item, depth)) = waiting.pop() {
+        if depth > MAX_OUTLINE_DEPTH || number(&item)?.is_some_and(|num| !seen.insert(num)) {
+            return Ok(false);
+        }
+        waiting.extend(get_dict(&item, "Next")?.map(|next| (next, depth)));
+        waiting.extend(get_dict(&item, "First")?.map(|first| (first, depth + 1)));
+    }
+    Ok(true)
+}
+
 struct Node {
     num: i32,
     dict: PdfObject,
