@@ -1,0 +1,67 @@
+{
+  "v": 1,
+  "id": "tpl_summarize_notes",
+  "name": "Resumir cada nota convertida",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.event",
+      "name": "Quando uma nota ficar pronta",
+      "params": {
+        "tools": ["convert"],
+        "outcome": "done",
+        "nameContains": ""
+      },
+      "position": { "x": 0, "y": 100 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "summarize",
+      "kind": "ai.ask",
+      "name": "Resumir com IA",
+      "params": {
+        "instruction": "Escreva um resumo objetivo de {{file.name}} com as ideias centrais e termos importantes.",
+        "agent": "default",
+        "mode": "each"
+      },
+      "position": { "x": 300, "y": 100 },
+      "onError": "continue",
+      "retries": 1,
+      "keep": false
+    },
+    {
+      "id": "save_note",
+      "kind": "output.save_note",
+      "name": "Salvar resumo como nota",
+      "params": {
+        "title": "Resumo - {{file.stem}}"
+      },
+      "position": { "x": 600, "y": 100 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "notify",
+      "kind": "output.notify",
+      "name": "Avisar pelo Folio",
+      "params": {
+        "message": "Pronto! Resumi {{count}} nota(s) para você.",
+        "tone": "success"
+      },
+      "position": { "x": 900, "y": 100 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "summarize" },
+    { "from": "summarize", "output": "main", "to": "save_note" },
+    { "from": "save_note", "output": "main", "to": "notify" }
+  ]
+}

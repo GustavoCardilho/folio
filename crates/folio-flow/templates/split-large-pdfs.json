@@ -1,0 +1,76 @@
+{
+  "v": 1,
+  "id": "tpl_split_large_pdfs",
+  "name": "Dividir PDFs longos em partes",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.manual",
+      "name": "Escolher PDFs",
+      "params": {},
+      "position": { "x": 0, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "check_pages",
+      "kind": "logic.if",
+      "name": "Mais de 20 páginas?",
+      "params": {
+        "field": "pages",
+        "op": "gt",
+        "value": "20"
+      },
+      "position": { "x": 280, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "split_ten",
+      "kind": "pdf.split",
+      "name": "Dividir a cada 10 páginas",
+      "params": {
+        "mode": "every",
+        "every": 10
+      },
+      "position": { "x": 580, "y": 60 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "join_all",
+      "kind": "logic.merge_all",
+      "name": "Juntar tudo",
+      "params": {},
+      "position": { "x": 880, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "notify",
+      "kind": "output.notify",
+      "name": "Avisar pelo Folio",
+      "params": {
+        "message": "Pronto! {{count}} arquivo(s) prontos na pasta de saída.",
+        "tone": "success"
+      },
+      "position": { "x": 1160, "y": 140 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "check_pages" },
+    { "from": "check_pages", "output": "yes", "to": "split_ten" },
+    { "from": "split_ten", "output": "main", "to": "join_all" },
+    { "from": "check_pages", "output": "no", "to": "join_all" },
+    { "from": "join_all", "output": "main", "to": "notify" }
+  ]
+}

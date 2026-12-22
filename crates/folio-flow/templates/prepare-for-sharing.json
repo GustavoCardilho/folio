@@ -1,0 +1,90 @@
+{
+  "v": 1,
+  "id": "tpl_prepare_sharing",
+  "name": "Preparar PDF para envio seguro",
+  "enabled": false,
+  "createdBy": "user",
+  "nodes": [
+    {
+      "id": "trigger",
+      "kind": "trigger.manual",
+      "name": "Escolher PDFs",
+      "params": {},
+      "position": { "x": 0, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "watermark",
+      "kind": "pdf.watermark",
+      "name": "Aplicar marca d'água",
+      "params": {
+        "mode": "text",
+        "text": "CONFIDENCIAL - {{date}}",
+        "position": "center",
+        "opacity": 0.2,
+        "angle": -45
+      },
+      "position": { "x": 280, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "approve",
+      "kind": "logic.approval",
+      "name": "Confirmar antes de proteger",
+      "params": {
+        "message": "Tudo certo para proteger {{count}} PDF(s) com senha?"
+      },
+      "position": { "x": 560, "y": 140 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "protect",
+      "kind": "pdf.protect",
+      "name": "Proteger com senha",
+      "params": {},
+      "position": { "x": 840, "y": 60 },
+      "onError": "stop",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "notify_ok",
+      "kind": "output.notify",
+      "name": "Avisar conclusão",
+      "params": {
+        "message": "Pronto! {{count}} PDF(s) marcados e protegidos.",
+        "tone": "success"
+      },
+      "position": { "x": 1120, "y": 60 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    },
+    {
+      "id": "notify_rejected",
+      "kind": "output.notify",
+      "name": "Avisar cancelamento",
+      "params": {
+        "message": "Proteção cancelada por você.",
+        "tone": "info"
+      },
+      "position": { "x": 840, "y": 240 },
+      "onError": "continue",
+      "retries": 0,
+      "keep": false
+    }
+  ],
+  "edges": [
+    { "from": "trigger", "output": "main", "to": "watermark" },
+    { "from": "watermark", "output": "main", "to": "approve" },
+    { "from": "approve", "output": "approved", "to": "protect" },
+    { "from": "protect", "output": "main", "to": "notify_ok" },
+    { "from": "approve", "output": "rejected", "to": "notify_rejected" }
+  ]
+}
