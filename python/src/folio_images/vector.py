@@ -23,6 +23,7 @@ ROW_STRIPE_WIDTH_RATIO = 0.85
 ROW_STRIPE_MAX_HEIGHT = 32.0
 TABLE_CAPTION_GAP = 28.0
 CELL_EDGE_TOLERANCE = 2.0
+MAX_SHADED_CELLS = 2_000
 RENDER_PAD = 1.5
 
 
@@ -43,6 +44,18 @@ class _DrawingItem:
     n_hv_lines: int
     item_count: int
     fill: tuple[float, ...] | None = None
+
+
+def _separate_rectangles(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Split one filled path made only of rectangles into one drawing for each.
+
+    Layout programs paint all the shaded rows of a table as a single path, and
+    charts all the bars of a series. Only their rectangles tell which one it is.
+    """
+    items = raw.get("items") or []
+    if len(items) < 2 or raw.get("fill") is None or any(item[0] != "re" for item in items):
+        return [raw]
+    return [{**raw, "items": [item], "rect": item[1]} for item in items]
 
 
 def _analyze_drawing(raw: dict[str, Any], page: pymupdf.Page, pbounds: Rect) -> _DrawingItem | None:
@@ -250,20 +263,25 @@ def _has_adjacent_table_caption(c_bbox: Rect, text_blocks: list[TextBlock]) -> b
     return False
 
 
-def _horizontal_edges(cluster: list[_DrawingItem]) -> list[tuple[float, float, float]]:
-    """`(y, x0, x1)` of every horizontal line, including the edges of boxes, by height."""
-    edges: list[tuple[float, float, float]] = []
+Edge = tuple[float, float, float]
+"""Position of a line across, and where it starts and ends along."""
+
+
+def _edges(cluster: list[_DrawingItem], *, horizontal: bool) -> list[Edge]:
+    """Every horizontal (or vertical) line, including the sides of boxes, in order."""
+    edges: list[Edge] = []
     for item in cluster:
         b = item.bbox
-        if item.is_thin_rule and b.width >= b.height:
-            edges.append(((b.y0 + b.y1) / 2, b.x0, b.x1))
+        x0, y0, x1, y1 = (b.x0, b.y0, b.x1, b.y1) if horizontal else (b.y0, b.x0, b.y1, b.x1)
+        if item.is_thin_rule and x1 - x0 >= y1 - y0:
+            edges.append(((y0 + y1) / 2, x0, x1))
         elif item.is_stroked_box:
-            edges.extend(((b.y0, b.x0, b.x1), (b.y1, b.x0, b.x1)))
+            edges.extend(((y0, x0, x1), (y1, x0, x1)))
     edges.sort()
     return edges
 
 
-def _covers(edges: list[tuple[float, float, float]], y: float, x0: float, x1: float) -> bool:
+def _covers(edges: list[Edge], y: float, x0: float, x1: float) -> bool:
     """True when lines at height `y` run along (nearly) all of `x0..x1`.
 
     Borders drawn cell by cell count as one line.
@@ -277,6 +295,35 @@ def _covers(edges: list[tuple[float, float, float]], y: float, x0: float, x1: fl
     return covered >= ROW_STRIPE_WIDTH_RATIO * (x1 - x0)
 
 
+def _tiles(cluster: list[_DrawingItem], c_bbox: Rect, filled: list[_DrawingItem]) -> bool:
+    """True when the filled boxes fit together as the cells of a grid.
+
+    Every side of every box meets a line, the opposite side of another box, or the
+    border of the whole. Bars, even stacked ones, have empty space beside them.
+    """
+    if len(filled) < 4:
+        return False
+    for horizontal in (True, False):
+        def spans_of(items: list[_DrawingItem]) -> list[tuple[float, float, float, float]]:
+            boxes = [d.bbox for d in items]
+            if horizontal:  # noqa: B023 - called right away
+                return [(b.y0, b.y1, b.x0, b.x1) for b in boxes]
+            return [(b.x0, b.x1, b.y0, b.y1) for b in boxes]
+
+        spans = spans_of(filled)
+        neighbors = spans_of([d for d in cluster if d.is_filled_shape])
+        low, high = (c_bbox.y0, c_bbox.y1) if horizontal else (c_bbox.x0, c_bbox.x1)
+        lines = _edges(cluster, horizontal=horizontal)
+        ends = sorted(lines + [(end, x0, x1) for _, end, x0, x1 in neighbors])
+        starts = sorted(lines + [(start, x0, x1) for start, _, x0, x1 in neighbors])
+        for start, end, x0, x1 in spans:
+            if start - low > CELL_EDGE_TOLERANCE and not _covers(ends, start, x0, x1):
+                return False
+            if high - end > CELL_EDGE_TOLERANCE and not _covers(starts, end, x0, x1):
+                return False
+    return True
+
+
 def _is_shaded_table(
     cluster: list[_DrawingItem],
     c_bbox: Rect,
@@ -287,6 +334,7 @@ def _is_shaded_table(
 
     Shaded cells hold text, and one of these is true:
 
+    - They fit together as the cells of a grid.
     - Each reaches exactly from one rule to another. The rules only have to be as wide
       as the cell: next to merged cells they do not cross the whole table.
     - They touch each other in one or two flat colors (a highlighted column).
@@ -310,7 +358,16 @@ def _is_shaded_table(
     if with_text * 2 < len(filled):
         return False
 
-    edges = _horizontal_edges(cluster)
+    # Word processors paint the background of the text again inside its cell.
+    holders = [
+        d
+        for d in filled
+        if not any(o is not d and o.fill == d.fill and o.bbox != d.bbox and o.bbox.contains(d.bbox) for o in filled)
+    ] if len(filled) <= MAX_SHADED_CELLS else filled
+    if _tiles(cluster, c_bbox, holders):
+        return True
+
+    edges = _edges(cluster, horizontal=True)
     levels = sorted({round(y) for y, _, _ in edges if _covers(edges, y, c_bbox.x0, c_bbox.x1)})
     distinct = sum(b - a > 2 * CELL_EDGE_TOLERANCE for a, b in zip(levels, levels[1:])) + 1
     if (
@@ -555,7 +612,7 @@ def extract_vector_candidates(
         return [], raster_candidates
 
     items: list[_DrawingItem] = []
-    for raw in raw_drawings:
+    for raw in (part for drawing in raw_drawings for part in _separate_rectangles(drawing)):
         analyzed = _analyze_drawing(raw, page, pbounds)
         if analyzed is not None:
             items.append(analyzed)
