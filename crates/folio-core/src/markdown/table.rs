@@ -57,23 +57,23 @@ fn render_row(cells: &[String], columns: usize) -> String {
 fn render_cell(spans: &[Span]) -> String {
     let rendered = render_spans_markdown(spans);
     let mut out = String::with_capacity(rendered.len());
-    let mut backslashes = 0usize;
+    // Whether a backslash that is not escaped itself comes right before.
+    let mut escaped = false;
     for (i, word) in rendered.split_whitespace().enumerate() {
         if i > 0 {
             out.push(' ');
-            backslashes = 0;
+            escaped = false;
         }
         for ch in word.chars() {
-            if ch == '|' && backslashes % 2 == 0 {
+            if ch == '|' && !escaped {
                 out.push('\\');
             }
-            backslashes = if ch == '\\' { backslashes + 1 } else { 0 };
+            escaped = ch == '\\' && !escaped;
             out.push(ch);
         }
     }
-    // A backslash at the end would escape nothing today, but keep it away from
-    // the closing pipe whatever a reader does with the space in between.
-    if backslashes % 2 == 1 {
+    // Keep a last backslash from escaping the pipe that closes the cell.
+    if escaped {
         out.push('\\');
     }
     out

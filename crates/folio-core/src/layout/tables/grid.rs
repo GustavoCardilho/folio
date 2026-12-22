@@ -31,6 +31,9 @@ impl Column {
 type Cell = Vec<Vec<usize>>;
 type Row = Vec<Cell>;
 
+/// The index of a line, and its segments with the column each belongs to.
+type PlacedLine<'l> = (usize, Vec<(usize, &'l Segment)>);
+
 /// A segment and the columns it lies over.
 struct Placed<'a> {
     segment: &'a Segment,
@@ -560,7 +563,7 @@ impl<'a> Grid<'a> {
             .filter(|r| self.columns.iter().filter(|c| covers(r, c)).count() >= 1)
             .collect();
         cuts.sort_by(|a, b| a.y0.total_cmp(&b.y0));
-        let mut parts: Vec<Vec<(usize, Vec<(usize, &Segment)>)>> = vec![Vec::new(); cuts.len() + 1];
+        let mut parts: Vec<Vec<PlacedLine>> = vec![Vec::new(); cuts.len() + 1];
         for &l in band {
             let line = &self.lines[l];
             let placed = self.place(line);
@@ -580,7 +583,7 @@ impl<'a> Grid<'a> {
         parts.iter().flat_map(|part| self.part_rows(part)).collect()
     }
 
-    fn part_rows(&self, lines: &[(usize, Vec<(usize, &Segment)>)]) -> Vec<Row> {
+    fn part_rows(&self, lines: &[PlacedLine]) -> Vec<Row> {
         if lines.is_empty() {
             return Vec::new();
         }
@@ -641,7 +644,7 @@ impl<'a> Grid<'a> {
 
     /// Indices into `lines` of a first-column label that stands beside several
     /// rows, vertically centered (`(A)` next to four lines of values).
-    fn spanning_label(&self, lines: &[(usize, Vec<(usize, &Segment)>)]) -> Vec<usize> {
+    fn spanning_label(&self, lines: &[PlacedLine]) -> Vec<usize> {
         let has_label = |i: &usize| lines[*i].1.iter().any(|(c, _)| *c == 0);
         let labels: Vec<usize> = (0..lines.len()).filter(has_label).collect();
         let (Some(&first), Some(&last)) = (labels.first(), labels.last()) else { return Vec::new() };
@@ -661,12 +664,12 @@ impl<'a> Grid<'a> {
         }
     }
 
-    fn columns_wrap(&self, lines: &[(usize, Vec<(usize, &Segment)>)]) -> bool {
+    fn columns_wrap(&self, lines: &[PlacedLine]) -> bool {
         (1..self.columns.len()).all(|c| self.column_wraps(lines, c))
     }
 
     /// Whether all the lines of `column` are one wrapped text.
-    fn column_wraps(&self, lines: &[(usize, Vec<(usize, &Segment)>)], column: usize) -> bool {
+    fn column_wraps(&self, lines: &[PlacedLine], column: usize) -> bool {
         let cells: Vec<(f32, &Segment)> = lines
             .iter()
             .filter_map(|(l, cells)| {

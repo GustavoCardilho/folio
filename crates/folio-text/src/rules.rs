@@ -159,8 +159,7 @@ impl NativeDevice for RuleDevice {
     ) {
         let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
         let thickness = stroke_state.line_width() * scale;
-        // Written so that a NaN thickness is rejected too.
-        if !(thickness <= MAX_THICKNESS) {
+        if thickness.is_nan() || thickness > MAX_THICKNESS {
             return;
         }
         if let Ok(outlines) = Outlines::read(path, &ctm) {
