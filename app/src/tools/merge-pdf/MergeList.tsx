@@ -388,6 +388,7 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
     sortByName,
     reverse,
     clear,
+    markFocusLeftStartButton,
     startMerge,
     cancel,
   } = useMerger();
@@ -444,11 +445,12 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
     const onPointerDown = (e: PointerEvent) => {
       if (footerRef.current && !footerRef.current.contains(e.target as Node | null)) {
         focusInFooterRef.current = false;
+        markFocusLeftStartButton();
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, []);
+  }, [markFocusLeftStartButton]);
 
   // Keep focus in the footer across Mesclar <-> Cancelar transitions when focus was already there.
   useEffect(() => {
@@ -1068,6 +1070,7 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
             const next = e.relatedTarget as Node | null;
             if (next !== null && !e.currentTarget.contains(next)) {
               focusInFooterRef.current = false;
+              markFocusLeftStartButton();
             }
           }}
           className="rounded-xl border bg-card p-4 shadow-xs"
@@ -1151,8 +1154,10 @@ export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
                   className="shrink-0 px-5"
                   disabled={!stats.canMerge}
                   onClick={() => {
+                    const startedFromButton =
+                      document.activeElement === mergeButtonRef.current || focusInFooterRef.current;
                     playSound("click");
-                    void startMerge();
+                    void startMerge({ startedFromButton });
                   }}
                 >
                   <Layers />

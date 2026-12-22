@@ -15,13 +15,13 @@ import {
   inspectPdfs,
   mergePdfs,
   onMergeProgress,
-  openPdf,
   pickInputFolders,
   pickPdfFiles,
   pickSavePdfPath,
   revealFile,
 } from "@/api";
 import { useFolio } from "@/folio/folio";
+import { usePanel } from "@/panel/panel";
 import { copy, formatMergeError, parseMergeError } from "./copy";
 import {
   appendSortedPaths,
@@ -39,7 +39,7 @@ import {
   type InspectUpdate,
   type ListStats,
 } from "./list";
-import type { MergeProgress, MergeRow, PdfProblem } from "./types";
+import type { MergeProgress, MergeReport, MergeRow, PdfProblem } from "./types";
 
 export const MERGE_TOOL_ID = "merge-pdf";
 
@@ -60,6 +60,10 @@ interface MergerValue {
   /** True after the user clicked Cancel and we are waiting for Rust to stop. */
   isCancelling: boolean;
   progress: MergeProgress | null;
+  /** Result of the latest completed merge, shown as a SuccessCard until cleared. */
+  lastResult: MergeReport | null;
+  /** True only when focus stayed on the start button through the merge. */
+  shouldFocusResult: boolean;
   /** Bumped each time a merge completes, to replay the subtle celebration. */
   celebration: number;
   addPaths: (paths: string[]) => Promise<void>;
@@ -72,7 +76,10 @@ interface MergerValue {
   sortByName: () => void;
   reverse: () => void;
   clear: () => void;
-  startMerge: () => Promise<void>;
+  resetForNewMerge: () => void;
+  revealOutput: (path: string) => Promise<void>;
+  markFocusLeftStartButton: () => void;
+  startMerge: (options?: { startedFromButton?: boolean }) => Promise<void>;
   cancel: () => Promise<void>;
 }
 
@@ -92,16 +99,21 @@ function nextRowId(): string {
 
 export function MergerProvider({ children }: { children: ReactNode }) {
   const { say } = useFolio();
+  const { openDocument } = usePanel();
 
   const [rows, setRows] = useState<MergeRow[]>([]);
   const [isExpanding, setIsExpanding] = useState(false);
   const [isMerging, setIsMerging] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [progress, setProgress] = useState<MergeProgress | null>(null);
+  const [lastResult, setLastResult] = useState<MergeReport | null>(null);
+  const [shouldFocusResult, setShouldFocusResult] = useState(false);
   const [celebration, setCelebration] = useState(0);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  const lastResultRef = useRef(lastResult);
+  lastResultRef.current = lastResult;
   const liveIdsRef = useRef<Set<string>>(new Set());
   const activeExpansionsRef = useRef<Set<number>>(new Set());
   const expandTokenRef = useRef(0);
@@ -110,6 +122,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
   const mergingRef = useRef(false);
   const cancellingRef = useRef(false);
   const pickingSaveRef = useRef(false);
+  const startedFromButtonRef = useRef(false);
 
   const stats = useMemo(() => summarizeList(rows, isExpanding), [rows, isExpanding]);
 
@@ -190,10 +203,16 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       }
 
       const { added } = appendSortedPaths([], pdfs, nextRowId);
+      const replacingResult = lastResultRef.current !== null;
+      if (replacingResult) {
+        liveIdsRef.current.clear();
+        setLastResult(null);
+        setShouldFocusResult(false);
+      }
       for (let i = 0; i < added.length; i += 1) {
         liveIdsRef.current.add(added[i].id);
       }
-      setRows((prev) => (prev.length === 0 ? added : [...prev, ...added]));
+      setRows((prev) => (replacingResult || prev.length === 0 ? added : [...prev, ...added]));
       void inspectAdded(added);
     },
     [inspectAdded, say],
@@ -313,21 +332,20 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     pendingAdditionsRef.current = [];
     liveIdsRef.current.clear();
     setIsExpanding(false);
+    setLastResult(null);
+    setShouldFocusResult(false);
     setRows([]);
   }, []);
 
-  const handleOpenPdf = useCallback(
-    async (path: string) => {
-      try {
-        await openPdf(path);
-      } catch (err) {
-        say({ tone: "error", text: copy.openPdfError, detail: formatError(err) });
-      }
-    },
-    [say],
-  );
+  const resetForNewMerge = useCallback(() => {
+    clear();
+  }, [clear]);
 
-  const handleRevealFile = useCallback(
+  const markFocusLeftStartButton = useCallback(() => {
+    startedFromButtonRef.current = false;
+  }, []);
+
+  const revealOutput = useCallback(
     async (path: string) => {
       try {
         await revealFile(path);
@@ -338,7 +356,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     [say],
   );
 
-  const startMerge = useCallback(async () => {
+  const startMerge = useCallback(async (options?: { startedFromButton?: boolean }) => {
     if (
       mergingRef.current ||
       pickingSaveRef.current ||
@@ -353,12 +371,14 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     const inputs = snapshot.map((row) => row.path);
     const initialDefaultPath = suggestOutputPath(snapshot[0].path);
 
+    startedFromButtonRef.current = Boolean(options?.startedFromButton);
     pickingSaveRef.current = true;
     let output: string | null;
     try {
       output = await resolveSavePdfPath(initialDefaultPath, pickSavePdfPath);
     } catch (err) {
       pickingSaveRef.current = false;
+      startedFromButtonRef.current = false;
       say({ tone: "error", text: copy.saveDialogError, detail: formatError(err) });
       flushPendingAdditions();
       return;
@@ -367,6 +387,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     // Cancelling the save dialog is silent.
     if (!output) {
       pickingSaveRef.current = false;
+      startedFromButtonRef.current = false;
       flushPendingAdditions();
       return;
     }
@@ -380,13 +401,18 @@ export function MergerProvider({ children }: { children: ReactNode }) {
 
     try {
       const report = await mergePdfs(inputs, output);
+      setShouldFocusResult(startedFromButtonRef.current);
+      setLastResult(report);
       setCelebration((n) => n + 1);
       say({
         tone: "celebrate",
         text: copy.mergeSuccess(report),
         actions: [
-          { label: copy.openPdf, onSelect: () => void handleOpenPdf(report.output) },
-          { label: copy.revealFile, onSelect: () => void handleRevealFile(report.output) },
+          {
+            label: copy.viewPdf,
+            onSelect: () => openDocument({ kind: "pdf", path: report.output }),
+          },
+          { label: copy.revealFile, onSelect: () => void revealOutput(report.output) },
         ],
       });
       if (report.signedInputs.length > 0) {
@@ -409,12 +435,13 @@ export function MergerProvider({ children }: { children: ReactNode }) {
     } finally {
       mergingRef.current = false;
       cancellingRef.current = false;
+      startedFromButtonRef.current = false;
       setIsMerging(false);
       setIsCancelling(false);
       setProgress(null);
       flushPendingAdditions();
     }
-  }, [flushPendingAdditions, handleOpenPdf, handleRevealFile, say]);
+  }, [flushPendingAdditions, openDocument, revealOutput, say]);
 
   const cancel = useCallback(async () => {
     if (!mergingRef.current || cancellingRef.current) return;
@@ -437,6 +464,8 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       isMerging,
       isCancelling,
       progress,
+      lastResult,
+      shouldFocusResult,
       celebration,
       addPaths,
       addExpandedPdfs,
@@ -448,6 +477,9 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       sortByName,
       reverse,
       clear,
+      resetForNewMerge,
+      revealOutput,
+      markFocusLeftStartButton,
       startMerge,
       cancel,
     }),
@@ -458,6 +490,8 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       isMerging,
       isCancelling,
       progress,
+      lastResult,
+      shouldFocusResult,
       celebration,
       addPaths,
       addExpandedPdfs,
@@ -469,6 +503,9 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       sortByName,
       reverse,
       clear,
+      resetForNewMerge,
+      revealOutput,
+      markFocusLeftStartButton,
       startMerge,
       cancel,
     ],
