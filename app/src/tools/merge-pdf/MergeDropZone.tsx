@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -25,9 +26,11 @@ import { useMerger } from "./merger";
 export function MergeDropZone({
   isDragging,
   compact = false,
+  focusChooseFilesSeq = 0,
 }: {
   isDragging: boolean;
   compact?: boolean;
+  focusChooseFilesSeq?: number;
 }) {
   const { isExpanding, isMerging, chooseFiles, chooseFolders } = useMerger();
   const { playSound } = useFolio();
@@ -35,6 +38,13 @@ export function MergeDropZone({
   const swap = useTempoTransition(transition.swap);
   const color = useTempoTransition(transition.color);
   const activeDrag = isDragging && !isMerging;
+  const chooseFilesRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!compact && focusChooseFilesSeq > 0) {
+      chooseFilesRef.current?.focus();
+    }
+  }, [compact, focusChooseFilesSeq]);
 
   if (compact) {
     return (
@@ -160,6 +170,7 @@ export function MergeDropZone({
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
           <AnimateIcon animateOnHover asChild>
             <Button
+              ref={chooseFilesRef}
               type="button"
               variant="outline"
               className="bg-background"

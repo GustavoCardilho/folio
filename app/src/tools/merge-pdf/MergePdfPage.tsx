@@ -15,6 +15,7 @@ export function MergePdfPage() {
   const { rows, isMerging, addPaths } = useMerger();
   const { playSound } = useFolio();
   const [isDragging, setIsDragging] = useState(false);
+  const [focusEmptySeq, setFocusEmptySeq] = useState(0);
 
   // Claim every non-note drop while on this page; `.md` notes still go to the reader offer.
   useEffect(
@@ -48,11 +49,11 @@ export function MergePdfPage() {
       </header>
 
       {rows.length === 0 ? (
-        <MergeDropZone isDragging={isDragging} />
+        <MergeDropZone isDragging={isDragging} focusChooseFilesSeq={focusEmptySeq} />
       ) : (
         <>
           <MergeDropZone isDragging={isDragging} compact />
-          <MergeList />
+          <MergeList onListEmptied={() => setFocusEmptySeq((n) => n + 1)} />
         </>
       )}
     </div>

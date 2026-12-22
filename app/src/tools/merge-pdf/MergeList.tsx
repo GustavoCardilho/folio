@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { AnimateIcon } from "@animate-ui/react/icons";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
@@ -38,6 +39,7 @@ import { Progress } from "@/components/ui/progress";
 import { useFolio } from "@/folio/folio";
 import { cn } from "@/lib/utils";
 import { copy, formatBytes, formatCount } from "./copy";
+import { indexFromPointerY } from "./list";
 import { useMerger } from "./merger";
 import type { MergeRow } from "./types";
 
@@ -51,6 +53,7 @@ const AUTOSCROLL_MAX_SPEED = 24;
 type FocusTarget = "handle" | "up" | "down";
 
 interface DragSession {
+  pointerId: number;
   row: MergeRow;
   fromIndex: number;
   overIndex: number;
@@ -80,11 +83,24 @@ const BURST = Array.from({ length: 18 }, (_, i) => {
   return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance, round: i % 2 === 0 };
 });
 
+/** Plays only when `trigger` advances while mounted — never on remount after clearing. */
 function Celebration({ trigger }: { trigger: number }) {
   const reduce = useShouldReduceMotion();
-  if (trigger === 0 || reduce) return null;
+  const seenRef = useRef(trigger);
+  const [playKey, setPlayKey] = useState(0);
+
+  useEffect(() => {
+    if (trigger > seenRef.current) {
+      seenRef.current = trigger;
+      setPlayKey(trigger);
+    } else {
+      seenRef.current = trigger;
+    }
+  }, [trigger]);
+
+  if (playKey === 0 || reduce) return null;
   return (
-    <span key={trigger} aria-hidden className="pointer-events-none absolute top-1/2 left-1/2">
+    <span key={playKey} aria-hidden className="pointer-events-none absolute top-1/2 left-1/2">
       {BURST.map((p, i) => (
         <motion.span
           key={i}
@@ -135,6 +151,7 @@ interface MergeListRowProps {
   widePosition: boolean;
   onHandlePointerDown: (e: ReactPointerEvent<HTMLButtonElement>, row: MergeRow, index: number) => void;
   onHandleKeyDown: (e: KeyboardEvent<HTMLButtonElement>, row: MergeRow, index: number) => void;
+  onHandleBlur: (rowId: string) => void;
   onRowKeyDown: (e: KeyboardEvent<HTMLDivElement>, row: MergeRow, index: number) => void;
   onMoveButton: (row: MergeRow, index: number, delta: -1 | 1, target: FocusTarget) => void;
   onRemove: (row: MergeRow, index: number) => void;
@@ -151,6 +168,7 @@ const MergeListRow = memo(function MergeListRow({
   widePosition,
   onHandlePointerDown,
   onHandleKeyDown,
+  onHandleBlur,
   onRowKeyDown,
   onMoveButton,
   onRemove,
@@ -181,13 +199,21 @@ const MergeListRow = memo(function MergeListRow({
       {dropIndicator === "before" && (
         <span
           aria-hidden
-          className="pointer-events-none absolute -top-1 right-2 left-2 z-10 h-0.5 rounded-full bg-primary"
+          data-drop-indicator="before"
+          className={cn(
+            "pointer-events-none absolute right-2.5 left-2.5 z-10 h-0.5 rounded-full bg-primary",
+            index === 0 ? "top-0.5" : "-top-1",
+          )}
         />
       )}
       {dropIndicator === "after" && (
         <span
           aria-hidden
-          className="pointer-events-none absolute right-2 -bottom-1 left-2 z-10 h-0.5 rounded-full bg-primary"
+          data-drop-indicator="after"
+          className={cn(
+            "pointer-events-none absolute right-2.5 left-2.5 z-10 h-0.5 rounded-full bg-primary",
+            index === total - 1 ? "bottom-0.5" : "-bottom-1",
+          )}
         />
       )}
 
@@ -200,6 +226,7 @@ const MergeListRow = memo(function MergeListRow({
         aria-pressed={isKeyboardGrabbed}
         onPointerDown={(e) => onHandlePointerDown(e, row, index)}
         onKeyDown={(e) => onHandleKeyDown(e, row, index)}
+        onBlur={() => onHandleBlur(row.id)}
         className={cn(
           "grid size-7 shrink-0 touch-none place-items-center rounded-md text-muted-foreground transition-colors outline-none",
           "focus-visible:bg-primary/12 focus-visible:text-primary focus-visible:ring-2 focus-visible:ring-ring/60",
@@ -346,10 +373,11 @@ const MergeListRow = memo(function MergeListRow({
   );
 });
 
-export function MergeList() {
+export function MergeList({ onListEmptied }: { onListEmptied: () => void }) {
   const {
     rows,
     stats,
+    isExpanding,
     isMerging,
     isCancelling,
     progress,
@@ -370,6 +398,14 @@ export function MergeList() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
+  const listHeadingRef = useRef<HTMLHeadingElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const mergeButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const removeProblemsButtonRef = useRef<HTMLButtonElement>(null);
+  const focusInFooterRef = useRef(false);
+  const prevMergingRef = useRef(isMerging);
+
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -381,6 +417,10 @@ export function MergeList() {
   const pointerYRef = useRef(0);
 
   const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrab | null>(null);
+  const keyboardGrabRef = useRef<KeyboardGrab | null>(null);
+  keyboardGrabRef.current = keyboardGrab;
+  const refocusingRef = useRef(false);
+
   const [announcement, setAnnouncement] = useState("");
   const announceSeq = useRef(0);
 
@@ -399,6 +439,36 @@ export function MergeList() {
     }
   }, [isMerging]);
 
+  // Clear footer focus tracking when the user clicks non-focusable background outside the footer.
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (footerRef.current && !footerRef.current.contains(e.target as Node | null)) {
+        focusInFooterRef.current = false;
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
+  // Keep focus in the footer across Mesclar <-> Cancelar transitions when focus was already there.
+  useEffect(() => {
+    const prev = prevMergingRef.current;
+    prevMergingRef.current = isMerging;
+    if (prev === isMerging || !focusInFooterRef.current) return;
+
+    if (isMerging) {
+      cancelButtonRef.current?.focus();
+    } else if (mergeButtonRef.current && !mergeButtonRef.current.disabled) {
+      mergeButtonRef.current.focus();
+    } else if (removeProblemsButtonRef.current) {
+      focusInFooterRef.current = false;
+      removeProblemsButtonRef.current.focus();
+    } else {
+      focusInFooterRef.current = false;
+      listHeadingRef.current?.focus();
+    }
+  }, [isMerging]);
+
   const getScrollElement = useCallback(() => scrollRef.current, []);
   const estimateSize = useCallback(() => ROW_STRIDE, []);
   const getItemKey = useCallback((index: number) => rows[index]?.id ?? index, [rows]);
@@ -411,38 +481,58 @@ export function MergeList() {
     getItemKey,
   });
 
+  const virtualItems = virtualizer.getVirtualItems();
+
+  // End a keyboard grab if its row unmounts (e.g. user wheel-scrolled away) or loses focus.
+  useEffect(() => {
+    if (!keyboardGrab || refocusingRef.current) return;
+    const container = scrollRef.current;
+    const handleEl = container?.querySelector<HTMLButtonElement>(
+      `[data-row-id="${CSS.escape(keyboardGrab.id)}"] [data-row-control="handle"]`,
+    );
+    if (!handleEl || document.activeElement !== handleEl) {
+      setKeyboardGrab(null);
+    }
+  }, [keyboardGrab, virtualItems]);
+
   // Restore focus to a moved row, waiting a few animation frames if virtual scrolling needs to mount it.
   const pendingFocusRef = useRef<{ id: string; control: FocusTarget; attempts: number } | null>(null);
 
-  const focusRowControl = useCallback((id: string, control: FocusTarget, targetIndex: number) => {
-    virtualizer.scrollToIndex(targetIndex, { align: "auto" });
-    pendingFocusRef.current = { id, control, attempts: 0 };
+  const focusRowControl = useCallback(
+    (id: string, control: FocusTarget, targetIndex: number) => {
+      refocusingRef.current = true;
+      virtualizer.scrollToIndex(targetIndex, { align: "auto" });
+      pendingFocusRef.current = { id, control, attempts: 0 };
 
-    const tryFocus = () => {
-      const req = pendingFocusRef.current;
-      if (!req || req.id !== id) return;
-      const container = scrollRef.current;
-      const rowEl = container?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`);
-      if (rowEl) {
-        const preferred = rowEl.querySelector<HTMLButtonElement>(`[data-row-control="${req.control}"]`);
-        const fallback = rowEl.querySelector<HTMLButtonElement>(`[data-row-control="handle"]`);
-        const target = preferred && !preferred.disabled ? preferred : fallback;
-        if (target && !target.disabled) {
-          target.focus({ preventScroll: true });
-          pendingFocusRef.current = null;
-          return;
+      const tryFocus = () => {
+        const req = pendingFocusRef.current;
+        if (!req || req.id !== id) return;
+        const container = scrollRef.current;
+        const rowEl = container?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`);
+        if (rowEl) {
+          const preferred = rowEl.querySelector<HTMLButtonElement>(`[data-row-control="${req.control}"]`);
+          const fallback = rowEl.querySelector<HTMLButtonElement>(`[data-row-control="handle"]`);
+          const target = preferred && !preferred.disabled ? preferred : fallback;
+          if (target && !target.disabled) {
+            target.focus({ preventScroll: true });
+            pendingFocusRef.current = null;
+            refocusingRef.current = false;
+            return;
+          }
         }
-      }
-      req.attempts += 1;
-      if (req.attempts < 8) {
-        requestAnimationFrame(tryFocus);
-      } else {
-        pendingFocusRef.current = null;
-      }
-    };
+        req.attempts += 1;
+        if (req.attempts < 8) {
+          requestAnimationFrame(tryFocus);
+        } else {
+          pendingFocusRef.current = null;
+          refocusingRef.current = false;
+        }
+      };
 
-    requestAnimationFrame(tryFocus);
-  }, [virtualizer]);
+      requestAnimationFrame(tryFocus);
+    },
+    [virtualizer],
+  );
 
   const commitKeyboardMove = useCallback(
     (row: MergeRow, fromIndex: number, toIndex: number, focusTarget: FocusTarget) => {
@@ -457,15 +547,13 @@ export function MergeList() {
     [announce, focusRowControl, move, playSound],
   );
 
-  // Pointer drag + edge auto-scroll loop.
+  // Pointer drag + clamped viewport index + edge auto-scroll loop.
   const computeOverIndex = useCallback((clientY: number): number => {
     const scrollEl = scrollRef.current;
     const count = rowsRef.current.length;
     if (!scrollEl || count <= 1) return 0;
     const rect = scrollEl.getBoundingClientRect();
-    const contentY = clientY - rect.top + scrollEl.scrollTop;
-    const index = Math.floor(contentY / ROW_STRIDE);
-    return Math.max(0, Math.min(count - 1, index));
+    return indexFromPointerY(clientY, rect.top, rect.bottom, scrollEl.scrollTop, ROW_STRIDE, count);
   }, []);
 
   useEffect(() => {
@@ -476,13 +564,15 @@ export function MergeList() {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      pointerYRef.current = e.clientY;
       const pending = pendingDragRef.current;
-      if (pending && e.pointerId === pending.pointerId) {
+      if (pending) {
+        if (e.pointerId !== pending.pointerId) return;
+        pointerYRef.current = e.clientY;
         if (Math.abs(e.clientY - pending.startY) < DRAG_THRESHOLD_PX) return;
         pendingDragRef.current = null;
         setKeyboardGrab(null);
         const session: DragSession = {
+          pointerId: pending.pointerId,
           row: pending.row,
           fromIndex: pending.fromIndex,
           overIndex: computeOverIndex(e.clientY),
@@ -497,7 +587,8 @@ export function MergeList() {
       }
 
       const active = dragRef.current;
-      if (!active) return;
+      if (!active || e.pointerId !== active.pointerId) return;
+      pointerYRef.current = e.clientY;
       updateGhostPosition(e.clientY, active.pointerOffsetY);
       const nextOver = computeOverIndex(e.clientY);
       if (nextOver !== active.overIndex) {
@@ -507,10 +598,14 @@ export function MergeList() {
       }
     };
 
-    const finishDrag = (commit: boolean) => {
-      pendingDragRef.current = null;
+    const finishDrag = (commit: boolean, pointerId?: number) => {
+      const pending = pendingDragRef.current;
+      if (pending && (pointerId === undefined || pending.pointerId === pointerId)) {
+        pendingDragRef.current = null;
+      }
       const active = dragRef.current;
       if (!active) return;
+      if (pointerId !== undefined && active.pointerId !== pointerId) return;
       dragRef.current = null;
       setDrag(null);
       if (commit && active.fromIndex !== active.overIndex) {
@@ -520,8 +615,8 @@ export function MergeList() {
       }
     };
 
-    const onPointerUp = () => finishDrag(true);
-    const onPointerCancel = () => finishDrag(false);
+    const onPointerUp = (e: PointerEvent) => finishDrag(true, e.pointerId);
+    const onPointerCancel = (e: PointerEvent) => finishDrag(false, e.pointerId);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape" && (dragRef.current || pendingDragRef.current)) {
         e.preventDefault();
@@ -588,6 +683,7 @@ export function MergeList() {
   const handleHandlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, row: MergeRow, index: number) => {
       if (isMerging || e.button !== 0 || rowsRef.current.length < 2) return;
+      if (dragRef.current || pendingDragRef.current) return;
       const rowEl = e.currentTarget.closest<HTMLElement>("[data-row-id]");
       const rect = rowEl?.getBoundingClientRect();
       if (!rect) return;
@@ -605,13 +701,21 @@ export function MergeList() {
     [isMerging],
   );
 
+  const handleHandleBlur = useCallback((rowId: string) => {
+    if (refocusingRef.current) return;
+    if (keyboardGrabRef.current?.id === rowId) {
+      setKeyboardGrab(null);
+    }
+  }, []);
+
   const handleHandleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLButtonElement>, row: MergeRow, index: number) => {
-      if (isMerging) return;
+      if (isMerging || e.altKey) return;
       const grabbed = keyboardGrab?.id === row.id;
 
       if (e.key === " " || e.key === "Enter") {
         e.preventDefault();
+        e.stopPropagation();
         if (grabbed) {
           setKeyboardGrab(null);
           playSound("click");
@@ -628,7 +732,8 @@ export function MergeList() {
 
       if (e.key === "Escape") {
         e.preventDefault();
-        const origin = keyboardGrab.originIndex;
+        e.stopPropagation();
+        const origin = Math.max(0, Math.min(rowsRef.current.length - 1, keyboardGrab.originIndex));
         setKeyboardGrab(null);
         if (origin !== index) {
           move(index, origin);
@@ -637,21 +742,27 @@ export function MergeList() {
         announce(copy.aria.cancelledReorder(row.fileName, origin + 1));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, index - 1, "handle");
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, index + 1, "handle");
       } else if (e.key === "PageUp") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, index - 10, "handle");
       } else if (e.key === "PageDown") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, index + 10, "handle");
       } else if (e.key === "Home") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, 0, "handle");
       } else if (e.key === "End") {
         e.preventDefault();
+        e.stopPropagation();
         commitKeyboardMove(row, index, rowsRef.current.length - 1, "handle");
       }
     },
@@ -689,25 +800,36 @@ export function MergeList() {
   const handleRemove = useCallback(
     (row: MergeRow, index: number) => {
       if (isMerging) return;
-      if (keyboardGrab?.id === row.id) setKeyboardGrab(null);
-      const nextSibling = rowsRef.current[index + 1] ?? rowsRef.current[index - 1];
+      setKeyboardGrab(null);
+      const current = rowsRef.current;
+      const nextSibling = current[index + 1] ?? current[index - 1];
       remove(row.id);
       playSound("click");
       announce(copy.aria.removedRow(row.fileName));
       if (nextSibling) {
-        focusRowControl(nextSibling.id, "handle", Math.min(index, rowsRef.current.length - 2));
+        focusRowControl(nextSibling.id, "handle", Math.min(index, current.length - 2));
+      } else {
+        onListEmptied();
       }
     },
-    [announce, focusRowControl, isMerging, keyboardGrab, playSound, remove],
+    [announce, focusRowControl, isMerging, onListEmptied, playSound, remove],
   );
 
   const handleRemoveProblems = useCallback(() => {
+    if (isMerging) return;
+    setKeyboardGrab(null);
+    const remaining = rowsRef.current.filter((row) => row.problem === null);
     const removed = removeProblems();
     if (removed > 0) {
       playSound("click");
       announce(copy.aria.removedProblems(removed));
+      if (remaining.length > 0) {
+        focusRowControl(remaining[0].id, "handle", 0);
+      } else {
+        onListEmptied();
+      }
     }
-  }, [announce, playSound, removeProblems]);
+  }, [announce, focusRowControl, isMerging, onListEmptied, playSound, removeProblems]);
 
   const handleSortByName = useCallback(() => {
     setKeyboardGrab(null);
@@ -727,7 +849,8 @@ export function MergeList() {
     setKeyboardGrab(null);
     clear();
     playSound("click");
-  }, [clear, playSound]);
+    onListEmptied();
+  }, [clear, onListEmptied, playSound]);
 
   const widePosition = rows.length >= 1000;
   const hasDeterminateProgress =
@@ -753,13 +876,19 @@ export function MergeList() {
         {/* List header & bulk actions */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <h2 className="relative font-heading text-lg font-medium">
+            <h2
+              ref={listHeadingRef}
+              tabIndex={-1}
+              className="relative rounded-sm font-heading text-lg font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            >
               {copy.listTitle}
               <Celebration trigger={celebration} />
             </h2>
             <span className="text-sm text-muted-foreground tabular-nums">
               {copy.fileCount(stats.total)}
-              {stats.inspecting > 0 && ` · ${copy.inspectingCount(stats.inspecting)}`}
+              {isExpanding
+                ? ` · ${copy.expanding.toLowerCase()}`
+                : stats.inspecting > 0 && ` · ${copy.inspectingCount(stats.inspecting)}`}
             </span>
           </div>
 
@@ -822,6 +951,7 @@ export function MergeList() {
                 <span className="font-medium">{copy.problemCount(stats.problems)}</span>
               </div>
               <Button
+                ref={removeProblemsButtonRef}
                 type="button"
                 variant="outline"
                 size="sm"
@@ -840,7 +970,7 @@ export function MergeList() {
           ref={scrollRef}
           data-testid="merge-list-scroll"
           aria-busy={isMerging}
-          className="max-h-[min(42vh,340px)] overflow-y-auto overscroll-contain rounded-xl pr-1"
+          className="max-h-[min(42vh,340px)] overflow-y-auto overscroll-contain rounded-xl"
         >
           <div
             role="list"
@@ -850,7 +980,7 @@ export function MergeList() {
               position: "relative",
             }}
           >
-            {virtualizer.getVirtualItems().map((virtualItem) => {
+            {virtualItems.map((virtualItem) => {
               const row = rows[virtualItem.index];
               if (!row) return null;
               const isDraggingSource = drag?.row.id === row.id;
@@ -862,6 +992,8 @@ export function MergeList() {
                 <div
                   key={virtualItem.key}
                   role="listitem"
+                  aria-setsize={rows.length}
+                  aria-posinset={virtualItem.index + 1}
                   data-index={virtualItem.index}
                   style={{
                     position: "absolute",
@@ -884,6 +1016,7 @@ export function MergeList() {
                     widePosition={widePosition}
                     onHandlePointerDown={handleHandlePointerDown}
                     onHandleKeyDown={handleHandleKeyDown}
+                    onHandleBlur={handleHandleBlur}
                     onRowKeyDown={handleRowKeyDown}
                     onMoveButton={handleMoveButton}
                     onRemove={handleRemove}
@@ -894,35 +1027,51 @@ export function MergeList() {
           </div>
         </div>
 
-        {/* Floating drag ghost */}
-        {drag && (
-          <div
-            ref={ghostRef}
-            aria-hidden
-            style={{
-              position: "fixed",
-              top: 0,
-              left: `${drag.left}px`,
-              width: `${drag.width}px`,
-              transform: `translate3d(0, ${Math.round(pointerYRef.current - drag.pointerOffsetY)}px, 0)`,
-            }}
-            className="pointer-events-none z-50 flex h-16 items-center gap-2.5 rounded-xl border border-primary/50 bg-card px-3 shadow-lg ring-2 ring-primary/25"
-          >
-            <GripVertical className="size-4 shrink-0 text-primary" />
-            <span className="text-xs font-medium text-primary tabular-nums">
-              {formatCount(drag.overIndex + 1)}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{drag.row.fileName}</span>
-            {drag.row.pages !== null && (
-              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                {copy.pageCount(drag.row.pages)}
+        {/* Portaled drag ghost so page filter:blur(0px) never offsets fixed coordinates */}
+        {drag &&
+          createPortal(
+            <div
+              ref={ghostRef}
+              data-testid="merge-drag-ghost"
+              aria-hidden
+              style={{
+                position: "fixed",
+                top: 0,
+                left: `${drag.left}px`,
+                width: `${drag.width}px`,
+                transform: `translate3d(0, ${Math.round(pointerYRef.current - drag.pointerOffsetY)}px, 0)`,
+              }}
+              className="pointer-events-none z-50 flex h-16 items-center gap-2.5 rounded-xl border border-primary/50 bg-card px-3 text-card-foreground shadow-lg ring-2 ring-primary/25"
+            >
+              <GripVertical className="size-4 shrink-0 text-primary" />
+              <span className="text-xs font-medium text-primary tabular-nums">
+                {formatCount(drag.overIndex + 1)}
               </span>
-            )}
-          </div>
-        )}
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{drag.row.fileName}</span>
+              {drag.row.pages !== null && (
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  {copy.pageCount(drag.row.pages)}
+                </span>
+              )}
+            </div>,
+            document.body,
+          )}
 
         {/* Footer: totals + blocking explanation + primary action OR live progress & cancel */}
-        <div className="rounded-xl border bg-card p-4 shadow-xs">
+        <div
+          ref={footerRef}
+          data-testid="merge-footer"
+          onFocus={() => {
+            focusInFooterRef.current = true;
+          }}
+          onBlur={(e) => {
+            const next = e.relatedTarget as Node | null;
+            if (next !== null && !e.currentTarget.contains(next)) {
+              focusInFooterRef.current = false;
+            }
+          }}
+          className="rounded-xl border bg-card p-4 shadow-xs"
+        >
           {isMerging ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -939,6 +1088,7 @@ export function MergeList() {
                     </span>
                   )}
                   <Button
+                    ref={cancelButtonRef}
                     type="button"
                     variant="outline"
                     size="sm"
@@ -988,13 +1138,14 @@ export function MergeList() {
                   )}
                 >
                   {stats.blockReason && stats.blockReason !== "empty"
-                    ? copy.blockHint(stats.blockReason, stats)
+                    ? copy.blockHint(stats.blockReason, stats, isExpanding)
                     : copy.readyHint}
                 </p>
               </div>
 
               <AnimateIcon animateOnHover asChild>
                 <Button
+                  ref={mergeButtonRef}
                   type="button"
                   size="lg"
                   className="shrink-0 px-5"
