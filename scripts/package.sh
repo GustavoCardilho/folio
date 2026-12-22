@@ -77,6 +77,9 @@ cp "$cli_bin" "$stage/bin/folio${exe_ext}"
 cp "$app_bin" "$stage/bin/folio-app${exe_ext}"
 if [[ "$os" == "linux" ]]; then
   chmod 755 "$stage/bin/folio" "$stage/bin/folio-app"
+else
+  printf '@echo off\r\nsetlocal\r\nset "FOLIO_BIN_NAME=folio-pdf"\r\n"%%~dp0folio.exe" %%*\r\nset "RC=%%ERRORLEVEL%%"\r\nendlocal & exit /b %%RC%%\r\n' \
+    > "$stage/bin/folio-pdf.cmd"
 fi
 
 cp "$root/python/pyproject.toml" "$stage/engine/pyproject.toml"
@@ -89,7 +92,7 @@ find "$stage/engine/src" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 cp "$root/app/src-tauri/icons/128x128.png" "$stage/share/folio.png"
 
 if [[ "$os" == "linux" ]]; then
-  cat > "$stage/share/folio.desktop" <<'EOF'
+  cat > "$stage/share/folio-pdf.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Folio
