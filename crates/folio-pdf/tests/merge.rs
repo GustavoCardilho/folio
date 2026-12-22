@@ -667,3 +667,27 @@ fn clashing_field_names_may_hold_any_character() {
         }
     }
 }
+
+#[test]
+fn references_to_references_are_followed_or_dropped() {
+    let case = Case::new();
+    let path = case.path("alias.pdf");
+    one_page(
+        &path,
+        "x",
+        "",
+        "/Alias 6 0 R /Page 8 0 R /Loop 9 0 R /Pair 10 0 R",
+        &["7 0 R", "<< /Found true >>", "3 0 R", "9 0 R", "11 0 R", "10 0 R"],
+    );
+    let (_, doc) = case.merge(&[path]);
+    let page = page(&doc, 0);
+    assert!(at(&page, "Alias/Found").as_bool().unwrap());
+    assert_eq!(at(&page, "Page").as_indirect().unwrap(), page.as_indirect().unwrap());
+    // A null entry is the same as none.
+    assert!(find(&page, "Loop").is_none());
+    assert!(find(&page, "Pair").is_none());
+    // An object whose content is a reference is not valid PDF.
+    let data = String::from_utf8_lossy(&fs::read(case.path("merged.pdf")).unwrap()).into_owned();
+    let lines: Vec<&str> = data.lines().collect();
+    assert!(!lines.windows(2).any(|pair| pair[0].ends_with(" 0 obj") && pair[1].ends_with(" 0 R")));
+}

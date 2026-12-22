@@ -15,6 +15,8 @@ use mupdf::{Buffer, Error};
 
 /// Arrays and dictionaries nested directly inside each other, beyond any real PDF.
 const MAX_NESTING: usize = 200;
+/// References that only lead to another reference, one after the other.
+const MAX_ALIASES: usize = 10;
 /// Ancestors searched for an inherited page attribute.
 const MAX_TREE_DEPTH: usize = 256;
 /// `FZ_ERROR_SYSTEM`: the disk or the memory failed, not the document.
@@ -305,6 +307,21 @@ impl<'a> Copier<'a> {
         }
         if let Some(&copy) = self.copied.get(&num) {
             return self.dst.new_indirect(copy, 0);
+        }
+        // An object cannot consist of a reference: use the one it leads to.
+        let mut target = num;
+        for hops in 0.. {
+            let object = self.src.new_indirect(target, 0)?;
+            match lenient(|| object.resolve())? {
+                Some(next) if next.is_indirect()? && hops < MAX_ALIASES => target = next.as_indirect()?,
+                Some(next) if next.is_indirect()? => return Ok(PdfObject::new_null()),
+                _ => break,
+            }
+        }
+        if target != num {
+            let copy = self.reference(target)?;
+            self.copied.extend(number(&copy)?.map(|copy| (num, copy)));
+            return Ok(copy);
         }
         let copy = self.dst.create_object()?;
         let copy_num = copy.as_indirect()?;
