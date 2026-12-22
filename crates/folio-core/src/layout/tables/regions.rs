@@ -322,6 +322,31 @@ fn crosses_box(rules: &Rules, upper: &Rect, lower: &Rect) -> bool {
     opens || closes
 }
 
+/// Whether `lines`, between two rules, go on with the columns of a box that
+/// ends or starts at one of them: often only the header has lines around it.
+fn keeps_columns(rules: &Rules, lines: &[TableLine], upper: &Rect, lower: &Rect) -> bool {
+    let dividers = |rule: &Rect, up: bool| -> Vec<f32> {
+        let ends = |v: &&Rect| {
+            let past = if up { v.y0 <= rule.y0 - 5.0 } else { v.y1 >= rule.y1 + 5.0 };
+            past && v.y0 <= rule.y1 + 2.0
+                && v.y1 >= rule.y0 - 2.0
+                && v.x0 > rule.x0 + 3.0
+                && v.x1 < rule.x1 - 3.0
+        };
+        rules.vertical.iter().filter(ends).map(|v| (v.x0 + v.x1) * 0.5).collect()
+    };
+    let same = |xs: Vec<f32>| {
+        let part = |x: f32| xs.iter().filter(|d| **d < x).count();
+        !xs.is_empty()
+            && !lines.is_empty()
+            && lines.iter().all(|l| {
+                l.segments.iter().all(|s| part(s.x0 + 1.0) == part(s.x1 - 1.0))
+                    && l.segments.windows(2).any(|w| part(w[0].x0 + 1.0) != part(w[1].x0 + 1.0))
+            })
+    };
+    same(dividers(upper, true)) || same(dividers(lower, false))
+}
+
 /// Whether what lies between two rules can be part of one table.
 fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bool {
     let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
@@ -329,7 +354,7 @@ fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bo
     let Some(size) = lines.iter().map(|l| l.size).reduce(f32::max) else {
         return lower.y0 - upper.y1 <= 12.0;
     };
-    if crosses_box(rules, upper, lower) {
+    if crosses_box(rules, upper, lower) && !keeps_columns(rules, &lines, upper, lower) {
         return false;
     }
     let mut y = upper.y1;
@@ -564,8 +589,11 @@ fn adjacent_rows<'l>(
 ) -> Vec<&'l TableLine> {
     let mut rows: Vec<&TableLine> = Vec::new();
     let mut y = edge;
+    // Distance between two rows, if known to be larger than usual.
+    let mut pitch = 0.0_f32;
     for line in lines {
-        let close = (line.y - y).abs() <= line.size * if rows.is_empty() { 2.2 } else { 1.7 };
+        let reach = line.size * if rows.is_empty() { 2.2 } else { 1.7 };
+        let close = (line.y - y).abs() <= reach.max(pitch);
         let wordy = |s: &Segment| s.words.len() >= 5 && s.width() > (x1 - x0) * 0.35;
         let is_row = line.segments.len() >= 2
             // A lone short label on top of a column whose label wraps.
@@ -581,12 +609,30 @@ fn adjacent_rows<'l>(
         }
         // The first one decides, so it has to share columns with the table.
         if rows.is_empty() && !shares_columns(line, inside) {
-            break;
+            if !matches_labels(line, inside) {
+                break;
+            }
+            pitch = (line.y - inside[0].y).abs().min(line.size * 2.5);
         }
         rows.push(line);
         y = line.y;
     }
     rows
+}
+
+/// Whether `line` has one cell for each label of a header alone between its
+/// rules, and each is nearest to its own: centered labels over numbers at the
+/// right of their columns have no edge in common.
+fn matches_labels(line: &TableLine, table: &[TableLine]) -> bool {
+    let [header] = table else { return false };
+    let (labels, cells) = (&header.segments, &line.segments);
+    let nearest = |x: f32| {
+        let distance = |i: &usize| (labels[*i].center() - x).abs();
+        (0..labels.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    };
+    labels.len() >= 3
+        && labels.len() == cells.len()
+        && cells.iter().enumerate().all(|(i, c)| nearest(c.center()) == Some(i))
 }
 
 /// Whether at least two cells of `line` line up with cells of a line in `table`.

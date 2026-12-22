@@ -959,3 +959,62 @@ fn the_hyphen_of_an_item_number_does_not_join_words() {
     let labels: Vec<&str> = found[0].iter().map(|row| row[0].as_str()).collect();
     assert_eq!(labels, ["1- Introdução", "2- Desenvolvimento", "3- Referências"]);
 }
+
+/// `text` centered at `x`, or ending there.
+fn centered(text: &str, x: f32, baseline: f32) -> TextRun {
+    run(text, x - width(text, 10.0) * 0.5, baseline, 10.0)
+}
+fn flush_right(text: &str, x: f32, baseline: f32) -> TextRun {
+    run(text, x - width(text, 10.0), baseline, 10.0)
+}
+
+#[test]
+fn a_header_with_lines_around_it_belongs_to_the_rows_below() {
+    let mut runs = vec![centered("Categoria", 150.0, 206.0)];
+    runs.extend([centered("Ciclo 2023", 280.0, 198.0), centered("Ciclo 2024", 440.0, 198.0)]);
+    for (label, x) in [("Meta", 240.0), ("Realizado", 320.0), ("Meta", 400.0), ("Realizado", 480.0)] {
+        runs.push(centered(label, x, 216.0));
+    }
+    for (r, label) in ["Rede urbana", "Coleta", "Tratamento"].iter().enumerate() {
+        let y = 236.0 + r as f32 * 18.0;
+        runs.push(run(label, 104.0, y, 10.0));
+        for x in [276.0, 356.0, 436.0, 516.0] {
+            runs.push(flush_right("420", x, y));
+        }
+    }
+    let mut rules: Vec<Rect> = [186.0, 222.0, 240.0, 258.0, 276.0].map(|y| hline(100.0, 520.0, y)).to_vec();
+    rules.push(hline(200.0, 520.0, 203.0));
+    rules.extend([100.0, 200.0, 360.0, 520.0].map(|x| vline(x, 186.0, 222.0)));
+    rules.extend([280.0, 440.0].map(|x| vline(x, 203.0, 222.0)));
+    assert_eq!(
+        tables(&page(runs, rules)),
+        [[
+            ["Categoria", "Ciclo 2023 Meta", "Ciclo 2023 Realizado", "Ciclo 2024 Meta", "Ciclo 2024 Realizado"],
+            ["Rede urbana", "420", "420", "420", "420"],
+            ["Coleta", "420", "420", "420", "420"],
+            ["Tratamento", "420", "420", "420", "420"],
+        ]]
+    );
+}
+
+#[test]
+fn rows_below_a_header_alone_between_rules_are_found() {
+    let labels = [("Tier", 140.0), ("US", 220.0), ("EU", 300.0), ("SA", 380.0)];
+    let mut runs: Vec<TextRun> = labels.iter().map(|(l, x)| centered(l, *x, 200.0)).collect();
+    let rows = [["Hot", "4,820", "4,610", "3,940"], ["Standard", "2,150", "", "1,890"], ["Glacier", "185", "", ""]];
+    for (r, row) in rows.iter().enumerate() {
+        let y = 219.0 + r as f32 * 18.0;
+        runs.push(run(row[0], 102.0, y, 10.0));
+        for (value, x) in row[1..].iter().zip([258.0, 338.0, 418.0]) {
+            if !value.is_empty() {
+                runs.push(flush_right(value, x, y));
+            }
+        }
+    }
+    let after = prose(282.0, 3);
+    runs.extend(after);
+    let rules = vec![hline(100.0, 420.0, 188.0), hline(100.0, 420.0, 206.0)];
+    let mut expected = vec![["Tier", "US", "EU", "SA"]];
+    expected.extend(rows);
+    assert_eq!(tables(&page(runs, rules)), [expected]);
+}

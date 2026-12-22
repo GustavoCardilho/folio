@@ -423,10 +423,21 @@ impl<'a> Grid<'a> {
                 let (first, last) = match (hit.first(), hit.last()) {
                     (Some(&first), Some(&last)) => (first, last),
                     _ => {
-                        // In a gutter: over the two columns around it.
+                        // In a gutter: over the two columns around it, but for
+                        // one behind a vertical rule.
                         let right = self.columns.iter().take_while(|c| c.x1 <= segment.center()).count();
                         let max = self.columns.len().saturating_sub(1);
-                        (right.saturating_sub(1).min(max), right.min(max))
+                        let (first, last) = (right.saturating_sub(1).min(max), right.min(max));
+                        let apart = |x0: f32, x1: f32| rule_between(&self.vertical, x0, x1, line.y);
+                        match (
+                            apart(self.columns[first].x1, segment.x0),
+                            apart(segment.x1, self.columns[last].x0),
+                        ) {
+                            _ if first == last => (first, last),
+                            (true, false) => (last, last),
+                            (false, true) => (first, first),
+                            _ => (first, last),
+                        }
                     }
                 };
                 Placed { segment, first, last }
@@ -466,10 +477,11 @@ impl<'a> Grid<'a> {
         let (first, last, _, _) = self.section(&all[i], y);
         let alone = !all.iter().enumerate().any(|(j, o)| j != i && o.last >= first && o.first <= last);
         let separated = |c: usize| {
-            let (a, b) = (self.columns[c].x1, self.columns[c + 1].x0);
+            // The merged cell itself may have made a column too wide.
+            let (a, b) = (self.columns[c].center(), self.columns[c + 1].center());
             self.vertical.iter().any(|r| {
                 let x = (r.x0 + r.x1) * 0.5;
-                x >= a - 1.0 && x <= b + 1.0 && r.height() >= self.lines[0].size
+                x > a && x < b && r.height() >= self.lines[0].size
             })
         };
         (alone && last > first && (first..last).all(separated)).then_some((first, last))
