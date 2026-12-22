@@ -3,14 +3,16 @@
 //!
 //! A dedicated MuPDF device collects them instead of `Page::drawings()`: pages
 //! with vector plots can hold tens of thousands of paths, and almost all of
-//! them can be discarded without storing the path or converting its color.
+//! them can be discarded without storing the path or converting its color. It
+//! also sees rules that are not paths at all: Ghostscript turns those of a
+//! `dvips` document (much of arXiv) into one-pixel images stretched to size.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use folio_core::model::Rect;
 use mupdf::{
-    ColorParams, Colorspace, Device, Error, Matrix, NativeDevice, Page, Path, PathWalker, Point,
+    ColorParams, Colorspace, Device, Error, Image, Matrix, NativeDevice, Page, Path, PathWalker, Point,
     StrokeState,
 };
 
@@ -166,6 +168,27 @@ impl NativeDevice for RuleDevice {
             self.add(outlines.straight_edges(thickness), color_space, color, alpha, cp);
         }
     }
+
+    fn fill_image_mask(
+        &mut self,
+        _image: &Image,
+        ctm: Matrix,
+        color_space: &Colorspace,
+        color: &[f32],
+        alpha: f32,
+        cp: ColorParams,
+    ) {
+        self.add(thin_image(&ctm).into_iter().collect(), color_space, color, alpha, cp);
+    }
+}
+
+/// The area of an image if it is as thin as a line. Images fill the unit square.
+fn thin_image(ctm: &Matrix) -> Option<Rect> {
+    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let b = bounds(&corners.map(|(x, y)| Point::new(x, y).transform(ctm)));
+    let straight = ctm.b.abs().max(ctm.c.abs()) <= SKEW_TOLERANCE
+        || ctm.a.abs().max(ctm.d.abs()) <= SKEW_TOLERANCE;
+    (straight && b.width().min(b.height()) <= MAX_THICKNESS).then_some(b)
 }
 
 /// The subpaths of a path in page coordinates.

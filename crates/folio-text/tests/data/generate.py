@@ -192,6 +192,21 @@ def build_rules(out_path: Path) -> None:
     doc.close()
 
 
+def build_mask_rules(out_path: Path) -> None:
+    """Rules as Ghostscript writes them for dvips: stretched 1x1 image masks."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((120, 180), "12.5 0.7", fontsize=10, fontname="helv")
+    mask = b"BI /W 1 /H 1 /BPC 1 /IM true /D [1 0] ID \x80 EI Q\n"
+    contents = b"q 0 g 200 0 0 0.6 100 600 cm " + mask + b"q 0 g 0.6 0 0 40 150 560 cm " + mask
+    # A solid block is not a line.
+    contents += b"q 0 g 50 0 0 50 400 400 cm " + mask
+    xref = page.get_contents()[0]
+    doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + contents)
+    doc.save(str(out_path), garbage=4, no_new_id=True)
+    doc.close()
+
+
 def build_font_descriptor_flags(out_path: Path) -> None:
     """Build a minimal PDF whose font names carry no style hints so only
     the PDF FontDescriptor (/Flags and /FontWeight) determines style."""
@@ -320,6 +335,7 @@ def main() -> None:
     build_styles_and_unicode(OUT_DIR / "styles_and_unicode.pdf")
     build_crop_and_rotate(OUT_DIR / "crop_and_rotate.pdf")
     build_rules(OUT_DIR / "rules.pdf")
+    build_mask_rules(OUT_DIR / "mask_rules.pdf")
     build_font_descriptor_flags(OUT_DIR / "font_descriptor_flags.pdf")
     build_encrypted_pdfs(
         OUT_DIR / "encrypted_empty_user.pdf",

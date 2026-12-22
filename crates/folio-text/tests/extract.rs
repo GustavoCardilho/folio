@@ -337,3 +337,16 @@ fn reads_ruling_lines_and_word_breaks_in_every_rotation() {
     assert!(word.breaks[0].x0 > word.bbox.x0 && word.breaks[0].x1 < word.bbox.x1);
     assert_approx(word.breaks[0].x1 - word.breaks[0].x0, 2.78, 0.3, "space width");
 }
+
+#[test]
+fn reads_ruling_lines_drawn_as_image_masks() {
+    let doc = extract(&fixture("mask_rules.pdf")).expect("extract mask_rules.pdf");
+    let rules = &doc.pages[0].rules;
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    let horizontal = rules.iter().find(|r| r.width() > r.height()).expect("horizontal rule");
+    assert_approx(horizontal.x0, 100.0, 0.1, "x0");
+    assert_approx(horizontal.x1, 300.0, 0.1, "x1");
+    assert_approx(horizontal.y1, 192.0, 0.1, "y1");
+    let vertical = rules.iter().find(|r| r.height() > r.width()).expect("vertical rule");
+    assert_approx(vertical.height(), 40.0, 0.1, "height");
+}
