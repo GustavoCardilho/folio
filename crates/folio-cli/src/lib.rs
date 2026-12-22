@@ -15,6 +15,9 @@ pub mod live;
 
 pub use library::{Library, SkipReason};
 
+/// Embedded agent skill document (`skills/folio/SKILL.md`).
+pub const SKILL_MD: &str = include_str!("../../../skills/folio/SKILL.md");
+
 use folio_core::layout::{self, LayoutOptions};
 use folio_core::markdown::{self, RenderOptions};
 use library::{AssetMarker, OwnedAssetFolder, ASSET_MARKER_FILE, RESTORE_TARGET_FILE};
