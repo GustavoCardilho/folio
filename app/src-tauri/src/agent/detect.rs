@@ -202,6 +202,11 @@ async fn detect_one(id: AgentId) -> AgentInfo {
     };
 
     let (version, mut state) = tokio::join!(probe_version(&path), probe_auth(id, &path));
+    // A program that cannot even tell its version did not run, so what it said
+    // about the login means nothing.
+    if version.is_none() {
+        state = AgentState::Unknown;
+    }
     let mut reason = None;
     if id == AgentId::Codex {
         reason = codex_rules::problem();
@@ -424,16 +429,21 @@ fn usual_install_dirs() -> Vec<PathBuf> {
 /// Extract a clean version token from `--version` output (e.g.
 /// `"2.1.355 (Claude Code)"` -> `"2.1.355"`, `"codex-cli 0.178.0"` -> `"0.178.0"`).
 pub(crate) fn parse_version(output: &str) -> Option<String> {
-    let first_line = output.lines().find(|l| !l.trim().is_empty())?.trim();
-    for token in first_line.split_whitespace() {
-        let stripped = token.trim_start_matches('v').trim_matches(|c: char| {
-            matches!(c, '(' | ')' | ',' | ';')
-        });
-        if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.') {
-            return Some(stripped.to_string());
-        }
-    }
-    Some(first_line.to_string())
+    // Only something that looks like a version: a broken launcher prints an
+    // error instead, which is not one.
+    output
+        .lines()
+        .take(5)
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_start_matches('v'))
+        .find(|word| {
+            let mut parts = word.split('.');
+            let digits = |part: Option<&str>| {
+                part.is_some_and(|p| p.starts_with(|c: char| c.is_ascii_digit()))
+            };
+            digits(parts.next()) && digits(parts.next()) && word.len() <= 32
+        })
+        .map(ToOwned::to_owned)
 }
 
 pub(crate) fn parse_claude_auth_status(exit_ok: bool, stdout: &str, stderr: &str) -> AgentState {
@@ -518,6 +528,8 @@ mod tests {
         );
         assert_eq!(parse_version("1.6.2\n"), Some("1.6.2".to_string()));
         assert_eq!(parse_version("   \n"), None);
+        assert_eq!(parse_version("v24.1.0"), Some("24.1.0".to_string()));
+        assert_eq!(parse_version("mise ERROR error parsing config file: ~/.config/mise/config.toml\n"), None);
     }
 
     #[test]
