@@ -417,6 +417,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, baseline - size * 0.8, x1, baseline + size * 0.2),
             baseline,

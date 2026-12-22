@@ -138,6 +138,7 @@ mod tests {
                 number: 1,
                 width: 0.0,
                 height: -10.0,
+                rules: Vec::new(),
                 runs: vec![
                     TextRun {
                         text: "bad".into(),
@@ -146,6 +147,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         monospace: false,
+                        breaks: Vec::new(),
                         color: 0,
                         bbox: Rect::new(f32::NAN, 0.0, 10.0, 10.0),
                         baseline: f32::INFINITY,
@@ -157,6 +159,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         monospace: false,
+                        breaks: Vec::new(),
                         color: 0,
                         bbox: Rect::new(10.0, 10.0, 30.0, 20.0),
                         baseline: 18.0,

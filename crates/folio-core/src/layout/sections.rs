@@ -910,6 +910,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, y - size * 0.8, x1, y + size * 0.2),
             baseline: y,
@@ -918,6 +919,7 @@ mod tests {
         let raw = RawDocument {
             pages: vec![Page {
                 number: 1,
+                rules: Vec::new(),
                 width: 595.0,
                 height: 842.0,
                 runs: vec![
@@ -969,6 +971,7 @@ mod tests {
             bold,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(72.0, y - size * 0.8, 450.0, y + size * 0.2),
             baseline: y,
@@ -976,6 +979,7 @@ mod tests {
         let raw = RawDocument {
             pages: vec![Page {
                 number: 1,
+                rules: Vec::new(),
                 width: 612.0,
                 height: 792.0,
                 runs: vec![

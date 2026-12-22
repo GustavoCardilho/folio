@@ -306,6 +306,7 @@ mod tests {
             bold: false,
             italic: false,
             monospace: false,
+            breaks: Vec::new(),
             color: 0,
             bbox: Rect::new(x0, y0, x1, y1),
             baseline: y1 - 2.0,
@@ -318,6 +319,7 @@ mod tests {
             number: 1,
             width: 612.0,
             height: 792.0,
+            rules: Vec::new(),
             runs: vec![
                 mk_run("Body before", 72.0, 80.0, 200.0, 92.0),
                 mk_run("Axis Label 0.5", 100.0, 150.0, 160.0, 160.0),
