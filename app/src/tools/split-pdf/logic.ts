@@ -1,5 +1,13 @@
-import type { ThumbnailBadge } from "@/tools/pdf-tool/PdfThumbnailGrid";
+import type { ThumbnailBadge, ThumbnailBadgeTone } from "@/tools/pdf-tool/PdfThumbnailGrid";
 import type { PlannedPart } from "@/tools/pdf-tool/types";
+
+const PART_TONES: readonly ThumbnailBadgeTone[] = [
+  "part-1",
+  "part-2",
+  "part-3",
+  "part-4",
+  "part-5",
+];
 
 /**
  * Parse valid 1-based page numbers out of a range expression like `"1-3, 5, 8-"`.
@@ -109,8 +117,8 @@ export function buildThumbnailHighlights(
     const part = parts[idx];
     const badge: ThumbnailBadge =
       mode === "extract"
-        ? { label: "Extrair", tone: "primary" }
-        : { label: `Parte ${idx + 1}`, tone: idx % 2 === 0 ? "primary" : "muted" };
+        ? { label: "Extrair", tone: "part-1" }
+        : { label: `Parte ${idx + 1}`, tone: PART_TONES[idx % PART_TONES.length] };
 
     for (let r = 0; r < part.ranges.length; r += 1) {
       const range = part.ranges[r];

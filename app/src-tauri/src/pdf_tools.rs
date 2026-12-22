@@ -10,15 +10,18 @@ use std::time::{Duration, Instant};
 
 use folio_cli::live::{JobOrigin, LiveWriter};
 use folio_pdf::{
-    PageRange, PdfProblem, PlannedPart, RangeError, SplitPhase, SplitPlan, SplitProgress,
-    ToolError,
+    Color, EditPhase, EditProgress, EncryptionState, Layer, NumberPosition, Numbering, PageEdit,
+    PageRange, PdfProblem, PlannedPart, RangeError, SplitPhase, SplitPlan, SplitProgress, Stamp,
+    ToolError, Turn, Watermark, WatermarkContent, WatermarkPosition,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::merger::PdfSummary;
 use crate::notes;
+use crate::pdf_view::PageSizeDto;
 
 pub const SPLIT_PROGRESS_EVENT: &str = "split-progress";
+pub const EDIT_PROGRESS_EVENT: &str = "edit-progress";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Extra structured metadata attached to range/limit/page errors so the UI can
@@ -190,6 +193,41 @@ pub fn inspect_one(path: String, password: Option<String>) -> PdfSummary {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfInfoDto {
+    pub path: String,
+    pub bytes: u64,
+    /// `"none"`, `"locked"`, or `"restricted"`.
+    pub encryption: &'static str,
+    pub pages: Option<u32>,
+    pub page_sizes: Vec<PageSizeDto>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub signed: Option<bool>,
+}
+
+/// Inspects metadata, encryption state and digital signature presence via
+/// `folio_pdf::info`. Passwords are never logged or stored.
+pub fn pdf_info(path: String, password: Option<String>) -> Result<PdfInfoDto, PdfToolError> {
+    let info = folio_pdf::info(Path::new(&path), password.as_deref())?;
+    drop(password);
+    Ok(PdfInfoDto {
+        path,
+        bytes: info.bytes,
+        encryption: match info.encryption {
+            EncryptionState::None => "none",
+            EncryptionState::Locked => "locked",
+            EncryptionState::Restricted => "restricted",
+        },
+        pages: info.pages,
+        page_sizes: info.page_sizes.into_iter().map(PageSizeDto::from).collect(),
+        title: info.title,
+        author: info.author,
+        signed: info.signed,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageRangeDto {
@@ -345,6 +383,321 @@ pub struct SecurityReportDto {
     pub bytes: u64,
     /// Whether a digital signature in the input was invalidated.
     pub signed_input: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnInput {
+    Right,
+    Half,
+    Left,
+}
+
+impl From<TurnInput> for Turn {
+    fn from(turn: TurnInput) -> Self {
+        match turn {
+            TurnInput::Right => Turn::Right,
+            TurnInput::Half => Turn::Half,
+            TurnInput::Left => Turn::Left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageEditDto {
+    pub source: u32,
+    pub turn: Option<TurnInput>,
+}
+
+impl From<PageEditDto> for PageEdit {
+    fn from(edit: PageEditDto) -> Self {
+        Self { source: edit.source, turn: edit.turn.map(Turn::from) }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerInput {
+    Over,
+    Under,
+}
+
+impl From<LayerInput> for Layer {
+    fn from(layer: LayerInput) -> Self {
+        match layer {
+            LayerInput::Over => Layer::Over,
+            LayerInput::Under => Layer::Under,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatermarkPositionInput {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    Tiled,
+}
+
+impl From<WatermarkPositionInput> for WatermarkPosition {
+    fn from(pos: WatermarkPositionInput) -> Self {
+        match pos {
+            WatermarkPositionInput::TopLeft => WatermarkPosition::TopLeft,
+            WatermarkPositionInput::TopCenter => WatermarkPosition::TopCenter,
+            WatermarkPositionInput::TopRight => WatermarkPosition::TopRight,
+            WatermarkPositionInput::MiddleLeft => WatermarkPosition::MiddleLeft,
+            WatermarkPositionInput::Center => WatermarkPosition::Center,
+            WatermarkPositionInput::MiddleRight => WatermarkPosition::MiddleRight,
+            WatermarkPositionInput::BottomLeft => WatermarkPosition::BottomLeft,
+            WatermarkPositionInput::BottomCenter => WatermarkPosition::BottomCenter,
+            WatermarkPositionInput::BottomRight => WatermarkPosition::BottomRight,
+            WatermarkPositionInput::Tiled => WatermarkPosition::Tiled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WatermarkContentInput {
+    Text { text: String },
+    Image { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatermarkInput {
+    pub content: WatermarkContentInput,
+    pub opacity: f32,
+    pub angle: f32,
+    pub size: f32,
+    pub color: String,
+    pub position: WatermarkPositionInput,
+    pub layer: LayerInput,
+    pub pages: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumberPositionInput {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl From<NumberPositionInput> for NumberPosition {
+    fn from(pos: NumberPositionInput) -> Self {
+        match pos {
+            NumberPositionInput::TopLeft => NumberPosition::TopLeft,
+            NumberPositionInput::TopCenter => NumberPosition::TopCenter,
+            NumberPositionInput::TopRight => NumberPosition::TopRight,
+            NumberPositionInput::BottomLeft => NumberPosition::BottomLeft,
+            NumberPositionInput::BottomCenter => NumberPosition::BottomCenter,
+            NumberPositionInput::BottomRight => NumberPosition::BottomRight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberingInput {
+    pub position: NumberPositionInput,
+    pub template: String,
+    pub start_number: u32,
+    pub pages: Option<String>,
+    pub size: f32,
+    pub margin: f32,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StampInput {
+    Watermark(WatermarkInput),
+    Numbering(NumberingInput),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditProgressDto {
+    pub phase: &'static str,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditReportDto {
+    pub output: String,
+    pub pages: usize,
+    pub bytes: u64,
+    pub signed_input: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotatePdfRequest {
+    pub input: String,
+    pub password: Option<String>,
+    pub pages: Option<String>,
+    pub turn: TurnInput,
+    pub output: String,
+    pub replace: bool,
+}
+
+impl fmt::Debug for RotatePdfRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RotatePdfRequest")
+            .field("input", &self.input)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("pages", &self.pages)
+            .field("turn", &self.turn)
+            .field("output", &self.output)
+            .field("replace", &self.replace)
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizePdfRequest {
+    pub input: String,
+    pub password: Option<String>,
+    pub edits: Vec<PageEditDto>,
+    pub output: String,
+    pub replace: bool,
+}
+
+impl fmt::Debug for OrganizePdfRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OrganizePdfRequest")
+            .field("input", &self.input)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("edits_len", &self.edits.len())
+            .field("output", &self.output)
+            .field("replace", &self.replace)
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatermarkPdfRequest {
+    pub input: String,
+    pub password: Option<String>,
+    pub watermark: WatermarkInput,
+    pub output: String,
+    pub replace: bool,
+}
+
+impl fmt::Debug for WatermarkPdfRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WatermarkPdfRequest")
+            .field("input", &self.input)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("watermark", &self.watermark)
+            .field("output", &self.output)
+            .field("replace", &self.replace)
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberPagesPdfRequest {
+    pub input: String,
+    pub password: Option<String>,
+    pub numbering: NumberingInput,
+    pub output: String,
+    pub replace: bool,
+}
+
+impl fmt::Debug for NumberPagesPdfRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NumberPagesPdfRequest")
+            .field("input", &self.input)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("numbering", &self.numbering)
+            .field("output", &self.output)
+            .field("replace", &self.replace)
+            .finish()
+    }
+}
+
+fn parse_optional_ranges(
+    raw: Option<&str>,
+    total_pages: u32,
+) -> Result<Option<Vec<PageRange>>, PdfToolError> {
+    match raw {
+        None => Ok(None),
+        Some(text) if text.trim().is_empty() => Ok(None),
+        Some(text) => Ok(Some(folio_pdf::parse_ranges(text, total_pages)?)),
+    }
+}
+
+fn parse_hex_color(raw: &str) -> Result<Color, PdfToolError> {
+    Color::from_hex(raw.trim()).ok_or_else(|| {
+        PdfToolError {
+            detail: Some("color must be a 6-digit hex code like #666666".into()),
+            ..PdfToolError::simple("invalid_options")
+        }
+    })
+}
+
+pub(crate) fn build_watermark(
+    input: &WatermarkInput,
+    total_pages: u32,
+) -> Result<Watermark, PdfToolError> {
+    let color = parse_hex_color(&input.color)?;
+    let pages = parse_optional_ranges(input.pages.as_deref(), total_pages)?;
+    let content = match &input.content {
+        WatermarkContentInput::Text { text } => WatermarkContent::Text(text.clone()),
+        WatermarkContentInput::Image { path } => WatermarkContent::ImagePath(PathBuf::from(path)),
+    };
+    Ok(Watermark {
+        content,
+        opacity: input.opacity,
+        angle: input.angle,
+        size: input.size,
+        color,
+        position: WatermarkPosition::from(input.position),
+        layer: Layer::from(input.layer),
+        pages,
+    })
+}
+
+pub(crate) fn build_numbering(
+    input: &NumberingInput,
+    total_pages: u32,
+) -> Result<Numbering, PdfToolError> {
+    let color = parse_hex_color(&input.color)?;
+    let pages = parse_optional_ranges(input.pages.as_deref(), total_pages)?;
+    Ok(Numbering {
+        position: NumberPosition::from(input.position),
+        template: input.template.clone(),
+        start_number: input.start_number,
+        pages,
+        size: input.size,
+        margin: input.margin,
+        color,
+    })
+}
+
+pub(crate) fn build_stamp(input: &StampInput, total_pages: u32) -> Result<Stamp, PdfToolError> {
+    match input {
+        StampInput::Watermark(wm) => Ok(Stamp::Watermark(build_watermark(wm, total_pages)?)),
+        StampInput::Numbering(num) => Ok(Stamp::Numbering(build_numbering(num, total_pages)?)),
+    }
 }
 
 fn build_split_plan(plan: &SplitModeInput, pages: u32) -> Result<SplitPlan, PdfToolError> {
@@ -596,6 +949,197 @@ impl PdfToolJob {
             }
         }
     }
+
+    fn inspect_page_count(input: &str, password: Option<&str>) -> Result<u32, PdfToolError> {
+        let summary = folio_pdf::inspect_with(Path::new(input), password);
+        match (summary.pages, summary.problem) {
+            (Some(pages), None) => Ok(pages),
+            (_, Some(PdfProblem::Missing)) => Err(PdfToolError::with_path("missing", input)),
+            (_, Some(PdfProblem::Encrypted)) => Err(PdfToolError::with_path("encrypted", input)),
+            (_, Some(PdfProblem::WrongPassword)) => {
+                Err(PdfToolError::with_path("wrong_password", input))
+            }
+            (_, Some(PdfProblem::Unreadable(detail))) => Err(PdfToolError {
+                path: Some(input.to_string()),
+                detail: Some(detail),
+                ..PdfToolError::simple("unreadable")
+            }),
+            (None, None) => Err(PdfToolError::internal("failed to determine PDF page count")),
+        }
+    }
+
+    /// Runs `folio_pdf::rotate`, emitting throttled edit progress and live `job` events.
+    pub fn run_rotate(
+        self,
+        request: RotatePdfRequest,
+        live: &LiveWriter,
+        emit: impl Fn(EditProgressDto),
+    ) -> Result<EditReportDto, PdfToolError> {
+        let total_pages = Self::inspect_page_count(&request.input, request.password.as_deref())?;
+        let ranges = parse_optional_ranges(request.pages.as_deref(), total_pages)?;
+        let live_inputs = vec![live_abs_path(&request.input)];
+        live.job_started("rotate", live_inputs.clone(), total_pages as usize);
+
+        let mut throttle = EditThrottle::default();
+        let on_progress = |progress: EditProgress| {
+            live.job_progress("rotate", Vec::new(), Vec::new(), progress.done, progress.total);
+            if throttle.lets_through(progress.phase, Instant::now()) {
+                emit(map_edit_progress(progress));
+            }
+        };
+
+        let result = folio_pdf::rotate(
+            Path::new(&request.input),
+            request.password.as_deref(),
+            ranges.as_deref(),
+            Turn::from(request.turn),
+            Path::new(&request.output),
+            request.replace,
+            on_progress,
+            &self.cancel,
+        );
+        finish_edit_job("rotate", live, live_inputs, total_pages as usize, result)
+    }
+
+    /// Runs `folio_pdf::organize`, emitting throttled edit progress and live `job` events.
+    pub fn run_organize(
+        self,
+        request: OrganizePdfRequest,
+        live: &LiveWriter,
+        emit: impl Fn(EditProgressDto),
+    ) -> Result<EditReportDto, PdfToolError> {
+        let edits: Vec<PageEdit> = request.edits.iter().copied().map(PageEdit::from).collect();
+        let total = edits.len().max(1);
+        let live_inputs = vec![live_abs_path(&request.input)];
+        live.job_started("organize", live_inputs.clone(), total);
+
+        let mut throttle = EditThrottle::default();
+        let on_progress = |progress: EditProgress| {
+            live.job_progress("organize", Vec::new(), Vec::new(), progress.done, progress.total);
+            if throttle.lets_through(progress.phase, Instant::now()) {
+                emit(map_edit_progress(progress));
+            }
+        };
+
+        let result = folio_pdf::organize(
+            Path::new(&request.input),
+            request.password.as_deref(),
+            &edits,
+            Path::new(&request.output),
+            request.replace,
+            on_progress,
+            &self.cancel,
+        );
+        finish_edit_job("organize", live, live_inputs, total, result)
+    }
+
+    /// Runs `folio_pdf::watermark`, emitting throttled edit progress and live `job` events.
+    pub fn run_watermark(
+        self,
+        request: WatermarkPdfRequest,
+        live: &LiveWriter,
+        emit: impl Fn(EditProgressDto),
+    ) -> Result<EditReportDto, PdfToolError> {
+        let total_pages = Self::inspect_page_count(&request.input, request.password.as_deref())?;
+        let options = build_watermark(&request.watermark, total_pages)?;
+        let live_inputs = vec![live_abs_path(&request.input)];
+        live.job_started("watermark", live_inputs.clone(), total_pages as usize);
+
+        let mut throttle = EditThrottle::default();
+        let on_progress = |progress: EditProgress| {
+            live.job_progress("watermark", Vec::new(), Vec::new(), progress.done, progress.total);
+            if throttle.lets_through(progress.phase, Instant::now()) {
+                emit(map_edit_progress(progress));
+            }
+        };
+
+        let result = folio_pdf::watermark(
+            Path::new(&request.input),
+            request.password.as_deref(),
+            &options,
+            Path::new(&request.output),
+            request.replace,
+            on_progress,
+            &self.cancel,
+        );
+        finish_edit_job("watermark", live, live_inputs, total_pages as usize, result)
+    }
+
+    /// Runs `folio_pdf::number_pages`, emitting throttled edit progress and live `job` events.
+    pub fn run_number_pages(
+        self,
+        request: NumberPagesPdfRequest,
+        live: &LiveWriter,
+        emit: impl Fn(EditProgressDto),
+    ) -> Result<EditReportDto, PdfToolError> {
+        let total_pages = Self::inspect_page_count(&request.input, request.password.as_deref())?;
+        let options = build_numbering(&request.numbering, total_pages)?;
+        let live_inputs = vec![live_abs_path(&request.input)];
+        live.job_started("number", live_inputs.clone(), total_pages as usize);
+
+        let mut throttle = EditThrottle::default();
+        let on_progress = |progress: EditProgress| {
+            live.job_progress("number", Vec::new(), Vec::new(), progress.done, progress.total);
+            if throttle.lets_through(progress.phase, Instant::now()) {
+                emit(map_edit_progress(progress));
+            }
+        };
+
+        let result = folio_pdf::number_pages(
+            Path::new(&request.input),
+            request.password.as_deref(),
+            &options,
+            Path::new(&request.output),
+            request.replace,
+            on_progress,
+            &self.cancel,
+        );
+        finish_edit_job("number", live, live_inputs, total_pages as usize, result)
+    }
+}
+
+fn map_edit_progress(progress: EditProgress) -> EditProgressDto {
+    EditProgressDto {
+        phase: match progress.phase {
+            EditPhase::Processing => "processing",
+            EditPhase::Saving => "saving",
+        },
+        done: progress.done,
+        total: progress.total,
+    }
+}
+
+fn finish_edit_job(
+    tool: &str,
+    live: &LiveWriter,
+    live_inputs: Vec<String>,
+    total: usize,
+    result: Result<folio_pdf::EditReport, ToolError>,
+) -> Result<EditReportDto, PdfToolError> {
+    match result {
+        Ok(report) => {
+            let out = display(&report.output);
+            live.job_done(
+                tool,
+                live_inputs,
+                vec![live_abs_path(&out)],
+                report.pages,
+                report.pages,
+                None,
+            );
+            Ok(EditReportDto {
+                output: out,
+                pages: report.pages,
+                bytes: report.bytes,
+                signed_input: report.signed_input,
+            })
+        }
+        Err(err) => {
+            let mapped = PdfToolError::from(err);
+            live.job_failed(tool, live_inputs, Vec::new(), 0, total, mapped.code);
+            Err(mapped)
+        }
+    }
 }
 
 impl Drop for PdfToolJob {
@@ -616,6 +1160,23 @@ struct SplitThrottle {
 
 impl SplitThrottle {
     fn lets_through(&mut self, phase: SplitPhase, now: Instant) -> bool {
+        let passes = self.last.is_none_or(|(last_phase, at)| {
+            last_phase != phase || now.duration_since(at) >= PROGRESS_INTERVAL
+        });
+        if passes {
+            self.last = Some((phase, now));
+        }
+        passes
+    }
+}
+
+#[derive(Default)]
+struct EditThrottle {
+    last: Option<(EditPhase, Instant)>,
+}
+
+impl EditThrottle {
+    fn lets_through(&mut self, phase: EditPhase, now: Instant) -> bool {
         let passes = self.last.is_none_or(|(last_phase, at)| {
             last_phase != phase || now.duration_since(at) >= PROGRESS_INTERVAL
         });
@@ -831,5 +1392,126 @@ mod tests {
         );
         let err_json = serde_json::to_value(restricted).unwrap();
         assert_eq!(err_json["code"], json!("restricted"));
+    }
+
+    #[test]
+    fn rotate_organize_watermark_number_and_info_emit_live_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_dir = dir.path().join("live");
+        let mut live_file = LiveFile::create_in(&live_dir).unwrap();
+        let writer = || LiveWriter::in_dir(live_dir.clone()).with_origin(JobOrigin::App);
+        let tools = PdfTools::default();
+
+        let info = pdf_info(fixture(), None).unwrap();
+        assert_eq!(info.encryption, "none");
+        assert!(info.pages.unwrap() >= 1);
+        assert_eq!(info.signed, Some(false));
+
+        let rotated = display(&dir.path().join("rotated.pdf"));
+        let rot_report = tools
+            .start()
+            .unwrap()
+            .run_rotate(
+                RotatePdfRequest {
+                    input: fixture(),
+                    password: None,
+                    pages: Some("1".into()),
+                    turn: TurnInput::Right,
+                    output: rotated.clone(),
+                    replace: false,
+                },
+                &writer(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(rot_report.pages, info.pages.unwrap() as usize);
+
+        let organized = display(&dir.path().join("organized.pdf"));
+        let org_report = tools
+            .start()
+            .unwrap()
+            .run_organize(
+                OrganizePdfRequest {
+                    input: rotated.clone(),
+                    password: None,
+                    edits: vec![
+                        PageEditDto { source: 1, turn: Some(TurnInput::Left) },
+                        PageEditDto { source: 1, turn: None },
+                    ],
+                    output: organized.clone(),
+                    replace: false,
+                },
+                &writer(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(org_report.pages, 2);
+
+        let watermarked = display(&dir.path().join("watermarked.pdf"));
+        let wm_report = tools
+            .start()
+            .unwrap()
+            .run_watermark(
+                WatermarkPdfRequest {
+                    input: organized.clone(),
+                    password: None,
+                    watermark: WatermarkInput {
+                        content: WatermarkContentInput::Text { text: "RASCUNHO".into() },
+                        opacity: 0.25,
+                        angle: 45.0,
+                        size: 48.0,
+                        color: "#666666".into(),
+                        position: WatermarkPositionInput::Center,
+                        layer: LayerInput::Over,
+                        pages: None,
+                    },
+                    output: watermarked.clone(),
+                    replace: false,
+                },
+                &writer(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(wm_report.pages, 2);
+
+        let numbered = display(&dir.path().join("numbered.pdf"));
+        let num_report = tools
+            .start()
+            .unwrap()
+            .run_number_pages(
+                NumberPagesPdfRequest {
+                    input: watermarked,
+                    password: None,
+                    numbering: NumberingInput {
+                        position: NumberPositionInput::BottomCenter,
+                        template: "{n} de {total}".into(),
+                        start_number: 1,
+                        pages: Some("2-".into()),
+                        size: 10.0,
+                        margin: 24.0,
+                        color: "#333333".into(),
+                    },
+                    output: numbered,
+                    replace: false,
+                },
+                &writer(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(num_report.pages, 2);
+
+        let done_tools: Vec<String> = live_file
+            .poll_events()
+            .iter()
+            .filter_map(|ev| match &ev.payload {
+                LivePayload::Job { origin, tool, phase, .. }
+                    if *origin == JobOrigin::App && *phase == JobPhase::Done =>
+                {
+                    Some(tool.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done_tools, vec!["rotate", "organize", "watermark", "number"]);
     }
 }

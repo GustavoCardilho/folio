@@ -159,3 +159,120 @@ export interface SinglePdfSummary {
   bytes: number;
   problem: SinglePdfProblem | null;
 }
+
+export type EncryptionState = "none" | "locked" | "restricted";
+
+export interface PdfInfo {
+  path: string;
+  bytes: number;
+  encryption: EncryptionState;
+  pages: number | null;
+  pageSizes: PageSize[];
+  title: string | null;
+  author: string | null;
+  signed: boolean | null;
+}
+
+export type Turn = "right" | "half" | "left";
+
+export interface PageEdit {
+  source: number;
+  turn: Turn | null;
+}
+
+export type StampLayer = "over" | "under";
+
+export type WatermarkPosition =
+  | "topLeft"
+  | "topCenter"
+  | "topRight"
+  | "middleLeft"
+  | "center"
+  | "middleRight"
+  | "bottomLeft"
+  | "bottomCenter"
+  | "bottomRight"
+  | "tiled";
+
+export type WatermarkContentInput =
+  | { kind: "text"; text: string }
+  | { kind: "image"; path: string };
+
+export interface WatermarkInput {
+  content: WatermarkContentInput;
+  opacity: number;
+  angle: number;
+  size: number;
+  color: string;
+  position: WatermarkPosition;
+  layer: StampLayer;
+  pages: string | null;
+}
+
+export type NumberPosition =
+  | "topLeft"
+  | "topCenter"
+  | "topRight"
+  | "bottomLeft"
+  | "bottomCenter"
+  | "bottomRight";
+
+export interface NumberingInput {
+  position: NumberPosition;
+  template: string;
+  startNumber: number;
+  pages: string | null;
+  size: number;
+  margin: number;
+  color: string;
+}
+
+export type StampInput =
+  | ({ kind: "watermark" } & WatermarkInput)
+  | ({ kind: "numbering" } & NumberingInput);
+
+export interface EditProgress {
+  phase: "processing" | "saving";
+  done: number;
+  total: number;
+}
+
+export interface EditReport {
+  output: string;
+  pages: number;
+  bytes: number;
+  signedInput: boolean;
+}
+
+export interface RotatePdfRequest {
+  input: string;
+  password: string | null;
+  pages: string | null;
+  turn: Turn;
+  output: string;
+  replace: boolean;
+}
+
+export interface OrganizePdfRequest {
+  input: string;
+  password: string | null;
+  edits: PageEdit[];
+  output: string;
+  replace: boolean;
+}
+
+export interface WatermarkPdfRequest {
+  input: string;
+  password: string | null;
+  watermark: WatermarkInput;
+  output: string;
+  replace: boolean;
+}
+
+export interface NumberPagesPdfRequest {
+  input: string;
+  password: string | null;
+  numbering: NumberingInput;
+  output: string;
+  replace: boolean;
+}

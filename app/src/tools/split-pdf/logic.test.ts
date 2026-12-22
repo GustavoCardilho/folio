@@ -40,7 +40,10 @@ describe("split-pdf thumbnail range helpers", () => {
     );
     expect(Array.from(selected)).toEqual([1, 2, 4]);
     expect(badges.get(1)?.label).toBe("Parte 1");
+    expect(badges.get(1)?.tone).toBe("part-1");
     expect(badges.get(4)?.label).toBe("Parte 2");
+    expect(badges.get(4)?.tone).toBe("part-2");
+    expect(badges.get(4)?.tone).not.toBe("muted");
 
     const extract = buildThumbnailHighlights(
       [{ name: "doc - páginas 1-2.pdf", ranges: [{ start: 1, end: 2 }], pageCount: 2 }],
