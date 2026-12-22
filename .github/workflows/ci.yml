@@ -64,8 +64,15 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      # The conversion tests extract figures with the Python image engine.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Prepare the image engine
+        run: uv sync --project python --frozen --no-dev
+
       - name: Run Rust workspace tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Run Clippy
         run: cargo clippy --workspace --locked -- -D warnings
