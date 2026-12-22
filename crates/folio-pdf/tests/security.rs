@@ -443,3 +443,60 @@ fn empty_streams_outside_pages_stay_whole_when_protected() {
     }
     assert!(streams >= 1);
 }
+
+#[test]
+fn rebuilt_files_keep_owner_restrictions() {
+    use folio_pdf::{organize, rotate, split, PageEdit, SplitPlan, Turn};
+    let case = Case::new();
+    let never = AtomicBool::new(false);
+    let plain = case.path("plain.pdf");
+    write_sample_pdf(&plain, "Restrito");
+    let restricted = case.path("restrito.pdf");
+    let allowed = mupdf::pdf::Permission::COPY | mupdf::pdf::Permission::ACCESSIBILITY;
+    let mut opts = PdfWriteOptions::default();
+    opts.set_encryption(Encryption::Aes256)
+        .set_owner_password("dono-secreto")
+        .set_user_password("")
+        .set_permissions(allowed);
+    let words = |path: &Path| {
+        let doc = PdfDocument::open(path.to_str().unwrap()).unwrap();
+        assert!(!doc.needs_password().unwrap(), "{path:?}");
+        assert!(page_text(&doc, 0).contains("Restrito"));
+        let encrypt = doc.trailer().unwrap().get_dict("Encrypt").unwrap().expect("still restricted");
+        encrypt.get_dict("P").unwrap().unwrap().as_int().unwrap()
+    };
+    PdfDocument::open(plain.to_str().unwrap())
+        .unwrap()
+        .save_with_options(restricted.to_str().unwrap(), opts)
+        .unwrap();
+    let before = words(&restricted);
+
+    for (name, password) in [("sem", None), ("com", Some("dono-secreto"))] {
+        let out = case.path(&format!("{name}.pdf"));
+        let edits = [PageEdit { source: 1, turn: Some(Turn::Right) }];
+        organize(&restricted, password, &edits, &out, false, |_| {}, &never).unwrap();
+        assert_eq!(words(&out), before, "{name}");
+
+        let folder = case.path(name);
+        fs::create_dir(&folder).unwrap();
+        let report = split(&restricted, password, &SplitPlan::EachPage, &folder, false, |_| {}, &never).unwrap();
+        for part in &report.parts {
+            assert_eq!(words(&part.output), before, "{name}");
+        }
+        let turned = case.path(&format!("{name}-girado.pdf"));
+        rotate(&restricted, password, None, Turn::Right, &turned, false, |_| {}, &never).unwrap();
+        assert_eq!(words(&turned), before, "{name}");
+
+        // Whoever knows the owner password keeps it; nobody else gets one.
+        let opened = unlock(&out, Some("dono-secreto"), &case.path(&format!("{name}-livre.pdf")), false, &never);
+        assert_eq!(opened.is_ok(), password.is_some(), "{name}");
+        for file in [&out, &report.parts[0].output, &turned] {
+            if let Ok(check) = Command::new("qpdf").arg("--check").arg(file).output() {
+                let said = String::from_utf8_lossy(&check.stdout);
+                assert!(said.contains("AESv3") && said.contains("print high resolution: not allowed"), "{said}");
+                assert!(!String::from_utf8_lossy(&check.stderr).contains("endstream"));
+            }
+        }
+    }
+    assert_no_tmp_files(case.dir.path());
+}

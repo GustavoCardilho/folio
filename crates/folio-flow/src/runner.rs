@@ -26,7 +26,7 @@ use crate::records::{
     StepRecord, StepStatus, MAX_TEXT_PREVIEW_BYTES,
 };
 use crate::template::{
-    render_template, sanitize_filename, sanitize_relative_subfolder, TemplateContext,
+    render_ai_template, render_template, sanitize_filename, sanitize_relative_subfolder, TemplateContext,
 };
 
 /// Prefix used for per-run temporary directories so leftovers can be cleaned at startup.
@@ -1553,7 +1553,8 @@ fn resolve_node_params(
         if raw.is_empty() {
             continue;
         }
-        let rendered = render_template(&raw, &tctx)
+        let render = if spec.is_ai { render_ai_template } else { render_template };
+        let rendered = render(&raw, &tctx)
             .map_err(|e| format!("template error in '{}': {e}", param.name))?;
 
         let safe_val = match param.kind {

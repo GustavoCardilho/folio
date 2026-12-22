@@ -615,3 +615,64 @@ fn a_damaged_history_does_not_hide_the_flows() {
     let listed: Vec<String> = bench.engine.list().unwrap().into_iter().map(|f| f.flow.id).collect();
     assert_eq!(listed, [broken, fine]);
 }
+
+#[test]
+fn a_condition_on_a_locked_pdf_fails_instead_of_choosing() {
+    let bench = Bench::new("");
+    let plain = bench.fixture("pt-one-column.pdf", "plain.pdf");
+    let locked = bench.dir.join("locked.pdf");
+    folio_pdf::protect(Path::new(&plain), None, "segredo", &locked, false, &AtomicBool::new(false)).unwrap();
+    let locked = locked.to_string_lossy().into_owned();
+    for (field, op) in [("pages", "gt"), ("size", "gt"), ("text", "contains")] {
+        for policy in ["stop", "branch"] {
+            let steps = [
+                ("t", "trigger.manual", json!({})),
+                ("if", "logic.if", json!({ "field": field, "op": op, "value": "1", "ON_ERROR": policy })),
+                ("no", "output.notify", json!({ "message": "não" })),
+                ("oops", "output.notify", json!({ "message": "erro" })),
+            ];
+            let flow = match policy {
+                "branch" => bench.flow(&steps, "t>if if.no>no if.error>oops"),
+                _ => bench.flow(&steps[..3], "t>if if.no>no"),
+            };
+            let run = bench.engine.run(&flow, vec![locked.clone()]).unwrap();
+            let record = bench.end(&flow, &run).record;
+            assert_ne!(record.steps["no"].status, StepStatus::Done, "{field} {policy}");
+            if policy == "branch" {
+                assert_eq!(record.steps["oops"].status, StepStatus::Done, "{field}");
+            } else {
+                assert_eq!(record.status, RunStatus::Failed, "{field}");
+                assert!(record.error.as_deref().unwrap().starts_with("encrypted: "), "{:?}", record.error);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flow_with_a_damaged_history_keeps_its_runs_and_still_turns_itself_off() {
+    let bench = Bench::new("");
+    let flow = bench.flow(
+        &[("t", "trigger.manual", json!({})), ("cut", "pdf.extract_pages", json!({ "ranges": "99" }))],
+        "t>cut",
+    );
+    bench.engine.set_enabled(&flow, true).unwrap();
+    let runs = bench.dir.join("cfg/flow-runs");
+    fs::create_dir_all(&runs).unwrap();
+    // Not even text.
+    fs::write(runs.join(format!("{flow}.json")), b"\xff\xfe{").unwrap();
+    let pdf = bench.fixture("pt-one-column.pdf", "a.pdf");
+    for _ in 0..3 {
+        let run = bench.engine.run(&flow, vec![pdf.clone()]).unwrap();
+        assert_eq!(bench.end(&flow, &run).record.status, RunStatus::Failed);
+        bench.idle();
+    }
+    assert_eq!(bench.store().runs(&flow).unwrap().len(), 3);
+    assert_eq!(bench.engine.get(&flow).unwrap().disabled_reason, Some(DisabledReason::Failures));
+    let aside: Vec<Vec<u8>> = fs::read_dir(&runs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("damaged"))
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    assert_eq!(aside, [b"\xff\xfe{"]);
+}

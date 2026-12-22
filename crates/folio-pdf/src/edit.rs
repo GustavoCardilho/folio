@@ -13,7 +13,7 @@ use crate::error::ToolError;
 use crate::forms;
 use crate::io;
 use crate::ranges::{validate_ranges, PageRange};
-use crate::security;
+use crate::security::{self, Protection};
 use crate::source;
 use crate::split;
 
@@ -140,7 +140,7 @@ fn run_rotate(
 
     let source = source::open(input, password).map_err(|problem| ToolError::from_problem(input, problem))?;
     let selected = resolve_page_set(pages, source.pages)?;
-    let reencrypt_password = source.locked.then_some(password).flatten();
+    let protection = Protection::of_edited(&source, password);
     let signed_input = forms::has_digital_signature(&source.doc, source.pages)
         .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
@@ -163,7 +163,7 @@ fn run_rotate(
     let bytes = save_and_commit(
         &source.doc,
         source.pages,
-        reencrypt_password,
+        &protection,
         &target,
         output,
         replace,
@@ -207,7 +207,7 @@ fn run_organize(
         page_indices.push(idx);
     }
 
-    let reencrypt_password = source.locked.then_some(password).flatten();
+    let protection = Protection::of_rebuilt(&source, password)?;
     let source_signed = forms::has_digital_signature(&source.doc, source.pages)
         .map_err(|err| ToolError::Unreadable { path: input.to_path_buf(), detail: err.to_string() })?;
 
@@ -248,7 +248,7 @@ fn run_organize(
     let bytes = save_and_commit(
         &dst,
         expected_pages,
-        reencrypt_password,
+        &protection,
         &target,
         output,
         replace,
@@ -284,13 +284,12 @@ pub(crate) fn prepare_output(
     Ok(target)
 }
 
-/// Saves `doc` to a temporary file next to `target` (preserving AES-256
-/// protection when `reencrypt_password` is `Some`), syncs, and persists it.
+/// Saves `doc` to a temporary file next to `target` with `protection`, syncs, and persists it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_and_commit(
     doc: &PdfDocument,
     expected_pages: u32,
-    reencrypt_password: Option<&str>,
+    protection: &Protection<'_>,
     target: &Path,
     output: &Path,
     replace: bool,
@@ -302,7 +301,7 @@ pub(crate) fn save_and_commit(
     stop_if(cancel)?;
 
     let temporary = io::temporary_file(target, output, tag).map_err(ToolError::from_io)?;
-    security::save_preserving_protection(doc, &temporary, output, expected_pages, reencrypt_password)?;
+    security::save_protected(doc, &temporary, output, expected_pages, protection)?;
     let bytes = io::settle(&temporary, target).map_err(|err| ToolError::write_failed(output, err))?;
     stop_if(cancel)?;
     io::persist_checked(temporary, target, output, replace).map_err(ToolError::from_io)?;

@@ -162,6 +162,13 @@ describe("live refresh and unsaved-work protection", () => {
     expect(resolveLiveAction(showEv, true)).toBe("offer");
   });
 
+  test("never starts a conversion by itself", () => {
+    const show = (files: string[]) =>
+      ({ v: 1, run: "r", at: 1, type: "show", tool: "pdf-to-markdown", files }) as const;
+    expect(resolveLiveAction(show(["/docs/a.pdf"]), false)).toBe("offer");
+    expect(resolveLiveAction(show([]), false)).toBe("execute");
+  });
+
   test("identifies PDF and Markdown document paths across POSIX and Windows", () => {
     expect(liveDocumentKind("/docs/a.PDF")).toBe("pdf");
     expect(liveDocumentKind("C:\\Users\\a\\nota.md")).toBe("note");

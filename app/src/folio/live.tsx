@@ -26,6 +26,7 @@ import {
   resolveLiveAction,
   settleChatJobs,
   shouldRefreshFromLiveEvent,
+  startsWork,
   type LiveEvent,
   type LiveJobState,
   type LiveOpenEvent,
@@ -145,6 +146,13 @@ export function LiveEventsProvider({ children }: { children: ReactNode }) {
         const mode = resolveLiveAction(event, hasUnsavedWork());
         if (mode === "execute") {
           executeShow(event);
+        } else if (startsWork(event) && !hasUnsavedWork()) {
+          const { files } = event;
+          say({
+            tone: "info",
+            text: `Quer converter ${files.length === 1 ? basenameOfPath(files[0]) : `${files.length} arquivos`} em nota?`,
+            actions: [{ label: "Converter", onSelect: () => executeShow(event) }],
+          });
         } else {
           say({
             tone: "info",

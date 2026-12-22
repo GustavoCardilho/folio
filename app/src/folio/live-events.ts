@@ -182,13 +182,19 @@ export function shouldRefreshFromLiveEvent(event: LiveEvent): LiveRefreshPlan {
 /**
  * Whether a live event may act now. `open` only fills the side panel, so the
  * page keeps its work; `show` can replace the page, so it is offered instead
- * while the page holds work that would be lost.
+ * while the page holds work that would be lost. So is the converter with files:
+ * it starts on its own, which only the user may decide.
  */
 export function resolveLiveAction(
   event: LiveOpenEvent | LiveShowEvent,
   hasUnsavedWork: boolean,
 ): "execute" | "offer" {
-  return event.type === "show" && hasUnsavedWork ? "offer" : "execute";
+  return event.type === "show" && (hasUnsavedWork || startsWork(event)) ? "offer" : "execute";
+}
+
+/** Whether showing this would start a job, and not only fill a form. */
+export function startsWork(event: LiveShowEvent): boolean {
+  return event.tool === "pdf-to-markdown" && event.files.length > 0;
 }
 
 export const INTERRUPTED_MESSAGE = "A tarefa parou antes de terminar.";

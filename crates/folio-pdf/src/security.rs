@@ -5,12 +5,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions};
+use mupdf::pdf::{Encryption, PdfDocument, PdfWriteOptions, Permission};
 
 use crate::error::ToolError;
 use crate::forms;
 use crate::io;
-use crate::source::{self, PdfProblem};
+use crate::source::{self, PdfProblem, Source};
 
 /// Minimum number of Unicode characters accepted for a new password.
 pub const MIN_PASSWORD_CHARS: usize = 4;
@@ -241,25 +241,96 @@ pub(crate) fn aes256_options(password: &str) -> Result<PdfWriteOptions, ToolErro
     Ok(options)
 }
 
-/// Saves `doc` to `temporary`, re-encrypting with AES-256 and verifying the
-/// written file whenever `reencrypt_password` is `Some`.
-pub(crate) fn save_preserving_protection(
+/// How a result is protected, so that no tool but [`unlock`] takes it away.
+pub(crate) enum Protection<'a> {
+    /// As the document being saved is.
+    AsIs,
+    /// The password that opened the source also opens the result.
+    Password(&'a str),
+    /// Opens without a password, with the restrictions of the source.
+    Restrictions { permissions: u32, owner: String },
+}
+
+impl<'a> Protection<'a> {
+    /// For a source that is changed and saved: it keeps its own restrictions.
+    pub fn of_edited(source: &Source, password: Option<&'a str>) -> Self {
+        match password {
+            Some(password) if source.locked => Self::Password(password),
+            _ => Self::AsIs,
+        }
+    }
+
+    /// For pages copied from `source` into a new document.
+    pub fn of_rebuilt(source: &Source, password: Option<&'a str>) -> Result<Self, ToolError> {
+        if source.locked || !source.encrypted {
+            return Ok(Self::of_edited(source, password));
+        }
+        let permissions = restrictions(&source.doc)
+            .ok_or_else(|| ToolError::Internal("the restrictions of the PDF could not be read".into()))?;
+        // The owner password is only known when it was used to open the source.
+        let owner = match password {
+            Some(password) if !is_ignorable_only(password) => password.to_string(),
+            _ => random_password(),
+        };
+        Ok(Self::Restrictions { permissions, owner })
+    }
+}
+
+/// What `doc` allows without its owner password. Read from the file: MuPDF
+/// says that everything is allowed once the owner password was given.
+fn restrictions(doc: &PdfDocument) -> Option<u32> {
+    let encrypt = doc.trailer().ok()?.get_dict("Encrypt").ok()??;
+    let bits = encrypt.get_dict("P").ok()??.as_int().ok()?;
+    Some(Permission::from_bits_truncate(bits as u32).bits())
+}
+
+/// 256 bits that nobody is told, from the seed the system gives to hash maps.
+fn random_password() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    (0..4u8).map(|part| format!("{:016x}", RandomState::new().hash_one(part))).collect()
+}
+
+/// Saves `doc` to `temporary` with `protection`, verifying what was encrypted.
+pub(crate) fn save_protected(
     doc: &PdfDocument,
     temporary: &Path,
     output: &Path,
     expected_pages: u32,
-    reencrypt_password: Option<&str>,
+    protection: &Protection<'_>,
 ) -> Result<(), ToolError> {
-    match reencrypt_password {
-        Some(pw) => {
-            pad_empty_streams(doc);
-            let options = aes256_options(pw)?;
-            io::save_with_options(doc, temporary, options)
-                .map_err(|err| ToolError::write_failed(output, err))?;
-            verify_protected(temporary, pw, expected_pages)
+    let write_failed = |err: mupdf::Error| ToolError::write_failed(output, err);
+    match protection {
+        Protection::AsIs => {
+            if restrictions(doc).is_some() {
+                pad_empty_streams(doc);
+            }
+            io::save(doc, temporary).map_err(write_failed)
         }
-        None => io::save(doc, temporary).map_err(|err| ToolError::write_failed(output, err)),
+        Protection::Password(password) => {
+            pad_empty_streams(doc);
+            io::save_with_options(doc, temporary, aes256_options(password)?).map_err(write_failed)?;
+            verify_protected(temporary, password, expected_pages)
+        }
+        Protection::Restrictions { permissions, owner } => {
+            pad_empty_streams(doc);
+            let mut options = aes256_options(owner)?;
+            options.set_user_password("").set_permissions(Permission::from_bits_truncate(*permissions));
+            io::save_with_options(doc, temporary, options).map_err(write_failed)?;
+            verify_restricted(temporary, *permissions, expected_pages)
+        }
     }
+}
+
+fn verify_restricted(path: &Path, permissions: u32, expected_pages: u32) -> Result<(), ToolError> {
+    let wrong = |what: &str| ToolError::Internal(format!("restricted PDF {what}"));
+    let source = source::open(path, None).map_err(|_| wrong("could not be reopened"))?;
+    if !source.restricted || restrictions(&source.doc) != Some(permissions) {
+        return Err(wrong("lost its restrictions"));
+    }
+    if source.pages != expected_pages {
+        return Err(wrong("page count mismatch"));
+    }
+    Ok(())
 }
 
 /// Workaround for an upstream MuPDF AES-256 bug: `pdf_encrypted_len` returns 32
