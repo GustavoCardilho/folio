@@ -7,7 +7,7 @@ import {
   type FlowDetails,
   type FlowEvent,
 } from "@/flows/api";
-import { AGENT_WORDS, splitRules, type Rule, type RuleEntry } from "./rules";
+import { agentAsSubject, splitRules, type Rule, type RuleEntry } from "./rules";
 import { followTest, refusalInWords, startTest, type TestRunState } from "./runs";
 
 /** Events kept for a test whose first ones come before its id does. */
@@ -90,7 +90,7 @@ export function useRules(): RulesValue {
   }, [reload]);
 
   const test = useCallback(async (rule: Rule, file: string | null) => {
-    const agent = rule.agent === "default" ? "O agente" : AGENT_WORDS[rule.agent];
+    const agent = agentAsSubject(rule.agent);
     agentNames.current[rule.id] = agent;
     const started = startTest(await flowTest(rule.id, file ? [file] : []), file);
     const caughtUp = recent.current.reduce((state, event) => followTest(state, event, agent), started);

@@ -108,7 +108,7 @@ export function TriggersTab({ rules }: { rules: RulesValue }) {
                     key={entry.rule.id}
                     entry={entry}
                     rules={rules}
-                    onEdit={() => start(entry.rule, entry.details.flow)}
+                    onEdit={editing ? null : () => start(entry.rule, entry.details.flow)}
                   />
                 ),
               )}

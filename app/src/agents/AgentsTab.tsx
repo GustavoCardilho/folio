@@ -153,7 +153,7 @@ const PROMISES = [
 export function AgentsTab() {
   const { agents, loadingAgents, refreshAgents, activeChat, selectAgent } = useChat();
   const { preferences, setPreference } = usePreferences();
-  const { say, playSound } = useFolio();
+  const { playSound } = useFolio();
   const chosen = defaultAgent(agents, preferences.preferredAgent);
 
   const makeDefault = (agent: AgentInfo) => {
@@ -198,7 +198,7 @@ export function AgentsTab() {
             disabled={loadingAgents}
             onClick={() => {
               playSound("click");
-              void refreshAgents().then(() => say({ tone: "info", text: "Olhei de novo. O estado de cada agente está atualizado." }));
+              void refreshAgents();
             }}
           >
             <RefreshCw className={cn(loadingAgents && "animate-spin motion-reduce:animate-none")} />

@@ -130,7 +130,7 @@ export function RuleRuns({ rule, version }: { rule: Rule; version: number }) {
     flowRuns(rule.id).then(
       (list) => {
         if (!current) return;
-        setRuns(list.map(summarizeRun));
+        setRuns(list.map((run) => summarizeRun(run, rule.agent)));
         setProblem(null);
       },
       (error) => current && setProblem(refusalInWords(error).text),
@@ -138,7 +138,7 @@ export function RuleRuns({ rule, version }: { rule: Rule; version: number }) {
     return () => {
       current = false;
     };
-  }, [rule.id, version]);
+  }, [rule.id, rule.agent, version]);
 
   if (problem) return <p role="alert" className="py-3 text-sm text-destructive">{problem}</p>;
   if (!runs) return <p className="py-3 text-sm text-muted-foreground">Só um instante…</p>;

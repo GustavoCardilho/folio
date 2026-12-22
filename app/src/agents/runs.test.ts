@@ -53,6 +53,7 @@ describe("a run", () => {
 
   test("says why it failed, from the run or from its step", () => {
     expect(summarizeRun(run({ status: "failed", error: "AI error: limit: 5h" })).error).toContain("limite de uso");
+    expect(summarizeRun(run({ status: "failed", error: "AI error: limit: 5h" }), "codex").error).toStartWith("Codex");
     const step = {
       nodeId: "ask", status: "failed" as const, inputs: [], outputs: {}, errorCount: 1,
       error: "AI error: signed_out: x", retriesUsed: 0,

@@ -76,7 +76,16 @@ function TestResult({ test, onClose }: { test: TestRunState; onClose: () => void
   );
 }
 
-export function RuleCard({ entry, rules, onEdit }: { entry: RuleEntry; rules: RulesValue; onEdit: () => void }) {
+export function RuleCard({
+  entry,
+  rules,
+  onEdit,
+}: {
+  entry: RuleEntry;
+  rules: RulesValue;
+  /** `null` while another rule is open in the form. */
+  onEdit: (() => void) | null;
+}) {
   const { rule, details } = entry;
   const { say, playSound } = useFolio();
   const flows = useFlowsLink();
@@ -201,7 +210,7 @@ export function RuleCard({ entry, rules, onEdit }: { entry: RuleEntry; rules: Ru
             Pedir agora
           </Button>
         ) : null}
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onEdit}>
+        <Button type="button" size="sm" variant="ghost" disabled={busy || !onEdit} onClick={onEdit ?? undefined}>
           <Pencil />
           Editar
         </Button>

@@ -241,6 +241,10 @@ export const AGENT_WORDS: Record<RuleAgent, string> = {
   agy: "Antigravity",
 };
 
+/** The agent at the start of a sentence. */
+export const agentAsSubject = (agent: RuleAgent): string =>
+  agent === "default" ? "O agente" : AGENT_WORDS[agent];
+
 export function agentPhrase(agent: RuleAgent): string {
   return agent === "default" ? "peça ao" : "peça a";
 }

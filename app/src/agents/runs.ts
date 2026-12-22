@@ -8,7 +8,7 @@ import type {
   RunStatus,
   RunTrigger,
 } from "@/flows/api";
-import { AGENT_WORDS, JOB_WORDS } from "./rules";
+import { AGENT_WORDS, agentAsSubject, JOB_WORDS, type RuleAgent } from "./rules";
 
 export type RunTone = "working" | "success" | "error" | "quiet";
 
@@ -140,9 +140,10 @@ function madeFiles(paths: readonly string[]): RunSummary["made"] {
   });
 }
 
-export function summarizeRun(run: FlowRun): RunSummary {
+/** `asked` is the agent of the rule: a run that failed early does not name one. */
+export function summarizeRun(run: FlowRun, asked: RuleAgent = "default"): RunSummary {
   const last = Object.values(run.answers).filter((a) => a.text.trim()).at(-1);
-  const agent = last ? AGENT_WORDS[last.agent] : undefined;
+  const agent = last ? AGENT_WORDS[last.agent] : agentAsSubject(asked);
   const raw = run.error ?? Object.values(run.steps).find((s) => s.error)?.error ?? null;
   const { status, tone } = STATUS_WORDS[run.status];
   return {
