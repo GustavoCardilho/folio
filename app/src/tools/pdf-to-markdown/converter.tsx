@@ -236,6 +236,30 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
   const announceBatchOutcome = useCallback(
     (outcome: BatchOutcome) => {
       const { tone, text } = batchMessage(outcome);
+      const summary = buildBatchSummary(outcome, null);
+      const onConverterPage = viewRef.current === CONVERTER_VIEW;
+
+      if (tone === "celebrate") setCelebration((n) => n + 1);
+
+      if (summary) {
+        const shouldFocus = onConverterPage && focusStayedOnStartRef.current;
+        focusStayedOnStartRef.current = false;
+        startButtonRef.current = null;
+        setShouldFocusBatchResult(shouldFocus);
+        setLastBatchOutcome(outcome);
+        setLastBatchSeq((n) => n + 1);
+      } else {
+        setLastBatchOutcome(null);
+        setShouldFocusBatchResult(false);
+      }
+
+      // When SuccessCard is visible on the converter page, play the matching sound
+      // without popping a duplicate bubble over the card or queue actions.
+      if (onConverterPage && summary) {
+        playSound(tone === "error" ? "error" : tone === "celebrate" || tone === "success" ? "success" : "message");
+        return;
+      }
+
       const actions: FolioAction[] = [];
       const firstNote = outcome.notes[0];
       if (firstNote && tone !== "error") {
@@ -250,23 +274,8 @@ export function ConverterProvider({ children }: { children: ReactNode }) {
         detail: outcome.errors > 0 ? (outcome.firstError ?? undefined) : undefined,
         actions: actions.length > 0 ? actions : undefined,
       });
-      if (tone === "celebrate") setCelebration((n) => n + 1);
-
-      const summary = buildBatchSummary(outcome, null);
-      if (summary) {
-        const shouldFocus =
-          viewRef.current === CONVERTER_VIEW && focusStayedOnStartRef.current;
-        focusStayedOnStartRef.current = false;
-        startButtonRef.current = null;
-        setShouldFocusBatchResult(shouldFocus);
-        setLastBatchOutcome(outcome);
-        setLastBatchSeq((n) => n + 1);
-      } else {
-        setLastBatchOutcome(null);
-        setShouldFocusBatchResult(false);
-      }
     },
-    [openNote, readNote, say],
+    [openNote, playSound, readNote, say],
   );
 
   const announceRef = useRef(announceBatchOutcome);

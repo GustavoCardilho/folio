@@ -20,6 +20,7 @@ import {
   pickSavePdfPath,
   revealFile,
 } from "@/api";
+import { toolView, useNavigation } from "@/app/navigation";
 import { useFolio } from "@/folio/folio";
 import { usePanel } from "@/panel/panel";
 import { copy, formatMergeError, parseMergeError } from "./copy";
@@ -98,8 +99,11 @@ function nextRowId(): string {
 }
 
 export function MergerProvider({ children }: { children: ReactNode }) {
-  const { say } = useFolio();
+  const { say, playSound } = useFolio();
   const { openDocument } = usePanel();
+  const { view } = useNavigation();
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   const [rows, setRows] = useState<MergeRow[]>([]);
   const [isExpanding, setIsExpanding] = useState(false);
@@ -404,17 +408,24 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       setShouldFocusResult(startedFromButtonRef.current);
       setLastResult(report);
       setCelebration((n) => n + 1);
-      say({
-        tone: "celebrate",
-        text: copy.mergeSuccess(report),
-        actions: [
-          {
-            label: copy.viewPdf,
-            onSelect: () => openDocument({ kind: "pdf", path: report.output }),
-          },
-          { label: copy.revealFile, onSelect: () => void revealOutput(report.output) },
-        ],
-      });
+      const onMergePage = viewRef.current === toolView(MERGE_TOOL_ID);
+      if (onMergePage) {
+        // SuccessCard replaces the form on this page; avoid popping a duplicate
+        // bubble over its actions while still playing the completion chime.
+        playSound("success");
+      } else {
+        say({
+          tone: "celebrate",
+          text: copy.mergeSuccess(report),
+          actions: [
+            {
+              label: copy.viewPdf,
+              onSelect: () => openDocument({ kind: "pdf", path: report.output }),
+            },
+            { label: copy.revealFile, onSelect: () => void revealOutput(report.output) },
+          ],
+        });
+      }
       if (report.signedInputs.length > 0) {
         const warning = copy.signedWarning(report.signedInputs);
         say({ tone: "warning", text: warning.text, detail: warning.detail });
@@ -441,7 +452,7 @@ export function MergerProvider({ children }: { children: ReactNode }) {
       setProgress(null);
       flushPendingAdditions();
     }
-  }, [flushPendingAdditions, openDocument, revealOutput, say]);
+  }, [flushPendingAdditions, openDocument, playSound, revealOutput, say]);
 
   const cancel = useCallback(async () => {
     if (!mergingRef.current || cancellingRef.current) return;

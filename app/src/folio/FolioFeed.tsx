@@ -318,6 +318,10 @@ const BUBBLE_VARIANT: Record<FolioTone, "muted" | "tinted" | "outline" | "destru
 const SUCCESS_BUBBLE =
   "*:data-[slot=bubble-content]:border-success-border *:data-[slot=bubble-content]:bg-success-surface *:data-[slot=bubble-content]:text-success-foreground";
 
+/** Error bubbles use an opaque surface so floating bubbles stay readable over content. */
+const ERROR_BUBBLE =
+  "*:data-[slot=bubble-content]:border-destructive/30 *:data-[slot=bubble-content]:bg-[color-mix(in_oklch,var(--destructive)_11%,var(--background))] dark:*:data-[slot=bubble-content]:bg-[color-mix(in_oklch,var(--destructive)_20%,var(--background))]";
+
 /** Warnings have no Bubble variant: a warm amber tint on the outline one. */
 const WARNING_BUBBLE =
   "*:data-[slot=bubble-content]:border-warning/40 *:data-[slot=bubble-content]:bg-[color-mix(in_oklch,var(--warning)_14%,var(--background))]";
@@ -411,6 +415,7 @@ function FeedBubble({
         "group/bubble max-w-full",
         isSuccess && SUCCESS_BUBBLE,
         isWarning && WARNING_BUBBLE,
+        isError && ERROR_BUBBLE,
       )}
       role={isError ? "alert" : undefined}
     >
