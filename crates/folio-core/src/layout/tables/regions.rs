@@ -9,6 +9,8 @@ use super::words::{build_lines, is_phrase, Segment, TableLine, Word};
 const SAME_EXTENT: f32 = 1.5;
 /// Shortest rule that can delimit a table (points).
 const MIN_WIDTH: f32 = 40.0;
+/// Widest empty strip between the two halves of one table (points).
+const MAX_STRIP: f32 = 30.0;
 /// Largest empty height inside a table, in ems.
 const MAX_BLANK: f32 = 4.0;
 
@@ -75,6 +77,55 @@ pub fn without_underlines(rules: Rules, page: &PageWords) -> Rules {
             .is_some_and(|(x0, x1)| r.x0 >= x0 - 1.0 && r.x1 <= x1 + 1.0)
     };
     let horizontal = rules.horizontal.iter().filter(|r| !underlines(r)).copied().collect();
+    Rules { horizontal, vertical: rules.vertical }
+}
+
+/// Join the rules of a table that has an empty strip from top to bottom, with
+/// its own lines on each side. The strip separates two groups of columns; two
+/// tables side by side seldom have all their rows level, and have two captions.
+pub fn join_halves(rules: Rules, page: &PageWords) -> Rules {
+    let mut sorted = rules.horizontal.clone();
+    sorted.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+    let level = |a: &Rect, b: &Rect| (a.y0 - b.y0).abs() <= 1.0;
+    // Every pair of neighbors on one level, by the strip between them.
+    let mut strips: Vec<(f32, f32, Vec<(Rect, Rect)>)> = Vec::new();
+    for a in &sorted {
+        let next = sorted
+            .iter()
+            .filter(|b| level(a, b) && b.x0 > a.x1)
+            .min_by(|x, y| x.x0.total_cmp(&y.x0));
+        let Some(b) = next.filter(|b| b.x0 - a.x1 <= MAX_STRIP) else { continue };
+        let same = |s: &&mut (f32, f32, Vec<(Rect, Rect)>)| {
+            (s.0 - a.x1).abs() <= SAME_EXTENT && (s.1 - b.x0).abs() <= SAME_EXTENT
+        };
+        match strips.iter_mut().find(same) {
+            Some(strip) => strip.2.push((*a, *b)),
+            None => strips.push((a.x1, b.x0, vec![(*a, *b)])),
+        }
+    }
+    let mut horizontal = rules.horizontal;
+    for (x0, x1, pairs) in strips {
+        let (Some(first), Some(last)) = (pairs.first(), pairs.last()) else { continue };
+        let area = Rect::new(x0, first.0.y0 - 1.0, x1, last.0.y1 + 1.0);
+        // On both sides no level without its other half.
+        let halves = |side: &dyn Fn(&Rect) -> bool| {
+            let within = |r: &&Rect| r.y0 >= area.y0 && r.y1 <= area.y1 && side(r);
+            sorted.iter().filter(within).count()
+        };
+        let left = halves(&|r| (r.x1 - x0).abs() <= SAME_EXTENT);
+        let right = halves(&|r| (r.x0 - x1).abs() <= SAME_EXTENT);
+        let empty = !page.between(area.y0, area.y1).any(|w| w.x1() > x0 + 1.0 && w.x0() < x1 - 1.0);
+        let own_caption = page.between(area.y0 - 40.0, area.y1 + 40.0).any(|w| {
+            w.x0() >= x1 - 2.0 && w.x0() <= x1 + 60.0 && is_caption_label(&w.run.text)
+        });
+        if pairs.len() < 4 || left != right || left != pairs.len() || !empty || own_caption {
+            continue;
+        }
+        for (a, b) in pairs {
+            horizontal.retain(|r| *r != a && *r != b);
+            horizontal.push(a.union(&b));
+        }
+    }
     Rules { horizontal, vertical: rules.vertical }
 }
 
@@ -222,6 +273,27 @@ fn lines_between(page: &PageWords, rules: &Rules, x0: f32, x1: f32, y0: f32, y1:
     build_lines(page.words, &page.inside(&area), &rules.vertical_in(&area))
 }
 
+/// Whether one of two rules is the border of a closed box that the other is not
+/// part of: the first line of a framed note does not end what is above it.
+fn crosses_box(rules: &Rules, upper: &Rect, lower: &Rect) -> bool {
+    // Lines at both ends of `rule`, going from it up or down.
+    let sides = |rule: &Rect, down: bool| {
+        [rule.x0, rule.x1].iter().all(|x| {
+            rules.vertical.iter().any(|v| {
+                let reaches = if down {
+                    v.y0 <= rule.y1 + 2.0 && v.y1 >= rule.y1 + 5.0
+                } else {
+                    v.y1 >= rule.y0 - 2.0 && v.y0 <= rule.y0 - 5.0
+                };
+                ((v.x0 + v.x1) * 0.5 - x).abs() <= 2.0 && reaches
+            })
+        })
+    };
+    let opens = sides(lower, true) && !sides(lower, false) && !sides(upper, true);
+    let closes = sides(upper, false) && !sides(upper, true) && !sides(lower, false);
+    opens || closes
+}
+
 /// Whether what lies between two rules can be part of one table.
 fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bool {
     let (x0, x1) = (upper.x0.min(lower.x0), upper.x1.max(lower.x1));
@@ -229,6 +301,9 @@ fn same_table(page: &PageWords, upper: &Rect, lower: &Rect, rules: &Rules) -> bo
     let Some(size) = lines.iter().map(|l| l.size).reduce(f32::max) else {
         return lower.y0 - upper.y1 <= 12.0;
     };
+    if crosses_box(rules, upper, lower) {
+        return false;
+    }
     let mut y = upper.y1;
     for line in &lines {
         if line.y - y > size * MAX_BLANK
@@ -286,25 +361,28 @@ fn without_titles<'s>(page: &PageWords, rules: &Rules, stack: &'s [Rect]) -> &'s
             && (labelled || lines.iter().any(|l| is_phrase(&l.segments[0].text(page.words))))
     };
     let mut rest = stack;
+    // In a closed box, a text alone in its row is a merged cell instead.
+    let boxed = |above: &Rect, below: &Rect| {
+        let area = Rect::new(above.x0, above.y1, above.x1, below.y0);
+        let crossing = |r: &&Rect| {
+            r.y1.min(area.y1) - r.y0.max(area.y0) >= area.height() * 0.8
+        };
+        rules.vertical_in(&area).iter().any(|r| crossing(&r))
+    };
     while let [first, second, _, ..] = rest {
         // "Tabela 2" alone above its rule, and the title itself below it.
         let above = lines_between(page, rules, first.x0, first.x1, first.y0 - 30.0, first.y0);
         let labelled = above.last().is_some_and(|l| {
             first.y0 - l.y <= l.size * 2.5 && is_caption(page.words, l)
         });
-        if !is_title(first, second, labelled) {
+        if boxed(first, second) || !is_title(first, second, labelled) {
             break;
         }
         rest = &rest[1..];
     }
     while let [_, .., above, last] = rest {
-        // A source, a link or a note. In a box it is a merged row instead.
-        let area = Rect::new(above.x0, above.y1, above.x1, last.y0);
-        let boxed = rules
-            .vertical_in(&area)
-            .iter()
-            .any(|r| r.y1.min(area.y1) - r.y0.max(area.y0) >= area.height() * 0.8);
-        if boxed || !is_title(above, last, true) {
+        // A source, a link or a note.
+        if boxed(above, last) || !is_title(above, last, true) {
             break;
         }
         rest = &rest[..rest.len() - 1];
@@ -349,6 +427,11 @@ pub fn is_caption(words: &[Word], line: &TableLine) -> bool {
     })
 }
 
+fn is_caption_label(word: &str) -> bool {
+    let label = word.trim_end_matches('.').to_lowercase();
+    ["table", "tab", "tabela", "quadro"].contains(&label.as_str())
+}
+
 pub fn starts_caption(text: &str) -> bool {
     let mut parts = text.split_whitespace();
     let Some(label) = parts.next() else { return false };
@@ -386,6 +469,26 @@ fn grow(page: &PageWords, rules: &Rules, stack: &[Rect], above: f32, below: f32)
     let x0 = stack.iter().map(|r| r.x0).fold(first.x0, f32::min);
     let x1 = stack.iter().map(|r| r.x1).fold(first.x1, f32::max);
     let mut bbox = Rect::new(x0, first.y0, x1, bottom(stack));
+
+    // Lines between columns that go on past the first or last rule show that
+    // the table does too: its border is often only the edge of a color.
+    let columns: Vec<&Rect> = rules
+        .vertical
+        .iter()
+        .filter(|v| v.x0 > x0 + 3.0 && v.x1 < x1 - 3.0)
+        .collect();
+    let past = |edge: f32, up: bool| {
+        let reaching: Vec<f32> = columns
+            .iter()
+            .filter(|v| v.y0 <= edge + 2.0 && v.y1 >= edge - 2.0)
+            .map(|v| if up { v.y0 } else { v.y1 })
+            .filter(|y| if up { *y < edge - 5.0 } else { *y > edge + 5.0 })
+            .collect();
+        let pick = if up { f32::min } else { f32::max };
+        if reaching.len() >= 2 { reaching.into_iter().reduce(pick) } else { None }
+    };
+    bbox.y0 = past(bbox.y0, true).unwrap_or(bbox.y0);
+    bbox.y1 = past(bbox.y1, false).unwrap_or(bbox.y1);
 
     let tall = 200.0;
     let upper = lines_between(page, rules, x0, x1, (bbox.y0 - tall).max(above), bbox.y0);

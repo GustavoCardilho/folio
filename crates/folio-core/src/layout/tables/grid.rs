@@ -51,6 +51,7 @@ pub struct Grid<'a> {
     columns: Vec<Column>,
     /// Heights of the rules across the whole table, top to bottom.
     full: Vec<f32>,
+    group_titles: bool,
 }
 
 impl Cells {
@@ -87,7 +88,7 @@ impl<'a> Grid<'a> {
         vertical: Vec<Rect>,
     ) -> Self {
         let mut grid =
-            Self { words, bbox, lines, horizontal, vertical, columns: Vec::new(), full: Vec::new() };
+            Self { words, bbox, lines, horizontal, vertical, columns: Vec::new(), full: Vec::new(), group_titles: false };
         grid.full = grid.full_rules();
         let bands = grid.bands();
         let header = if bands.len() > 1 { bands[0].len() } else { 0 };
@@ -96,6 +97,7 @@ impl<'a> Grid<'a> {
             grid.columns = framed;
         }
         split_joined_cells(&mut grid.lines, &grid.columns, words);
+        grid.group_titles = grid.has_group_titles();
         grid
     }
 
@@ -458,13 +460,7 @@ impl<'a> Grid<'a> {
         let bands = self.bands();
         let (header_lines, body) = self.split_header(&bands);
         let header = self.header_row(&header_lines);
-        let style = if self.bands_hold_rows(&bands) {
-            RowStyle::Grouped
-        } else if bands.len() >= 4 || body.iter().any(|band| !self.cuts(band).is_empty()) {
-            RowStyle::Ruled
-        } else {
-            RowStyle::Unknown
-        };
+        let style = self.row_style(&bands, &body);
         let rows = body.iter().flat_map(|band| self.band_rows(band, style)).collect();
         let mut cells = Cells { header, rows };
         // A label at the left of its column and numbers at the right may have
@@ -593,7 +589,10 @@ impl<'a> Grid<'a> {
             };
             (0..placed.len()).any(|p| {
                 let own = (placed[p].first, placed[p].last);
-                let (first, last) = self.ruled_span(line, &placed, p).unwrap_or(own);
+                let (first, last) = self
+                    .ruled_span(line, &placed, p)
+                    .or_else(|| self.merged_span(&placed, p, line.y))
+                    .unwrap_or(own);
                 last > first && (first..=last).filter(|&c| labelled(c)).count() < 2
             })
         })
@@ -826,7 +825,11 @@ impl<'a> Grid<'a> {
         let one_label = labels <= 1
             || self.column_wraps(lines, 0)
             || (style == RowStyle::Ruled && complete <= 1);
-        let whole = self.columns_are_ruled(y0 - 2.0, y1 + 2.0)
+        // Without lines between the columns, only if the whole table agrees.
+        let one_row = style == RowStyle::Ruled && !self.stacks_values(lines);
+        let framed = self.columns_are_ruled(y0 - 2.0, y1 + 2.0);
+        let whole = (one_row && !framed)
+            || framed
             && (complete <= 1 || self.columns_wrap(lines))
             && !(style == RowStyle::Grouped && covers_all(&lines[0]))
             && one_label;
@@ -894,6 +897,44 @@ impl<'a> Grid<'a> {
         }
     }
 
+    /// Read the table both ways, one row for each band or one for each line,
+    /// and keep the reading that its cells do not contradict.
+    fn row_style(&self, bands: &[Vec<usize>], body: &[Vec<usize>]) -> RowStyle {
+        let lines = |band: &[usize]| -> Vec<PlacedLine> {
+            let place = |&l: &usize| {
+                let line = &self.lines[l];
+                let placed = self.place(line);
+                let cells =
+                    (0..placed.len()).map(|i| (self.body_column(line, &placed, i), placed[i].segment));
+                (l, cells.collect())
+            };
+            band.iter().map(place).collect()
+        };
+        if self.bands_hold_rows(bands) {
+            return RowStyle::Grouped;
+        }
+        if body.iter().any(|band| !self.cuts(band).is_empty()) {
+            return RowStyle::Ruled;
+        }
+        if body.len() < 3 {
+            return RowStyle::Unknown;
+        }
+        // Two values on top of each other are two rows.
+        if body.iter().any(|band| self.stacks_values(&lines(band))) {
+            return RowStyle::Grouped;
+        }
+        RowStyle::Ruled
+    }
+
+    /// Whether a column has several values, one on top of the other, in `lines`.
+    fn stacks_values(&self, lines: &[PlacedLine]) -> bool {
+        (0..self.columns.len()).any(|c| {
+            let cells = lines.iter().flat_map(|(_, cells)| cells).filter(|(column, _)| *column == c);
+            let texts: Vec<String> = cells.map(|(_, s)| s.text(self.words)).collect();
+            texts.windows(2).any(|w| w.iter().all(|t| is_number(&t.replace(' ', ""))))
+        })
+    }
+
     /// Whether some band has several full rows, so that rules only separate
     /// groups of rows, even though every column has a frame.
     fn bands_hold_rows(&self, bands: &[Vec<usize>]) -> bool {
@@ -946,10 +987,32 @@ impl<'a> Grid<'a> {
             // Only the row label: a new label is as likely as a wrapped one.
             let ends = upper[0].segment.text(self.words);
             let starts = lower[0].segment.text(self.words);
+            // A title of the rows below is set in another style than a label.
+            let style = |s: &Segment| {
+                let run = &self.words[s.words[0]].run;
+                (run.bold, run.italic)
+            };
+            // And it stands further left than rows that belong to another one.
+            let has_values = upper.len() >= 2 && lower[0].segment.x0 >= upper[0].segment.x0 - 1.0;
             return starts.starts_with(|c: char| c.is_lowercase() || c == '(')
-                || ends.ends_with(['-', ',', '&', '/']);
+                || ends.ends_with(['-', ',', '&', '/'])
+                || (has_values && !self.group_titles && style(upper[0].segment) == style(lower[0].segment));
         }
         true
+    }
+
+    /// Whether the table has titles of groups of rows: a label alone in its line
+    /// that had room after the label above, so it is not the rest of it.
+    fn has_group_titles(&self) -> bool {
+        self.bands().iter().any(|band| {
+            band.windows(2).any(|w| {
+                let (upper, lower) = (self.place(&self.lines[w[0]]), self.place(&self.lines[w[1]]));
+                let ([label], Some(above)) = (&lower[..], upper.first()) else { return false };
+                label.first == 0
+                    && above.first == 0
+                    && !self.wraps(above.segment, label.segment, 0, self.lines[w[1]].size)
+            })
+        })
     }
 
     /// Whether the first word of `next` did not fit after `segment`, so that

@@ -253,7 +253,7 @@ pub fn build_lines(all: &[Word], members: &[usize], vertical_rules: &[Rect]) -> 
         groups.push(vec![w]);
     }
 
-    groups
+    let mut lines: Vec<TableLine> = groups
         .into_iter()
         .map(|mut group| {
             group.sort_by(|&a, &b| {
@@ -264,7 +264,9 @@ pub fn build_lines(all: &[Word], members: &[usize], vertical_rules: &[Rect]) -> 
             let y = baseline - size * 0.3;
             TableLine { baseline, size, y, segments: cut(all, &group, size, y, vertical_rules) }
         })
-        .collect()
+        .collect();
+    join_justified(&mut lines, all);
+    lines
 }
 
 fn cut(all: &[Word], sorted: &[usize], size: f32, y: f32, vertical_rules: &[Rect]) -> Vec<Segment> {
@@ -301,6 +303,44 @@ fn cut(all: &[Word], sorted: &[usize], size: f32, y: f32, vertical_rules: &[Rect
         previous_end = previous_end.max(end);
     }
     segments.into_iter().map(|s| Segment::new(s, all)).collect()
+}
+
+/// Put back together the sentences stretched to the width of their column. All
+/// their spaces are as wide, and the words are not under or over anything: the
+/// labels of evenly spaced columns are, by the cells of the next lines.
+fn join_justified(lines: &mut [TableLine], all: &[Word]) {
+    let stretched: Vec<bool> = lines
+        .iter()
+        .map(|line| {
+            let gaps = || line.segments.windows(2).map(|w| w[1].x0 - w[0].x1);
+            let narrow = gaps().fold(f32::INFINITY, f32::min);
+            let wide = gaps().fold(0.0, f32::max);
+            let text: Vec<String> = line.segments.iter().map(|s| s.text(all)).collect();
+            text.len() >= 4 && wide - narrow <= line.size * 0.25 && is_phrase(&text.join(" "))
+        })
+        .collect();
+    for i in 0..lines.len() {
+        if !stretched[i] {
+            continue;
+        }
+        let near = |a: &Segment, b: &Segment| {
+            (a.x0 - b.x0).abs() <= 1.5
+                || (a.x1 - b.x1).abs() <= 1.5
+                || (a.center() - b.center()).abs() <= 1.5
+        };
+        let around = lines[i.saturating_sub(2)..(i + 3).min(lines.len())].iter();
+        let others: Vec<&Segment> = around
+            .filter(|l| l.baseline != lines[i].baseline)
+            .flat_map(|l| &l.segments)
+            .collect();
+        // The ends of the line meet the sides of the column in any text.
+        let inner = &lines[i].segments[1..lines[i].segments.len() - 1];
+        let aligned = inner.iter().filter(|s| others.iter().any(|o| near(s, o))).count();
+        if aligned * 2 < inner.len() {
+            let words = lines[i].segments.iter().flat_map(|s| s.words.clone()).collect();
+            lines[i].segments = vec![Segment::new(words, all)];
+        }
+    }
 }
 
 /// True if a vertical rule separates `x0` from `x1` at height `y`.
