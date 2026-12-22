@@ -7,12 +7,23 @@
 
 # Folio
 
-Turn digital PDF articles (English and Portuguese) into clean, editable
-Markdown notes, with headings, bold and italics, figures with captions,
-footnotes, references and metadata. Convert as many files as you want at
-once, read the notes right in Folio, and merge PDFs into a single file.
-[Obsidian](https://obsidian.md) is
-an optional integration, not a requirement.
+A Swiss-army knife for PDFs that runs on your computer. Turn digital articles
+(English and Portuguese) into clean, editable Markdown notes; read, merge,
+split, organize, rotate, number, watermark, protect and unlock PDFs; and ask
+for any of it in a chat, using the AI agent you already have.
+[Obsidian](https://obsidian.md) is an optional integration, not a requirement.
+
+| | |
+|---|---|
+| **Convert** | PDF articles to Markdown, with headings, tables, figures, footnotes, references and metadata, as many files as you want at once |
+| **Read** | PDFs (search, zoom, copy text, password) and Markdown notes, on their own or beside what you are doing |
+| **Organize** | Merge, split, extract, reorder, duplicate, delete and rotate pages |
+| **Edit** | Watermarks (text or image) and page numbers, with a live preview |
+| **Secure** | Add a password (AES-256), or remove one you know |
+| **Ask Folio** | A chat run by Claude Code, Codex or Antigravity with your own login |
+| **Automate** | Rules ("when a note is ready, summarize it") and visual flows with AI steps |
+
+Your originals are never changed: every tool writes a new file.
 
 ```
 article.pdf  ──►  folio-pdf  ──►  Notes/Articles/Article Title.md
@@ -25,7 +36,7 @@ article.pdf  ──►  folio-pdf  ──►  Notes/Articles/Article Title.md
 - **Python** (PyMuPDF) reads the images: embedded pictures and vector
   charts, each paired with its caption.
 - Works on **Linux** and **Windows**, from the **command line** or a small
-  **desktop app**. Everything runs locally.
+  **desktop app**. Everything runs locally, except what you send to an AI agent.
 
 > Folio is for PDFs that contain real text (exported from Word, LaTeX, a
 > journal site...). Scanned PDFs, where pages are photos, are not supported yet.
@@ -179,8 +190,57 @@ output, but never one of the inputs.
 
 Not kept: attachments, page labels, accessibility tags, XFA forms and document
 scripts. Digital signatures stop being valid, and Folio tells you when that
-happens. PDFs that need a password are not supported yet. The result is built in
-memory, so merging many gigabytes needs about as much RAM.
+happens. Unlock PDFs that need a password before merging them. The result is
+built in memory, so merging many gigabytes needs about as much RAM.
+
+### Other PDF tools
+
+Each one is a page in the app and a command. Page ranges look like `1-3, 5, 8-`.
+
+```sh
+folio-pdf split report.pdf --ranges "1-3, 4-10" --output parts/   # or --every 10, --each-page, --extract "2, 5-7"
+folio-pdf organize report.pdf --pages "3, 1, 2:right, 5-" --output new.pdf
+folio-pdf rotate scan.pdf --turn right --pages "2-4" --output upright.pdf
+folio-pdf watermark report.pdf --text "DRAFT" --output draft.pdf
+folio-pdf number report.pdf --template "{n} of {total}" --pages "2-" --output numbered.pdf
+folio-pdf protect report.pdf --output locked.pdf                  # asks for the password
+folio-pdf unlock locked.pdf --output open.pdf
+folio-pdf info report.pdf
+folio-pdf text report.pdf --pages 1-2
+```
+
+Passwords are typed, or read with `--password-stdin` or `--password-file`, never
+passed as arguments. A PDF opened with a password keeps it in every result; only
+`unlock` removes it, and it needs the right one. Every command takes `--json`.
+
+### Ask Folio
+
+Click the mascot, or press `Ctrl+J`. Folio uses an agent that is already
+installed and signed in on your computer, so there is no API key to set up:
+
+| Agent | Linux | Windows |
+|---|---|---|
+| [Claude Code](https://claude.com/claude-code) | yes | yes |
+| [Codex](https://developers.openai.com/codex) | yes | not yet |
+| [Antigravity](https://antigravity.google) | yes | not yet |
+
+The agent works through `folio-pdf`, following
+[a skill](skills/folio/SKILL.md) that Folio gives it, and the app shows each step
+as it happens. It can read the files and folders in the conversation, create new
+files and notes, and open results for you. It cannot delete or replace files, or
+run other programs, and passwords never go through the chat. What you write, and
+what the agent reads, is sent to its provider under your account.
+
+### Rules and flows
+
+In **Agentes de IA > Gatilhos**, a rule is one sentence: when something happens,
+ask the AI for something. In **Fluxos**, draw longer sequences: a PDF arrives in a
+folder, the AI decides what it is, articles become notes with a summary, invoices
+are numbered and filed. Flows can wait for your approval, and ask for passwords
+when they run instead of storing them. They run while Folio is open.
+
+You can also describe a flow in the chat. What the AI creates arrives turned off,
+for you to review. Terminal users have `folio-pdf workflow`.
 
 ### 3. Open the note
 
@@ -273,6 +333,7 @@ automatically.
 
 ```sh
 cargo test --workspace            # Rust: text engine, layout, writer, CLI, app
+cd app && bun test                # app interface
 cd python && uv run pytest        # Python image engine
 scripts/compare-fixtures.sh       # convert fixtures/*.pdf and diff with the expected notes
 ```
