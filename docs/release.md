@@ -173,3 +173,7 @@ Every archive is verified against `SHA256SUMS` before anything is replaced.
   place, but does not refresh the version shown in Windows Installed apps.
 - **Release gate**: the release workflow runs a smoke test against
   `Folio-Setup.exe` and only publishes the GitHub Release if it passes.
+  `scripts/test-setup-user.ps1` repeats it as a Windows user without
+  administrator rights, updating from the published release, and opens the app:
+  the build machine runs as an administrator, which hid that 0.4.0 to 0.5.0
+  could not be installed by ordinary users and that 0.5.0 did not open.

@@ -360,6 +360,14 @@ jobs:
         shell: powershell
         run: .\scripts\test-setup.ps1 -Setup dist\Folio-Setup.exe -Version "${{ needs.verify.outputs.version }}"
 
+      # As most people: without administrator rights, over the published release.
+      - name: Update as an ordinary user and open the app
+        shell: powershell
+        run: |
+          & curl.exe -fsSL -o before.exe https://github.com/${{ github.repository }}/releases/latest/download/Folio-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the published setup program ($LASTEXITCODE)" }
+          .\scripts\test-setup-user.ps1 -Setup dist\Folio-Setup.exe -Before before.exe -Version "${{ needs.verify.outputs.version }}"
+
   publish:
     name: Publish GitHub Release
     needs: [verify, build, smoke-linux, smoke-windows, smoke-setup]

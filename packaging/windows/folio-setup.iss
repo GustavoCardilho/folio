@@ -44,6 +44,11 @@ UninstallDisplayName=Folio
 UninstallDisplayIcon={uninstallexe}
 
 PrivilegesRequired=lowest
+; On by default since Inno Setup 6.7. It keeps this process and install.ps1 from
+; following junctions made without administrator rights, and current\ is one: an
+; ordinary user got "The installed files were not found". It protects programs
+; that run elevated; this one never asks to, and only writes to the user's folder.
+RedirectionGuard=no
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0

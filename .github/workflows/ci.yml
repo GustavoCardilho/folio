@@ -217,3 +217,10 @@ jobs:
         run: |
           $version = (Get-Content -Raw .\VERSION).Trim()
           .\scripts\test-setup.ps1 -Setup dist\Folio-Setup.exe -Version $version -SkipConversion
+
+      # The steps above run as an administrator, which hides what others get.
+      - name: Install with it as an ordinary user
+        shell: powershell
+        run: |
+          $version = (Get-Content -Raw .\VERSION).Trim()
+          .\scripts\test-setup-user.ps1 -Setup dist\Folio-Setup.exe -Version $version -SkipApp
