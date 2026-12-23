@@ -80,7 +80,15 @@ if (-not $AsUserIn) {
     $finished = $process.WaitForExit(25 * 60 * 1000)
     Get-ChildItem -LiteralPath $work -Filter '*.txt' | Sort-Object Name | ForEach-Object {
         Write-Host "===== $($_.Name)"
-        Write-Host ([IO.File]::ReadAllText($_.FullName))
+        # The uninstaller ends in a copy of itself, which may still be writing:
+        # not being able to show a log says nothing about Folio.
+        try {
+            $stream = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+            Write-Host (New-Object IO.StreamReader $stream).ReadToEnd()
+            $stream.Dispose()
+        } catch {
+            Write-Host "(could not read it: $($_.Exception.Message))"
+        }
     }
     if (-not $finished -or -not (Test-Path -LiteralPath (Join-Path $work 'passed'))) {
         throw 'Folio-Setup.exe does not work for an ordinary user.'
